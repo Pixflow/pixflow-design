@@ -234,6 +234,30 @@ async function resolveStandaloneSourceWebRoot(standaloneSourceRoot) {
   throw new Error(`[tools-pack web-standalone] standalone server.js not found under ${standaloneSourceRoot}`);
 }
 
+// Some Windows Next builds trace the files but omit the pnpm junctions.
+// Consult the original hoist only to select the exact package already in the trace.
+async function restoreTracedWindowsHoists(destinationRoot, workspaceRoot) {
+  const store = path.join(destinationRoot, "node_modules", ".pnpm");
+  const workspaceStore = await realpath(path.join(workspaceRoot, "node_modules", ".pnpm")).catch(() => null);
+  if (!workspaceStore || !await pathExists(store)) return [];
+  const restored = [];
+  for (const entry of await readdir(store, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const match = /^((?:@[\w.-]+\+)?[\w.-]+)@/.exec(entry.name);
+    if (!match) continue;
+    const name = match[1].replace("+", "/");
+    if (name === "next") continue; // Next is retained under apps/web.
+    const relative = path.join(entry.name, "node_modules", name);
+    const selected = await realpath(path.join(workspaceStore, "node_modules", name)).catch(() => null);
+    if (!selected || path.relative(workspaceStore, selected) !== relative) continue;
+    const traced = path.join(store, relative);
+    if (!await pathExists(path.join(traced, "package.json"))) continue;
+    const target = path.join(destinationRoot, "node_modules", name);
+    if (await linkRelative(traced, target, { copyInsteadOfSymlink: true })) restored.push(target);
+  }
+  return restored;
+}
+
 async function installStandaloneResource(config, resourcesRoot, platformName) {
   const sourceWebRoot = await resolveStandaloneSourceWebRoot(config.standaloneSourceRoot);
   const destinationRoot = path.join(resourcesRoot, config.resourceName);
@@ -258,6 +282,7 @@ async function installStandaloneResource(config, resourcesRoot, platformName) {
   await copyOptional(path.join(sourceWebRoot, "package.json"), path.join(destinationWebRoot, "package.json"));
   const copiedNestedNodeModules = await copyOptional(path.join(sourceWebRoot, "node_modules"), path.join(destinationWebRoot, "node_modules"), copyOptions);
   const linkedHoistEntries = await linkPnpmPublicHoist(destinationRoot, { copyInsteadOfSymlink: platformName === "win32" });
+  if (platformName === "win32") linkedHoistEntries.push(...await restoreTracedWindowsHoists(destinationRoot, config.workspaceRoot));
   await copyRequired(path.join(sourceWebRoot, ".next"), path.join(destinationWebRoot, ".next"));
   const copiedStatic = await copyOptional(config.webStaticSourceRoot, path.join(destinationWebRoot, ".next", "static"));
   const copiedPublic = await copyOptional(config.webPublicSourceRoot, path.join(destinationWebRoot, "public"));
@@ -415,7 +440,21 @@ async function dedupeCopiedStandaloneNext(destinationRoot, destinationWebRoot, p
   const removedPaths = [];
 
   if (!(await pathExists(path.join(webNextRoot, "package.json")))) {
-    throw new Error(`[tools-pack web-standalone] copied standalone app-local Next package missing: ${webNextRoot}`);
+    // A Windows trace can retain the virtual store package without its app-local junction.
+    const appManifest = path.join(destinationWebRoot, "package.json");
+    const version = await pathExists(appManifest) && JSON.parse(await readFile(appManifest, "utf8")).dependencies?.next;
+    const store = path.join(nodeModulesRoot, ".pnpm");
+    const entries = typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) && await pathExists(store)
+      ? (await readdir(store, { withFileTypes: true })).filter(entry => entry.isDirectory()
+        && (entry.name === `next@${version}` || entry.name.startsWith(`next@${version}_`)))
+      : [];
+    const candidate = entries.length === 1 ? path.join(store, entries[0].name, "node_modules", "next") : null;
+    const manifest = candidate && await pathExists(path.join(candidate, "package.json"))
+      ? JSON.parse(await readFile(path.join(candidate, "package.json"), "utf8")) : null;
+    if (manifest?.name !== "next" || manifest.version !== version) {
+      throw new Error(`[tools-pack web-standalone] copied standalone app-local Next package missing: ${webNextRoot}`);
+    }
+    await cp(candidate, webNextRoot, { recursive: true });
   }
 
   await removePathAndRecord(

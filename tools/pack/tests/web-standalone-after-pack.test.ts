@@ -101,6 +101,7 @@ async function writeStandaloneFixture(
 }
 
 async function runFixture(options: {
+  storeOnlyNext?: boolean;
   includeHoistedNext?: boolean;
   includeWebNext: boolean;
   macAdhocBundleSign?: boolean;
@@ -127,6 +128,19 @@ async function runFixture(options: {
     useAbsolutePnpmSymlinks: options.useAbsolutePnpmSymlinks,
   });
   if (options.omitCacheHandler) await rm(join(standaloneSourceRoot, 'apps/web/dist/sidecar/next-cache-handler.js'));
+  if (options.storeOnlyNext) {
+    await writeFile(join(standaloneSourceRoot, "apps/web/package.json"), JSON.stringify({ dependencies: { next: "0.0.0" } }));
+    const tracedNext = join(standaloneSourceRoot, "node_modules/.pnpm/next@0.0.0_peer/node_modules/next");
+    await writePackage(tracedNext, "next");
+    await writeFile(join(tracedNext, "index.js"), 'module.exports = require("@test/helper");');
+    const relative = "node_modules/.pnpm/@test+helper@0.0.0/node_modules/@test/helper";
+    await writePackage(join(standaloneSourceRoot, relative), "@test/helper");
+    await writeFile(join(standaloneSourceRoot, relative, "index.js"), 'module.exports = "traced helper";');
+    await writePackage(join(workspaceRoot, relative), "@test/helper");
+    const scope = join(workspaceRoot, "node_modules/.pnpm/node_modules/@test");
+    await mkdir(scope, { recursive: true });
+    await symlink(join(workspaceRoot, relative), join(scope, "helper"), process.platform === "win32" ? "junction" : "dir");
+  }
   if (options.moduleServerBootstrap) {
     const web = join(standaloneSourceRoot, 'apps/web');
     await writeFile(join(web, 'server.cjs'), await readFile(join(web, 'server.js')));
@@ -237,6 +251,16 @@ describe("web standalone afterPack hook", () => {
   it('fails packaging when the compiled cache handler was not traced', async () => {
     await expect(runFixture({ includeWebNext: true, omitCacheHandler: true })).rejects.toThrow(/next-cache-handler/);
   });
+  it("materializes the pinned Next package when the Windows trace contains only its virtual store entry", async () => {
+    const fixture = await runFixture({ includeWebNext: false, includeHoistedNext: false, storeOnlyNext: true });
+    try {
+      const load = createRequire(join(fixture.destinationRoot, "apps/web/server.js"));
+      expect(load("next")).toBe("traced helper");
+    } finally {
+      await rm(fixture.root, { force: true, recursive: true });
+    }
+  });
+
   it("deduplicates win32 copied standalone Next while retaining the app-local Next package", async () => {
     const fixture = await runFixture({ includeWebNext: true });
 
