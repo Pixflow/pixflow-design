@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -15,7 +16,7 @@ export interface PixflowBridgeGatewayOptions {
   getDaemonUrl(): string | null;
   getWebUrl(): string | null;
   getSite?(): PixflowBridgeGatewaySite | null;
-  switchSite?(site: PixflowBridgeGatewaySiteInput): Promise<unknown>;
+  switchSite?(site: PixflowBridgeGatewaySiteInput, browserOrigin?: string): Promise<unknown>;
   resolveSite?(key: string, origin: string): Pick<PixflowBridgeGatewayOptions, 'getState' | 'getDaemonUrl' | 'getWebUrl' | 'getSite' | 'getRuntimeState' | 'acquire'> | null;
   getRuntimeState?(): PixflowSiteRuntimeState;
   acquire?(active: boolean): Promise<(() => void) | null>;
@@ -203,19 +204,31 @@ async function handleRequest(
     writeJson(res, 409, { ok: false, code: 'PIXFLOW_BRIDGE_UPDATING' }); return;
   }
   if (req.method === "POST" && requestUrl.pathname === "/api/pixflow/site-context/switch" && options.switchSite != null) {
-    const body = await readJsonBody(req);
+    const browserWithoutOrigin = !origin && (req.headers['sec-fetch-site'] !== undefined ||
+      ['navigate', 'no-cors'].includes(String(req.headers['sec-fetch-mode'])));
+    if (browserWithoutOrigin) {
+      writeJson(res, 403, { ok: false, error: 'A browser site origin is required.' });
+      return;
+    }
+    let body: Record<string, unknown>;
+    try { body = await readJsonBody(req); }
+    catch (error) {
+      writeJson(res, error instanceof RangeError ? 413 : 400, { ok: false, error: 'Invalid site connection request.' });
+      return;
+    }
     const site = {
       siteKey: stringField(body, "siteKey"),
       siteOrigin: stringField(body, "siteOrigin"),
       siteUrl: stringField(body, "siteUrl"),
       siteLabel: stringField(body, "siteLabel"),
     };
-    if ((siteKey && siteKey !== site.siteKey.toLowerCase()) || (origin && origin !== site.siteOrigin)) {
+    if ((siteKey && siteKey !== site.siteKey.toLowerCase()) || (origin && !matchesBrowserSite(site, origin))) {
       writeJson(res, 403, { ok: false, error: 'The requested site does not match this browser origin.' });
       return;
     }
-    const result = await options.switchSite(site);
-    writeJson(res, 200, result);
+    const result = await options.switchSite(site, origin || undefined);
+    writeJson(res, 200, origin && isRecord(result) && result.site
+      ? { ...result, site: publicSiteInfo(result.site, origin) } : result);
     return;
   }
 
@@ -270,6 +283,12 @@ async function verifyBridgeUpdateTicket(site: PixflowBridgeGatewaySite, authoriz
   } catch {
     return false;
   }
+}
+
+function publicSiteInfo(value: unknown, origin: string) {
+  if (!origin || !isRecord(value) || value.origin !== origin) return null;
+  const { key, url, label } = value;
+  return { key, url, label, origin };
 }
 
 function listen(server: Server, port: number): Promise<void> {
@@ -367,8 +386,14 @@ export function proxyTimeoutForPath(requestUrl: URL): number {
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
+  let size = 0;
+  const limit = 16 * 1024;
+  if (Number(req.headers['content-length']) > limit) throw new RangeError();
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit) throw new RangeError();
+    chunks.push(bytes);
   }
   if (chunks.length === 0) return {};
   const text = Buffer.concat(chunks).toString("utf8").trim();
@@ -377,6 +402,18 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return parsed != null && typeof parsed === "object" && !Array.isArray(parsed)
     ? parsed as Record<string, unknown>
     : {};
+}
+
+/** WordPress uses the complete home URL, including its installation path, as the site directory identity. */
+export function matchesBrowserSite(site: PixflowBridgeGatewaySiteInput, origin: string): boolean {
+  try {
+    const address = (site.siteUrl ?? '').replace(/\/+$/, '');
+    const url = new URL(address);
+    return site.siteOrigin === origin && url.origin === origin && !url.username && !url.password
+      && !url.hash && !url.search && !/[\\\x00-\x20]/u.test(address)
+      && (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+      && createHash('sha256').update(address).digest('hex') === site.siteKey;
+  } catch { return false; }
 }
 
 function stringField(body: Record<string, unknown>, key: string): string {

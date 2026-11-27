@@ -1,14 +1,46 @@
+import { createHash } from 'node:crypto';
 import { createServer, request, type Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   proxyTimeoutForPath,
+  matchesBrowserSite,
   startPixflowBridgeHttpGateway,
   type PixflowBridgeGatewayHandle,
 } from '../src/pixflow-bridge-http.js';
 
 const handles: PixflowBridgeGatewayHandle[] = [];
 const servers: Server[] = [];
+
+it('binds a browser site directory to the full WordPress home address', () => {
+  const siteOrigin = 'https://site.test';
+  const siteUrl = siteOrigin + '/wordpress';
+  const site = { siteUrl, siteOrigin, siteKey: createHash('sha256').update(siteUrl).digest('hex') };
+  expect(matchesBrowserSite(site, siteOrigin)).toBe(true);
+  expect(matchesBrowserSite({ ...site, siteUrl: siteUrl + '/' }, siteOrigin)).toBe(true);
+  expect(matchesBrowserSite({ ...site, siteUrl: siteOrigin + '/other' }, siteOrigin)).toBe(false);
+  expect(matchesBrowserSite({ ...site, siteOrigin: 'https://other.test' }, 'https://other.test')).toBe(false);
+  expect(matchesBrowserSite({ ...site, siteKey: 'some-directory' }, siteOrigin)).toBe(false);
+});
+
+it('forwards a validated browser connection to desktop consent and preserves local clients', async () => {
+  const switchSite = vi.fn(async () => ({ ok: false, error: 'Connection declined on this computer.' }));
+  const base = await startGateway({ version: 'test', getState: () => 'running', getDaemonUrl: () => null, getWebUrl: () => null, switchSite });
+  const origin = 'https://site.test';
+  const url = origin + '/wordpress';
+  const site = { siteKey: createHash('sha256').update(url).digest('hex'), siteOrigin: origin, siteUrl: url, siteLabel: 'Site' };
+  const connect = (headers: Record<string, string>) => fetch(base + '/api/pixflow/site-context/switch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(site),
+  });
+  expect((await connect({ Origin: 'https://other.test' })).status).toBe(403);
+  expect((await connect({ 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
+  expect(switchSite).not.toHaveBeenCalled();
+  const response = await connect({ Origin: origin });
+  expect(await response.json()).toEqual({ ok: false, error: 'Connection declined on this computer.' });
+  expect(switchSite).toHaveBeenLastCalledWith(site, origin);
+  await connect({});
+  expect(switchSite).toHaveBeenLastCalledWith(site, undefined);
+});
 
 it('rejects rebinding hosts before proxying, switching or preflight while retaining loopback clients', async () => {
   const switchSite = vi.fn(async () => ({}));

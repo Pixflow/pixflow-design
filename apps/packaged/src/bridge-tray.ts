@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createHash, randomBytes } from 'node:crypto';
 import { isProcessAlive } from '@open-design/platform';
@@ -246,77 +246,102 @@ export async function runPixflowBridgeTray({
     }
   };
 
+  let lastConnectionPrompt = 0;
   const switchSite = async (site: {
     siteKey: string;
     siteLabel?: string;
     siteOrigin?: string;
     siteUrl?: string;
-  }): Promise<unknown> => lifecycle.run(async () => {
+  }, browserOrigin?: string): Promise<unknown> => {
     if (windowsUpdate?.isInstalling()) return { ok: false, error: 'A Bridge update is in progress.' };
     const key = site.siteKey.trim().toLowerCase();
     if (!/^[a-zA-Z0-9._-]{8,128}$/.test(key)) {
       return { ok: false, error: "Invalid Pixflow Design site key." };
     }
-    const existing = connectedSites.get(key);
-    if (existing) {
-      if (existing.site.origin !== (site.siteOrigin?.trim() ?? '') || existing.site.url !== (site.siteUrl?.trim() ?? '')) {
-        return { ok: false, error: 'This site key is already connected with a different address.' };
+    if (browserOrigin) {
+      const address = new URL(site.siteUrl!).href;
+      // This record is owned by the tray, outside every agent project and site database.
+      const approvals = join(paths.namespaceRoot, 'approved-wordpress-sites');
+      const marker = join(approvals, key);
+      const approved = await readFile(marker, 'utf8').catch(() => '');
+      if (approved !== address) {
+        if (Date.now() - lastConnectionPrompt < 30_000) return { ok: false, error: 'Try connecting again in a moment.' };
+        lastConnectionPrompt = Date.now();
+        const choice = await electron.dialog.showMessageBox({
+          signal: AbortSignal.timeout(60_000),
+          type: 'question', title: 'Connect WordPress to Pixflow Design Bridge?',
+          message: 'Allow this WordPress installation to use Bridge on this computer?',
+          detail: address + '\n\nAdministrators of this installation can use local agents, projects and terminals. Approve a site only if you trust its administrators.',
+          buttons: ['Cancel', 'Connect site'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        if (choice.response !== 1) return { ok: false, error: 'Connection declined on this computer.' };
+        await mkdir(approvals, { recursive: true, mode: 0o700 });
+        await writeFile(marker, address, { mode: 0o600 });
       }
-      activeSite = existing.site;
-      sidecars = await siteRuntimes.connect(key);
-      existing.handle = sidecars;
-      return { ok: await waitForDaemonSite(sidecars.daemon.url, key, 1500), status: 'already-active', site: activeSite };
     }
-    const siteDataDir = join(paths.dataRoot, "sites", key);
-    const nextSite: PixflowPackagedSiteContext = {
-      key,
-      dataDir: siteDataDir,
-      odDataDir: join(siteDataDir, "od"),
-      syncRoot: join(siteDataDir, "sync"),
-      origin: site.siteOrigin?.trim() ?? "",
-      url: site.siteUrl?.trim() ?? "",
-      label: site.siteLabel?.trim() ?? "",
-    };
-    await mkdir(nextSite.odDataDir, { recursive: true });
-    await mkdir(nextSite.syncRoot, { recursive: true });
-    // Each site gets independent IPC, ports and logs while retaining its existing
-    // database location. The desktop remains the owner of every child runtime.
-    const siteNamespace = `pf-site-${createHash('sha256').update(`${namespace}:${key}`).digest('hex').slice(0, 24)}`;
-    const sitePaths = resolvePackagedNamespacePaths({ ...activeConfig, namespaceBaseRoot: join(paths.namespaceRoot, 'sites') }, siteNamespace);
-    sitePaths.dataRoot = paths.dataRoot;
-    sitePaths.installationRoot = paths.installationRoot;
-    const siteStamp = createPackagedDesktopStamp(siteNamespace);
-    const siteRuntime = bootstrapSidecarRuntime(siteStamp, {}, { app: APP_KEYS.DESKTOP, base: sitePaths.runtimeRoot, contract: OPEN_DESIGN_SIDECAR_CONTRACT });
-    const handle = await siteRuntimes.connect(key, async () => {
-      const runtimeControlToken = randomBytes(32).toString('hex');
-      const started = await startPackagedSidecars(siteRuntime, sitePaths, {
-        appVersion: activeConfig.appVersion, amrProfile: activeConfig.amrProfile,
-        daemonCliEntry: activeConfig.daemonCliEntry, daemonSidecarEntry: activeConfig.daemonSidecarEntry,
-        nodeCommand: activeConfig.nodeCommand, telemetryRelayUrl: activeConfig.telemetryRelayUrl,
-        pixflowSite: nextSite, requireDesktopAuth: false, runtimeControlToken,
-        webSidecarEntry: activeConfig.webSidecarEntry, webStandaloneRoot: activeConfig.webStandaloneRoot,
-        webOutputMode: activeConfig.webOutputMode,
-      });
-      if (!await waitForDaemonSite(started.daemon.url, key, 25_000)) {
-        await started.close();
-        throw new Error('Pixflow Design Bridge did not confirm the requested site before timeout.');
+    return lifecycle.run(async () => {
+      if (windowsUpdate?.isInstalling()) return { ok: false, error: 'A Bridge update is in progress.' };
+      const existing = connectedSites.get(key);
+      if (existing) {
+        if (existing.site.origin !== (site.siteOrigin?.trim() ?? '') || existing.site.url !== (site.siteUrl?.trim() ?? '')) {
+          return { ok: false, error: 'This site key is already connected with a different address.' };
+        }
+        activeSite = existing.site;
+        sidecars = await siteRuntimes.connect(key);
+        existing.handle = sidecars;
+        return { ok: await waitForDaemonSite(sidecars.daemon.url, key, 1500), status: 'already-active', site: activeSite };
       }
-      runtimeTokens.set(started, runtimeControlToken);
-      return started;
+      const siteDataDir = join(paths.dataRoot, "sites", key);
+      const nextSite: PixflowPackagedSiteContext = {
+        key,
+        dataDir: siteDataDir,
+        odDataDir: join(siteDataDir, "od"),
+        syncRoot: join(siteDataDir, "sync"),
+        origin: site.siteOrigin?.trim() ?? "",
+        url: site.siteUrl?.trim() ?? "",
+        label: site.siteLabel?.trim() ?? "",
+      };
+      await mkdir(nextSite.odDataDir, { recursive: true });
+      await mkdir(nextSite.syncRoot, { recursive: true });
+      // Each site gets independent IPC, ports and logs while retaining its existing
+      // database location. The desktop remains the owner of every child runtime.
+      const siteNamespace = `pf-site-${createHash('sha256').update(`${namespace}:${key}`).digest('hex').slice(0, 24)}`;
+      const sitePaths = resolvePackagedNamespacePaths({ ...activeConfig, namespaceBaseRoot: join(paths.namespaceRoot, 'sites') }, siteNamespace);
+      sitePaths.dataRoot = paths.dataRoot;
+      sitePaths.installationRoot = paths.installationRoot;
+      const siteStamp = createPackagedDesktopStamp(siteNamespace);
+      const siteRuntime = bootstrapSidecarRuntime(siteStamp, {}, { app: APP_KEYS.DESKTOP, base: sitePaths.runtimeRoot, contract: OPEN_DESIGN_SIDECAR_CONTRACT });
+      const handle = await siteRuntimes.connect(key, async () => {
+        const runtimeControlToken = randomBytes(32).toString('hex');
+        const started = await startPackagedSidecars(siteRuntime, sitePaths, {
+          appVersion: activeConfig.appVersion, amrProfile: activeConfig.amrProfile,
+          daemonCliEntry: activeConfig.daemonCliEntry, daemonSidecarEntry: activeConfig.daemonSidecarEntry,
+          nodeCommand: activeConfig.nodeCommand, telemetryRelayUrl: activeConfig.telemetryRelayUrl,
+          pixflowSite: nextSite, requireDesktopAuth: false, runtimeControlToken,
+          webSidecarEntry: activeConfig.webSidecarEntry, webStandaloneRoot: activeConfig.webStandaloneRoot,
+          webOutputMode: activeConfig.webOutputMode,
+        });
+        if (!await waitForDaemonSite(started.daemon.url, key, 25_000)) {
+          await started.close();
+          throw new Error('Pixflow Design Bridge did not confirm the requested site before timeout.');
+        }
+        runtimeTokens.set(started, runtimeControlToken);
+        return started;
+      });
+      connectedSites.set(key, { site: nextSite, handle });
+      activeSite = nextSite;
+      sidecars = handle;
+      setState('running');
+      await unselectedSidecars?.close();
+      unselectedSidecars = null;
+      await writePackagedWebIdentity({ paths, pid: process.pid, url: handle.web.url! });
+      return {
+        ok: true,
+        status: 'connected',
+        site: activeSite,
+      };
     });
-    connectedSites.set(key, { site: nextSite, handle });
-    activeSite = nextSite;
-    sidecars = handle;
-    setState('running');
-    await unselectedSidecars?.close();
-    unselectedSidecars = null;
-    await writePackagedWebIdentity({ paths, pid: process.pid, url: handle.web.url! });
-    return {
-      ok: true,
-      status: 'connected',
-      site: activeSite,
-    };
-  });
+  };
 
   const shutdown = async (): Promise<void> => {
     clearInterval(idleTimer);
