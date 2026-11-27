@@ -47,7 +47,7 @@ jobs:
           pnpm --filter @open-design/daemon test tests/pixflow-bridge-pairing.test.ts tests/pixflow-central-entitlement-gate.test.ts
           pnpm --filter @open-design/daemon test tests/runtimes/executables.test.ts tests/runtimes/env-and-detection.test.ts tests/runtimes/detection-diagnostics.test.ts
           pnpm --filter @open-design/daemon test discovery-health
-          pnpm --filter @open-design/packaged test pixflow-bridge-http
+          pnpm --filter @open-design/packaged test pixflow-bridge-http pending-site-approval
       - name: Windows Bridge update regression
         run: |
           pnpm --filter @open-design/packaged test windows-bridge-updater

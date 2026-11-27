@@ -35,6 +35,7 @@ import { startPixflowBridgeHttpGateway, type PixflowBridgeGatewayHandle } from "
 import { startPackagedSidecars, type PackagedSidecarHandle, type PixflowPackagedSiteContext } from "./sidecars.js";
 import { openWindowsBridgeUpdateWindow } from './windows-bridge-update-launcher.js';
 import { createWindowsBridgeUpdater } from './windows-bridge-updater.js';
+import { createPendingSiteApproval } from './pending-site-approval.js';
 import { createBridgeLifecycleQueue } from './bridge-lifecycle-queue.js';
 import { syncWindowsUninstallDisplayVersion } from "./windows-lifecycle.js";
 
@@ -246,6 +247,7 @@ export async function runPixflowBridgeTray({
     }
   };
 
+  const approveSite = createPendingSiteApproval();
   let lastConnectionPrompt = 0;
   const switchSite = async (site: {
     siteKey: string;
@@ -265,18 +267,21 @@ export async function runPixflowBridgeTray({
       const marker = join(approvals, key);
       const approved = await readFile(marker, 'utf8').catch(() => '');
       if (approved !== address) {
-        if (Date.now() - lastConnectionPrompt < 30_000) return { ok: false, error: 'Try connecting again in a moment.' };
-        lastConnectionPrompt = Date.now();
-        const choice = await electron.dialog.showMessageBox({
-          signal: AbortSignal.timeout(60_000),
-          type: 'question', title: 'Connect WordPress to Pixflow Design Bridge?',
-          message: 'Allow this WordPress installation to use Bridge on this computer?',
-          detail: address + '\n\nAdministrators of this installation can use local agents, projects and terminals. Approve a site only if you trust its administrators.',
-          buttons: ['Cancel', 'Connect site'], defaultId: 0, cancelId: 0, noLink: true,
+        const error = await approveSite(key, address, async () => {
+          if (Date.now() - lastConnectionPrompt < 30_000) return 'Try connecting again in a moment.';
+          lastConnectionPrompt = Date.now();
+          const choice = await electron.dialog.showMessageBox({
+            signal: AbortSignal.timeout(60_000),
+            type: 'question', title: 'Connect WordPress to Pixflow Design Bridge?',
+            message: 'Allow this WordPress installation to use Bridge on this computer?',
+            detail: address + '\n\nAdministrators of this installation can use local agents, projects and terminals. Approve a site only if you trust its administrators.',
+            buttons: ['Cancel', 'Connect site'], defaultId: 0, cancelId: 0, noLink: true,
+          });
+          if (choice.response !== 1) return 'Connection declined on this computer.';
+          await mkdir(approvals, { recursive: true, mode: 0o700 });
+          await writeFile(marker, address, { mode: 0o600 });
         });
-        if (choice.response !== 1) return { ok: false, error: 'Connection declined on this computer.' };
-        await mkdir(approvals, { recursive: true, mode: 0o700 });
-        await writeFile(marker, address, { mode: 0o600 });
+        if (error) return { ok: false, error };
       }
     }
     return lifecycle.run(async () => {
