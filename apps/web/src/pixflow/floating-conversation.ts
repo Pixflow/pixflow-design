@@ -94,17 +94,51 @@ export function floatingConversationScope(surface: string, fallback: string): st
   return active?.surface === surface ? active.historyKey : fallback;
 }
 
+function addressForChat(historyKey: string, surface: string): FloatingConversation {
+  const active = readFloatingConversation();
+  if (active?.historyKey === historyKey && active.surface === surface) return active;
+  const base = legacyRunKey(surface).replace(/:post:\d+$/, '');
+  const scoped = { historyKey, surface, runKey: `${base}:conversation:${encodeURIComponent(historyKey)}` };
+  try {
+    if (sessionStorage.getItem(scoped.runKey) !== null) return scoped;
+    // Older receipts can still be in use by another document. Leave them in
+    // place and adopt one only when it identifies this site's user and chat.
+    for (let index = 0; index < sessionStorage.length; index++) {
+      const key = sessionStorage.key(index);
+      if (!key?.startsWith(base)) continue;
+      const suffix = key.slice(base.length);
+      if (suffix && (surface !== 'bricks' || !/^:post:[1-9]\d*$/.test(suffix))) continue;
+      try {
+        const receipt = JSON.parse(sessionStorage.getItem(key) || 'null');
+        if (receipt?.metadata?.sessionKey === historyKey) return { historyKey, surface, runKey: key };
+      } catch { /* A damaged legacy record cannot identify its owner. */ }
+    }
+  } catch { /* The selected chat still works when browser storage is unavailable. */ }
+  return scoped;
+}
+
 export function rememberFloatingConversation(historyKey: string, surface: string): void {
   if (!ordinary(surface)) return;
-  const active = readFloatingConversation();
-  const runKey = active?.historyKey === historyKey && active.surface === surface ? active.runKey : legacyRunKey(surface);
-  try { sessionStorage.setItem(referenceKey(), JSON.stringify({historyKey, surface, runKey})); } catch { /* Durable history remains the source of truth. */ }
+  const address = addressForChat(historyKey, surface);
+  try { sessionStorage.setItem(referenceKey(), JSON.stringify(address)); } catch { /* Durable history remains the source of truth. */ }
+}
+
+/** Keep the first draft address across reloads before the first message is sent. */
+function firstDraftKey(surface: string): string {
+  const key = `${legacyRunKey(surface)}:unsent-draft`;
+  try {
+    const saved = sessionStorage.getItem(key);
+    if (saved && /^pixflow-panel:[a-f\d-]{36}$/i.test(saved)) return saved;
+  } catch { /* The mounted editor can still hold an in-memory draft. */ }
+  const created = `pixflow-panel:${randomUUID()}`;
+  try { sessionStorage.setItem(key, created); } catch { /* Storage may be full. */ }
+  return created;
 }
 
 function initialPanelSelection(owner: string, surface: string) {
   const address = ordinary(surface) ? readFloatingConversation() : null;
   // A fresh tab must never resolve an older editor's default conversation.
-  const emptyKey = ordinary(surface) && !address ? `pixflow-panel:${randomUUID()}` : null;
+  const emptyKey = ordinary(surface) && !address ? firstDraftKey(surface) : null;
   return { owner, address, emptyKey };
 }
 
@@ -129,7 +163,7 @@ export function useFloatingConversation(historyKey: string, surface: string, bus
     if (!requested || busy) return;
     if (requested.owner !== owner || requested.signal?.aborted) { setRequested(null); return; }
     const selectedSurface = ordinarySurface(surface);
-    const address = { historyKey: requested.historyKey, surface: selectedSurface, runKey: `${legacyRunKey(selectedSurface).replace(/:post:\d+$/, '')}:conversation:${encodeURIComponent(requested.historyKey)}` };
+    const address = addressForChat(requested.historyKey, selectedSurface);
     try { sessionStorage.setItem(owner, JSON.stringify(address)); } catch { /* The mounted selection remains usable. */ }
     setSelection({ owner, address, emptyKey: null });
     rememberLastActiveChat(conversationBinding(requested.historyKey)!);

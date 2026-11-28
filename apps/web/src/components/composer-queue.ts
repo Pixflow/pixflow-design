@@ -163,6 +163,19 @@ export function useComposerQueue(options: {
       paused: value.items.some(item => item.state !== 'accepted') ? value.paused : false,
       items: [...value.items, { id: secureRandomUUID(), prompt, attachments, comments, meta, state: 'queued' }],
     })),
+    keepRejected: (prompt: string, attachments: ChatAttachment[], comments: ChatCommentAttachment[], meta?: ChatSendMeta) => {
+      const key = options.key;
+      if (!key) return false;
+      const item: ComposerQueueItem = { id: secureRandomUUID(), prompt, attachments, comments, meta, state: 'queued' };
+      const withItem = (queue: QueueState): QueueState => ({
+        ...queue, paused: true, steeringPauseIds: undefined, items: [item, ...queue.items],
+      });
+      if (mounted.current && scope.current === key) return change(withItem);
+      try {
+        sessionStorage.setItem(key, JSON.stringify(withItem(readComposerQueue(key))));
+        return true;
+      } catch { return false; }
+    },
     recoverClaude: (messageId: string, conversationId: string, prompt: string, attachments: ChatAttachment[], comments: ChatCommentAttachment[], meta?: ChatSendMeta) =>
       recoverClaude({ id: secureRandomUUID(), prompt, attachments, comments, meta, state: 'queued' }, messageId, conversationId),
     clearClaudeSignIn: () => change(value => ({

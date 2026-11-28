@@ -15,17 +15,13 @@ final class HistoryRepository
     public function locked(string $identity, callable $callback): mixed
     {
         global $wpdb;
-        $pdo = $GLOBALS['@pdo'] ?? null;
-        if (defined('DB_ENGINE') && strtolower((string) DB_ENGINE) === 'sqlite' && $pdo instanceof \PDO) {
-            $pdo->exec('BEGIN IMMEDIATE');
-            try { $result = $callback(); $pdo->exec('COMMIT'); return $result; }
-            catch (\Throwable $error) { $pdo->exec('ROLLBACK'); throw $error; }
-        }
+        $sqlite = defined('DB_ENGINE') && strtolower((string) DB_ENGINE) === 'sqlite' && ($GLOBALS['@pdo'] ?? null) instanceof \PDO;
         $lock = 'pf_history_' . substr(hash('sha256', $wpdb->prefix . $identity), 0, 48);
-        if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock)) !== 1) {
+        if (!$sqlite && (int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock)) !== 1) {
             return new \WP_Error('pixflow_history_busy', 'Chat history is busy. Please retry.', ['status' => 503]);
         }
         try {
+            // Let the WordPress driver track the transaction around mixed wpdb and native writes.
             $this->check($wpdb->query('START TRANSACTION'));
             try {
                 $result = $callback();
@@ -33,7 +29,7 @@ final class HistoryRepository
                 return $result;
             } catch (\Throwable $error) { $wpdb->query('ROLLBACK'); throw $error; }
         }
-        finally { $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock)); }
+        finally { if (!$sqlite) $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock)); }
     }
 
     private function check(mixed $result): void

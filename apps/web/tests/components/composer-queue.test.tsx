@@ -411,3 +411,14 @@ it('restores a Claude prompt after dispatch acknowledgement and keeps later prom
   act(() => { result.current.resume(); });
   expect(send.mock.calls[1]?.[0]).toBe('Build this');
 });
+
+it('retains a rejected send in its original chat for manual retry after switching chats', () => {
+  const send = vi.fn();
+  const { result, rerender } = renderHook(({ key }) => useComposerQueue({ key, streaming: false, disabled: false, send }), { initialProps: { key: 'first' } });
+  const keep = result.current.keepRejected;
+  rerender({ key: 'second' });
+  act(() => { expect(keep('original prompt', [], [])).toBe(true); });
+  expect(readComposerQueue('first')).toMatchObject({ paused: true, items: [{ prompt: 'original prompt' }] });
+  expect(result.current.items).toEqual([]);
+  expect(send).not.toHaveBeenCalled();
+});

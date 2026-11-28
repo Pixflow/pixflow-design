@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 const owner = vi.hoisted(() => ({ restBaseUrl: 'https://test.invalid/rest', userId: 1 }));
 vi.mock('../../src/pixflow/wordpress-context', () => ({ getPixflowWordPressConfig: () => owner }));
 import { loadComposerDraft, saveComposerDraft, loadComposerSnapshot, saveComposerSnapshot } from '../../src/components/composer-draft';
-afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); owner.userId = 1; });
+afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); owner.userId = 1; });
 it('keeps the latest draft through a quota failure and composer remount without resurrecting old text', () => {
   localStorage.setItem('quota-draft', 'Older text');
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError'); });
@@ -30,4 +30,26 @@ it('isolates attachment snapshots by signed-in owner', () => {
   saveComposerSnapshot('private-snapshot', {text:'private', attachments: [{path:'private.png'}]});
   owner.userId = 2;
   expect(loadComposerSnapshot('private-snapshot')).toBeNull();
+});
+
+it('recovers unsent text and uploaded file references after reload with local storage full', async () => {
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (this === localStorage) throw new DOMException('Full', 'QuotaExceededError');
+    setItem.call(this, key, value);
+  });
+  saveComposerDraft('reload', 'follow-up');
+  saveComposerSnapshot('reload', {text:'follow-up', attachments:[{path:'file.png'}]});
+  vi.resetModules();
+  const restored = await import('../../src/components/composer-draft');
+  expect(restored.loadComposerDraft('reload')).toBe('follow-up');
+  expect(restored.loadComposerSnapshot('reload')).toEqual({text:'follow-up', attachments:[{path:'file.png'}]});
+  owner.userId = 2;
+  expect(restored.loadComposerDraft('reload')).toBeNull();
+  expect(restored.loadComposerSnapshot('reload')).toBeNull();
+  owner.userId = 1;
+  vi.restoreAllMocks();
+  restored.saveComposerDraft('reload', '');
+  restored.saveComposerSnapshot('reload', {text:'', attachments:[]});
+  expect(sessionStorage.length).toBe(0);
 });

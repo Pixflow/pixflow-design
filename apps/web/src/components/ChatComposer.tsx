@@ -1271,13 +1271,24 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         const submittedOwner = draftOwner.current;
         const recoverSubmission = () => {
           if (draftOwner.current === submittedOwner) {
-            if (!draftRef.current) restoreComposerDraft({ text: prompt, attachments: nextAttachments, commentAttachments: nextCommentAttachments, meta });
+            if (draftRef.current || snapshotRef.current.attachments?.length || snapshotRef.current.commentAttachments?.length) {
+              if (messageQueue.keepRejected(prompt, nextAttachments, nextCommentAttachments, meta)) return;
+              // Both storage areas may be full. Keep both messages editable in this tab.
+              const newer = snapshotRef.current;
+              restoreComposerDraft({ ...newer, text: [prompt, draftRef.current].filter(Boolean).join('\n\n'),
+                attachments: [...nextAttachments, ...(newer.attachments ?? [])],
+                commentAttachments: [...nextCommentAttachments, ...(newer.commentAttachments ?? [])] });
+            } else restoreComposerDraft({ text: prompt, attachments: nextAttachments, commentAttachments: nextCommentAttachments, meta });
           } else {
             const saved = loadComposerSnapshot<Parameters<ChatComposerHandle['restoreDraft']>[0]>(submittedOwner);
             // Recovery belongs to the submitting chat, never the newly selected one.
             if (!saved?.text && !saved?.attachments?.length && !saved?.commentAttachments?.length) {
               saveComposerSnapshot(submittedOwner, { text: prompt, attachments: nextAttachments, commentAttachments: nextCommentAttachments, meta });
               saveComposerDraft(submittedOwner, prompt);
+            } else if (!messageQueue.keepRejected(prompt, nextAttachments, nextCommentAttachments, meta)) {
+              const text = [prompt, saved.text].filter(Boolean).join('\n\n');
+              saveComposerSnapshot(submittedOwner, { ...saved, text, attachments: [...nextAttachments, ...(saved.attachments ?? [])], commentAttachments: [...nextCommentAttachments, ...(saved.commentAttachments ?? [])] });
+              saveComposerDraft(submittedOwner, text);
             }
           }
         };

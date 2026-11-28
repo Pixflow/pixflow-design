@@ -69,6 +69,7 @@ describe('floating conversation navigation', () => {
   });
   it('retains the exact history and run checkpoint across a page/editor change', () => {
     const original = floatingRunStorageKey('bricks');
+    sessionStorage.setItem(original, JSON.stringify({metadata: {sessionKey: 'bricks:conversation-a'}}));
     rememberFloatingConversation('bricks:conversation-a', 'bricks');
     owner.postId = 99;
     expect(readFloatingConversation()?.historyKey).toBe('bricks:conversation-a');
@@ -105,6 +106,25 @@ describe('floating conversation navigation', () => {
     sessionStorage.setItem(key, JSON.stringify({...original, runKey: original.runKey.replace(':user:1:', ':user:10:')}));
     expect(readFloatingConversation()).toBeNull();
   });
+});
+
+it('restores an unsent first draft on reload and starts fresh in a new tab', async () => {
+  const { renderHook } = await import('@testing-library/react');
+  const { useFloatingConversation } = await import('../../src/pixflow/floating-conversation');
+  sessionStorage.clear();
+  const mount = () => renderHook(() => useFloatingConversation('editor', 'bricks'));
+  const first = mount();
+  const key = first.result.current.historyKey;
+  expect(first.result.current.continuing).toBe(false);
+  first.unmount();
+  const reopened = mount();
+  expect(reopened.result.current.historyKey).toBe(key);
+  expect(reopened.result.current.continuing).toBe(false);
+  reopened.unmount();
+  sessionStorage.clear();
+  const fresh = mount();
+  expect(fresh.result.current.historyKey).not.toBe(key);
+  fresh.unmount();
 });
 
 it('keeps the session chat during native initialization and respects explicit builder handoffs', async () => {
@@ -158,4 +178,29 @@ it('keeps automatic queue dispatch paused through a deferred chat selection', as
   expect(dispatched).not.toContain('admin:original');
   expect(hook.result.current.historyKey).toBe(conversationSessionKey(binding));
   cleanup();
+});
+
+it.each(['admin', 'bricks'])('only reattaches an interrupted %s run to its original chat', surface => {
+  const a = 'conversation-a';
+  rememberFloatingConversation(a, surface);
+  const original = floatingRunStorageKey(surface);
+  sessionStorage.setItem(original, JSON.stringify({metadata: {sessionKey: a}}));
+  rememberFloatingConversation('conversation-b', surface);
+  expect(sessionStorage.getItem(floatingRunStorageKey(surface))).toBeNull();
+  owner.postId = 99;
+  rememberFloatingConversation(a, surface);
+  expect(floatingRunStorageKey(surface)).toBe(original);
+});
+
+it('recovers an older page-scoped receipt only for the saved chat after leaving that page', () => {
+  const legacy = floatingRunStorageKey('bricks');
+  sessionStorage.setItem(legacy, JSON.stringify({metadata: {sessionKey: 'old-chat'}}));
+  owner.postId = 99;
+  rememberFloatingConversation('another-chat', 'bricks');
+  expect(floatingRunStorageKey('bricks')).not.toBe(legacy);
+  rememberFloatingConversation('old-chat', 'bricks');
+  expect(floatingRunStorageKey('bricks')).toBe(legacy);
+  owner.userId = 2;
+  rememberFloatingConversation('old-chat', 'bricks');
+  expect(floatingRunStorageKey('bricks')).not.toBe(legacy);
 });

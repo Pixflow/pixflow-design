@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recover builder chat drafts and queued messages after storage interruptions, and keep chat history available on SQLite sites.
 - Keep generated and placeholder image captions empty unless requested or required by the saved design.
 - Improve assistant file-tool guidance and distinguish existing Bricks elements from the available element catalogue.
 - Verify native tabs in saved-page previews and wait for visible images to decode before measuring their layout.

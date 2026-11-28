@@ -33,6 +33,9 @@ final class HistorySqliteWpdb
             $value = $values[$index++]; return $match[0] === '%d' ? (string) (int) $value : $this->pdo->quote((string) $value);
         }, $sql);
     }
+    public function query(string $sql): int|false {
+        return $this->pdo->exec($sql === 'START TRANSACTION' ? 'BEGIN IMMEDIATE' : $sql);
+    }
     public function insert(string $table, array $row): never { throw new RuntimeException('SQLite must use the bound native insert path.'); }
     public function update(string $table, array $row, array $where): int|false {
         if ($this->beforeUpdate) { $callback = $this->beforeUpdate; $this->beforeUpdate = null; $callback(); }
@@ -70,6 +73,7 @@ require __DIR__ . '/../src/Projects/ProjectRepository.php';
 require __DIR__ . '/../src/Projects/ProjectAccessRepository.php';
 require __DIR__ . '/../src/Projects/ProjectPermission.php';
 require __DIR__ . '/../src/Od/ProjectAdapter.php';
+require __DIR__ . '/../src/Chat/SavedPlan.php';
 require __DIR__ . '/../src/Chat/HistoryService.php';
 require __DIR__ . '/../src/Chat/ConversationFork.php';
 $repo = new PixflowDesign\WordPress\Projects\ProjectRepository();

@@ -27,6 +27,9 @@ final class HistorySqliteWpdb
             $value = $values[$index++]; return $match[0] === '%d' ? (string) (int) $value : $this->pdo->quote((string) $value);
         }, $sql);
     }
+    public function query(string $sql): int|false {
+        return $this->pdo->exec($sql === 'START TRANSACTION' ? 'BEGIN IMMEDIATE' : $sql);
+    }
     public function insert(string $table, array $row): never { throw new RuntimeException('SQLite must use the bound native insert path.'); }
     public function update(string $table, array $row, array $where): int|false {
         if ($this->beforeUpdate) { $callback = $this->beforeUpdate; $this->beforeUpdate = null; $callback(); }
@@ -171,4 +174,10 @@ $history->migrate(['uuid' => 'project-1', 'title' => $oldTitle, 'metadata' => ['
 $rows = PixflowDesign\WordPress\Chat\ChatTitle::restore_project_rows([['uuid' => 'project-1', 'title' => $oldTitle]]);
 history_sqlite_check($rows[0]['title'] === $prompt, 'Batched list restores legacy title from durable history');
 history_sqlite_check($history->conversation('project-1', 'title-test')['title'] === $oldTitle, 'Read projection leaves saved history untouched');
+$pdo->exec('CREATE TABLE qa_history_rollback (value INTEGER)');
+$denied = $history->locked('rollback', static function () use ($pdo) {
+    $pdo->exec('INSERT INTO qa_history_rollback VALUES (1)');
+    return new WP_Error('test_denied', 'Test rollback');
+});
+history_sqlite_check(is_wp_error($denied) && (int) $pdo->query('SELECT COUNT(*) FROM qa_history_rollback')->fetchColumn() === 0, 'An unsuccessful SQLite operation rolls back its writes');
 echo "chat-history-sqlite: {$checks} checks passed\n";
