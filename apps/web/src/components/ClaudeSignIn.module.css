@@ -1,16 +1,39 @@
-/* Let instructions occupy a separate full-width row in the provider grid. */
 .root { display: contents; }
-.actions { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; }
-.hint { font-size: 12px; line-height: 1.5; color: var(--text); grid-column: 1 / -1; padding: 0 16px 12px; }
-
+.actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
 .actions .signIn { background: var(--bg-fill-tertiary, var(--bg-muted)); border-color: transparent; }
-.actions .signIn:hover:not(:disabled) { background: var(--bg-fill-tertiary, var(--bg-muted)); border-color: var(--border-strong); }
+.actions .signIn:hover:not(:disabled) { border-color: var(--border-strong); }
+.error { grid-column: 1 / -1; padding: 0 16px 12px; font-size: 12px; color: var(--text); }
 
-.actions button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
-.actions button svg { flex-shrink: 0; }
-.actions { flex-wrap: wrap; }
-.recovery { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 0 16px 12px; font-size: 12px; line-height: 1.5; color: var(--text); }
-.codeRow { display: flex; align-items: center; gap: 8px; width: 100%; }
-.codeRow input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--bg-fill-tertiary, var(--bg-muted)); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; }
-@media (max-width: 480px) { .codeRow { flex-wrap: wrap; } }
-@media (max-width: 480px) { .actions { justify-content: flex-start; padding: 0 16px 12px; flex-wrap: wrap; } }
+.root[data-align="start"] .actions { justify-content: flex-start; padding-inline: 0; }
+.root[data-align="start"] .error { padding-inline: 0; text-align: start; }
+
+.panel {
+  grid-column: 1 / -1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-panel);
+  color: var(--text);
+  text-align: start;
+}
+.header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; background: var(--bg-elevated); border-bottom: 1px solid var(--border); }
+.title, .body .open { display: inline-flex; align-items: center; gap: 8px; }
+.title { font-size: 13px; font-weight: 600; }
+.title svg { color: var(--accent); flex: none; }
+.body { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; padding: 14px 16px 16px; }
+.hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+.body .open { justify-self: start; gap: 5px; }
+.form { grid-column: 1 / -1; display: grid; gap: 6px; margin: 0; }
+.form label { font-size: 12px; font-weight: 600; }
+.codeRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 8px; }
+.codeRow input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font: inherit; color: var(--text); background: var(--bg-elevated); }
+.codeRow input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@container (max-width: 440px) {
+  .body, .codeRow { grid-template-columns: minmax(0, 1fr); }
+  .body { gap: 10px; }
+  .codeRow button { min-height: 36px; }
+}

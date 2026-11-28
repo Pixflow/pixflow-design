@@ -6,7 +6,7 @@ import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 import styles from './ClaudeSignIn.module.css';
 
-export function ClaudeSignIn({ onConnected, authenticated = false, testAction, requireFreshSignIn = false }: { onConnected: () => void; authenticated?: boolean; testAction?: ReactNode; requireFreshSignIn?: boolean }) {
+export function ClaudeSignIn({ onConnected, authenticated = false, testAction, requireFreshSignIn = false, align }: { align?: 'start'; onConnected: () => void; authenticated?: boolean; testAction?: ReactNode; requireFreshSignIn?: boolean }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<ClaudeSignInStatus>({state:'idle',source:null});
   const [busy, setBusy] = useState(false);
@@ -87,26 +87,46 @@ export function ClaudeSignIn({ onConnected, authenticated = false, testAction, r
     }
     finally { ++revision.current; if (live.current) setBusy(false); }
   };
-  return <div className={styles.root}>
+  if (!waiting) return <div className={styles.root} data-align={align}>
     <div className={styles.actions}>
-      <Button className={styles.signIn} disabled={busy || waiting} onClick={() => void act('start')}>
-        {waiting ? <><Icon name="spinner" size={14} className="icon-spin" />{t('settings.claudeWaiting')}</> : t(authenticated || status.state === 'connected' ? 'settings.claudeSignInAgain' : 'settings.claudeSignIn')}
+      <Button className={styles.signIn} disabled={busy} onClick={() => void act('start')}>
+        {t(authenticated || status.state === 'connected' ? 'settings.claudeSignInAgain' : 'settings.claudeSignIn')}
       </Button>
-      {waiting ? <Button variant="ghost" disabled={busy} onClick={() => void act('cancel')}>{t('common.cancel')}</Button> : null}
-      {!waiting ? testAction : null}
+      {testAction}
     </div>
-    {status.state === 'failed' || status.state === 'timed-out' || actionError ? <span role="alert" className={styles.hint}>{t('settings.claudeSignInFailed')}</span> : null}
-    {waiting ? <span role="status" className={styles.hint}>{t(connectionLost ? 'settings.claudeConnectionRecovery' : 'settings.claudeBrowserHint')}</span> : null}
-    {waiting && status.attemptId && (status.canOpenBrowser || status.acceptsCode) ? <div className={styles.recovery}>
-      {status.canOpenBrowser ? <Button variant="ghost" disabled={busy || connectionLost} onClick={()=>void act('open-browser')}>{t('settings.claudeOpenSignIn')}</Button> : null}
-      {status.acceptsCode ? <>
-        <label htmlFor={codeId}>{t('settings.claudeCodeLabel')}</label>
-        <div className={styles.codeRow}>
-          <input id={codeId} aria-describedby={`${codeId}-hint`} type="password" autoComplete="off" spellCheck={false} value={code} disabled={busy || connectionLost} onChange={event=>setCode(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();if(code.trim()&&!busy&&!connectionLost)void act('code');}}}/>
-          <Button disabled={busy || connectionLost || !code.trim()} onClick={()=>void act('code')}>{t('settings.claudeCompleteSignIn')}</Button>
-        </div>
-        <span id={`${codeId}-hint`}>{t('settings.claudeCodeHint')}</span>
-      </> : null}
-    </div> : null}
+    {(status.state === 'failed' || status.state === 'timed-out' || actionError) &&
+      <span role="alert" className={styles.error}>{t(status.state === 'timed-out' ? 'settings.claudeSignInExpired' : 'settings.claudeSignInFailed')}</span>}
   </div>;
+
+  return <section className={styles.panel} aria-labelledby={`${codeId}-title`}>
+    <div className={styles.header}>
+      <strong id={`${codeId}-title`} className={styles.title}>
+        <Icon name="spinner" size={15} className="icon-spin" />
+        {t('settings.claudeWaiting')}
+      </strong>
+      <Button variant="ghost" disabled={busy} onClick={() => void act('cancel')}>{t('common.cancel')}</Button>
+    </div>
+    <div className={styles.body}>
+      <p id={`${codeId}-hint`} role="status" className={styles.hint}>
+        {t(connectionLost ? 'settings.claudeConnectionRecovery' : status.acceptsCode ? 'settings.claudeCodeHint' : 'settings.claudeBrowserHint')}
+      </p>
+      {status.attemptId && status.canOpenBrowser &&
+        <Button variant="ghost" className={styles.open} disabled={busy || connectionLost} onClick={() => void act('open-browser')}>
+          {t('settings.claudeOpenSignIn')}<Icon name="external-link" size={13} />
+        </Button>}
+      {status.attemptId && status.acceptsCode &&
+        <form className={styles.form} onSubmit={event => {
+          event.preventDefault();
+          if (code.trim() && !busy && !connectionLost) void act('code');
+        }}>
+          <label htmlFor={codeId}>{t('settings.claudeCodeLabel')}</label>
+          <div className={styles.codeRow}>
+            <input id={codeId} aria-describedby={`${codeId}-hint`} type="password" autoComplete="off" spellCheck={false}
+              value={code} disabled={busy || connectionLost} onChange={event => setCode(event.target.value)} />
+            <Button type="submit" variant="primary" disabled={busy || connectionLost || !code.trim()}>{t('settings.claudeCompleteSignIn')}</Button>
+          </div>
+        </form>}
+      {actionError && <span role="alert" className={styles.hint}>{t('settings.claudeSignInFailed')}</span>}
+    </div>
+  </section>;
 }

@@ -8,9 +8,13 @@ import { bridgeUpdateRequiredForProps } from '../pixflow/bridge-update-gate';
 import { useT } from '../i18n';
 import type { AgentInfo, ApiProtocol, ApiProtocolConfig, AppConfig, ConnectionTestResponse, ExecMode, ProviderModelOption, ProviderModelsResponse } from '../types';
 import { Icon } from './Icon';
-import { IconCheck, IconCircle, IconCircleCheck, IconHammer, IconAdjustmentsHorizontal, IconRefresh, IconLoader2, IconInfoCircle, IconX } from '@tabler/icons-react';
+import { IconCheck, IconCircle, IconCircleCheck, IconHammer, IconAdjustmentsHorizontal, IconRefresh, IconLoader2, IconDeviceDesktop, IconDownload, IconChevronDown, IconInfoCircle, IconX } from '@tabler/icons-react';
 import { AgentIcon } from './AgentIcon';
 import { modelTradeoffLabel, orderModelOptionsByAvailability } from './modelOptions';
+import { namedAgentModels, effectiveAgentModelChoice } from './agentModelSelection';
+import { ClaudeSignIn } from './ClaudeSignIn';
+import { CodexUsage } from './CodexUsage';
+import { agentReasoningOptions } from '../utils/agentReasoning';
 import { PixflowLicensePanel } from './PixflowLicensePanel';
 import { API_KEY_PLACEHOLDERS, API_PROTOCOL_TABS, SUGGESTED_MODELS_BY_PROTOCOL } from '../state/apiProtocols';
 import { KNOWN_PROVIDERS } from '../state/config';
@@ -179,8 +183,8 @@ export function OnboardingView({
     (agent) => agent.available && agent.id !== 'amr',
   );
   const selectedAgent = visibleAgents.find((agent) => agent.id === config.agentId) ?? null;
-  const selectedAgentChoice = selectedAgent ? (config.agentModels?.[selectedAgent.id] ?? {}) : {};
-  const selectedAgentTestModel = selectedAgentChoice.model ?? selectedAgent?.models?.[0]?.id ?? '';
+  const selectedAgentChoice = effectiveAgentModelChoice(selectedAgent, selectedAgent ? config.agentModels?.[selectedAgent.id] : undefined) ?? {};
+  const selectedAgentTestModel = selectedAgentChoice.model ?? '';
   const selectedAgentTestReasoning = selectedAgentChoice.reasoning ?? '';
   const agentTestInputKey = [
     selectedAgent?.id ?? '',
@@ -196,6 +200,7 @@ export function OnboardingView({
 
   const localCliSelected = Boolean(selectedAgent) && daemonLive;
   const canTestAgent = localCliSelected;
+  const proInstalledAndActive = pixflowLicenseStatus?.pro?.installation === 'active';
   const freeAccess = pixflowLicenseStatus?.requires_license === false;
   const pixflowLicenseValid = freeAccess || pixflowLicenseStatus?.license.valid === true;
   const byokProviderOptions = [
@@ -205,13 +210,6 @@ export function OnboardingView({
       label: provider.label,
     })),
   ];
-  const agentModelOptions =
-    orderModelOptionsByAvailability(selectedAgent?.models ?? []).map((model) => ({
-      value: model.id,
-      label: model.label ?? model.id,
-      enabled: model.enabled !== false,
-      meta: modelTradeoffLabel(model, t) || undefined,
-    }));
   const fetchedProviderModels =
     activeProviderModelsCache[providerModelsInputKey] ?? [];
   const byokModelOptions = mergeOnboardingProviderModelOptions(
@@ -279,7 +277,7 @@ export function OnboardingView({
   const refreshRef = useRef(scanCliAgents);
   refreshRef.current = scanCliAgents;
   useEffect(() => {
-    if (!hydrated || step !== 2 || runtime !== 'local' || (daemonLive && visibleAgents.length > 0)) return;
+    if (hasPixflowWordPressContext() || !hydrated || step !== 2 || runtime !== 'local' || (daemonLive && visibleAgents.length > 0)) return;
     void refreshRef.current();
     const refresh = () => { if (!document.hidden) void refreshRef.current(); };
     const timer = window.setInterval(refresh, 12000);
@@ -450,8 +448,11 @@ export function OnboardingView({
                     daemonLive={daemonLive}
                     selectedAgentId={config.agentId}
                     selectedAgent={selectedAgent}
-                    selectedModel={selectedAgentChoice.model ?? selectedAgent?.models?.[0]?.id ?? ''}
-                    modelOptions={agentModelOptions}
+                    selectedModel={selectedAgentChoice.model ?? ''}
+                    selectedReasoning={selectedAgentTestReasoning}
+                    onSelectReasoning={(reasoning) => {
+                      if (selectedAgent) onAgentModelChange(selectedAgent.id, { ...selectedAgentChoice, reasoning });
+                    }}
                     scanStatus={cliScanStatus}
                     bridgeInstallerUrl={resolveOnboardingBridgeInstallerUrl()}
                     bridgeDownloadStarted={bridgeDownloadStarted}
@@ -467,7 +468,10 @@ export function OnboardingView({
                     }}
                     onSelectModel={(model) => {
                       if (!selectedAgent) return;
-                      onAgentModelChange(selectedAgent.id, { model });
+                      const options = agentReasoningOptions(selectedAgent, model);
+                      const reasoning = options.find(option => option.id === selectedAgentChoice.reasoning)?.id
+                        ?? options.find(option => option.id === 'medium')?.id ?? options[0]?.id;
+                      onAgentModelChange(selectedAgent.id, { model, reasoning });
                     }}
                     testState={visibleAgentTestState}
                     canTest={canTestAgent}
@@ -517,7 +521,15 @@ export function OnboardingView({
 
           </div>}
           {displayedStep === 3 && <div className={onboardingStyles.summary}>
-            <div><IconCheck size={22} stroke={1.75} aria-hidden="true" /><span><strong>{freeAccess ? translateUi("ui.entryShell.freeIsReady") : translateUi("ui.entryShell.licenseActivated")}</strong><small>{translateUi("ui.entryShell.yourExistingSiteConfigurationIsPreserved")}</small></span></div>
+            <div>
+              <IconCheck size={22} stroke={1.75} aria-hidden="true" />
+              <span>
+                <strong>{proInstalledAndActive ? 'Pixflow Design Pro' : freeAccess ? translateUi("ui.entryShell.freeIsReady") : translateUi("ui.entryShell.licenseActivated")}</strong>
+                <small>{proInstalledAndActive && pixflowLicenseStatus.license.valid
+                  ? translateUi("ui.entryShell.licenseActivated")
+                  : translateUi("ui.entryShell.yourExistingSiteConfigurationIsPreserved")}</small>
+              </span>
+            </div>
             <div><IconCheck size={22} stroke={1.75} aria-hidden="true" /><span><strong>{runtime === 'byok' ? translateUi("ui.entryShell.apiProviderConfigured") : selectedAgent?.name ?? translateUi("ui.entryShell.aiSubscriptionConnected")}</strong><small>{translateUi("ui.entryShell.providerUsageLimitsAndBillingStillApply")}</small></span></div>
             {!freeAccess && <p>{translateUi("ui.entryShell.frameworksExtraResourcesMediaProvidersAndDictation")}</p>}
           </div>}
@@ -563,7 +575,8 @@ function OnboardingCliSetupPanel({
   selectedAgentId,
   selectedAgent,
   selectedModel,
-  modelOptions,
+  selectedReasoning,
+  onSelectReasoning,
   scanStatus,
   bridgeInstallerUrl,
   bridgeDownloadStarted,
@@ -581,7 +594,8 @@ function OnboardingCliSetupPanel({
   selectedAgentId: string | null;
   selectedAgent: AgentInfo | null;
   selectedModel: string;
-  modelOptions: Array<{ value: string; label: string }>;
+  selectedReasoning: string;
+  onSelectReasoning: (reasoning: string) => void;
   scanStatus: 'idle' | 'scanning' | 'done';
   bridgeInstallerUrl: string;
   bridgeDownloadStarted: boolean;
@@ -599,6 +613,8 @@ function OnboardingCliSetupPanel({
 }) {
   const translateUi = usePixflowUiTranslation();
   const t = useT();
+  const models = namedAgentModels(selectedAgent);
+  const reasoningOptions = agentReasoningOptions(selectedAgent, selectedModel);
   const scanning = scanStatus === 'scanning';
   const running = testState.status === 'running';
   const showEmpty = scanStatus === 'done' && agents.length === 0;
@@ -607,6 +623,7 @@ function OnboardingCliSetupPanel({
   });
   const [bridgeChecking, setBridgeChecking] = useState(false);
   const [bridgeError, setBridgeError] = useState('');
+  const [needsPairing, setNeedsPairing] = useState(false);
   const [bridgeRetry, setBridgeRetry] = useState(0);
   const refreshAgents = useRef(onRefresh);
   refreshAgents.current = onRefresh;
@@ -621,10 +638,15 @@ function OnboardingCliSetupPanel({
     void (async () => {
       const health = await probePixflowOptionalBridge({ force: true });
       if (cancelled) return;
-      if (!health.available) throw new Error(health.error || t('ui.finalAnnotation.bridgeDisconnected'));
+      setNeedsPairing(health.status === 'unpaired');
+      if (health.status === 'unpaired') {
+        setBridgeConnected(false);
+        return;
+      }
+      if (!health.available && health.status !== 'restorable') throw new Error(health.error || t('ui.finalAnnotation.bridgeDisconnected'));
       const update = bridgeUpdateRequiredForProps({ active: true, mode: 'daemon', installedVersion: health.version, requiredVersion: health.requiredVersion }, {});
       if (update.required) throw new Error(t('ui.finalAnnotation.bridgeUpdate'));
-      await ensurePixflowOptionalBridgeSiteContext({ allowSiteSwitch: true });
+      await ensurePixflowOptionalBridgeSiteContext({ allowSiteSwitch: false });
       if (cancelled) return;
       setBridgeConnected(true);
       refreshAgents.current();
@@ -637,6 +659,9 @@ function OnboardingCliSetupPanel({
   }, [bridgeRetry, t]);
 
   useEffect(() => {
+    function retryAfterPairing(event: Event) {
+      if ((event as CustomEvent).detail?.source === 'native-extension') setBridgeRetry(value => value + 1);
+    }
     function onBridgeStatus(event: Event) {
       const detail = event instanceof CustomEvent
         ? event.detail as OnboardingBridgeStatusPayload
@@ -646,7 +671,11 @@ function OnboardingCliSetupPanel({
     }
 
     window.addEventListener('pixflow-design:bridge-status', onBridgeStatus);
-    return () => window.removeEventListener('pixflow-design:bridge-status', onBridgeStatus);
+    window.addEventListener('pixflow-design:bridge-reconnect-request', retryAfterPairing);
+    return () => {
+      window.removeEventListener('pixflow-design:bridge-status', onBridgeStatus);
+      window.removeEventListener('pixflow-design:bridge-reconnect-request', retryAfterPairing);
+    };
   }, []);
 
   useEffect(() => {
@@ -661,35 +690,26 @@ function OnboardingCliSetupPanel({
   }, [bridgeConnected]);
 
   return (
-    <div className="onboarding-view__setup-panel">
-      <a className={onboardingStyles.articleLink} href="https://pixflow.dev/blog/what-is-pixflow-design-bridge" target="_blank" rel="noopener noreferrer">
-        {t("ui.finalOnboarding.105e56e56f")}
-      </a>
-      {bridgeChecking ? (
-        <p className={onboardingStyles.connectionGate} role="status">{t('ui.finalAnnotation.bridgeChecking')}</p>
-      ) : bridgeConnected ? (
-        <p className={onboardingStyles.connectionGate} role="status">{t('ui.finalAnnotation.bridgeConnected')}</p>
-      ) : (
-        <section className={onboardingStyles.bridgeSetup} aria-labelledby="pixflow-bridge-setup-title">
-          <div>
-            <strong id="pixflow-bridge-setup-title">{translateUi("ui.entryShell.connectPixflowDesignBridge")}</strong>
-            <p>
-              {translateUi("ui.entryShell.theBridgeIsASmallAppThat")} </p>
-          </div>
-          <ol className={onboardingStyles.bridgeSteps}>
-            <li>{translateUi("ui.entryShell.downloadAndInstallPixflowDesignBridge")}</li>
-            <li>{translateUi("ui.entryShell.openTheBridgeAndKeepItRunning")}</li>
-            <li>{translateUi("ui.entryShell.allowBrowserAccessWhenPromptedInFirefox")}</li>
-            <li>{translateUi("ui.entryShell.installAndSignInToYourPreferred")}</li>
-          </ol>
+    <div className={onboardingStyles.connectPanel}>
+      <section className={onboardingStyles.bridgeCard} aria-labelledby="pixflow-bridge-setup-title">
+        <div className={onboardingStyles.bridgeRow}>
+          <span className={onboardingStyles.bridgeIcon}><IconDeviceDesktop size={20} stroke={1.65} aria-hidden="true" /></span>
+          <strong id="pixflow-bridge-setup-title">{bridgeChecking || bridgeConnected ? 'Pixflow Design Bridge' : translateUi("ui.entryShell.connectPixflowDesignBridge")}</strong>
+          {(bridgeChecking || bridgeConnected) && <span role="status" className={onboardingStyles.bridgeState}>
+            {bridgeChecking ? <IconLoader2 className="icon-spin" size={14} aria-hidden="true" /> : <IconCircleCheck size={15} aria-hidden="true" />}
+            {t(bridgeChecking ? 'ui.finalAnnotation.bridgeChecking' : 'ui.finalAnnotation.bridgeConnected')}
+          </span>}
+        </div>
+        {!bridgeChecking && !bridgeConnected && <div className={onboardingStyles.bridgeRecovery}>
+          {needsPairing && <p role="status">{t('ui.nativeShell.siteNeedsPairing')} Pixflow Bridge (Chrome) Ã¢â€ â€™ <strong>{t('ui.nativeShell.connectThisSite')}</strong></p>}
           <div className={onboardingStyles.bridgeActions}>
-            <Button onClick={() => setBridgeRetry((value) => value + 1)}>{t('ui.direct-site.retryConnection')}</Button>
+            <Button variant="primary" onClick={() => setBridgeRetry((value) => value + 1)}>{t('ui.direct-site.retryConnection')}</Button>
             <Button
-              variant="primary"
+              variant="ghost"
               className={onboardingStyles.bridgeDownload}
               onClick={() => onDownloadBridge(bridgeInstallerUrl)}
             >
-              {translateUi("ui.entryShell.downloadPixflowDesignBridge")} </Button>
+              <IconDownload size={15} aria-hidden="true" />{translateUi("ui.entryShell.downloadPixflowDesignBridge")}</Button>
             {bridgeDownloadStarted ? (
               <span role="status">{translateUi("ui.entryShell.openTheInstalledBridgeWeLlLook")}</span>
             ) : null}
@@ -699,107 +719,142 @@ function OnboardingCliSetupPanel({
             <p>
               <TranslatedText id="ui.entryShell.theMacDmgIsForAppleSilicon" values={{ account: <a href="https://pixflow.dev/account" target="_blank" rel="noopener noreferrer">{translateUi('ui.entryShell.yourAccount')}</a> }} /> </p>
           ) : null}
-        </section>
-      )}
-      <p className={onboardingStyles.help}>{translateUi("ui.entryShell.useChromeEdgeOrFirefoxForThe")} <a href="https://docs.pixflow.dev/plugin/bridge/browser-access/" target="_blank" rel="noopener noreferrer">{translateUi("ui.entryShell.accidentallyBlockedAccess")}</a> · <a href="https://docs.pixflow.dev/plugin/bridge/agents-and-providers/" target="_blank" rel="noopener noreferrer">{translateUi("ui.entryShell.installOrSignInToAnAgent")}</a></p>
-      <div className="onboarding-view__setup-head">
-        <div>
-          <strong>{translateUi("ui.entryShell.findAndSelectYourLocalCli")}</strong>
-          <p>{daemonLive ? t('settings.codeAgentHint') : t('settings.modeDaemonOffline')}</p>
-        </div>
-        <div className="onboarding-view__setup-head-actions">
-          <button
-            type="button"
-            className={`onboarding-view__mini-button${scanning ? ' is-loading' : ''}`}
-            onClick={onRefresh}
-            disabled={scanning}
-          >
-            <IconRefresh size={14} stroke={1.75} aria-hidden="true" className={scanning ? "icon-spin" : undefined} />
-            {scanning ? t('settings.rescanRunning') : t('settings.rescan').replace(/^↻\s*/, '')}
-          </button>
-          <button
-            type="button"
-            className={`onboarding-view__mini-button${running ? ' is-loading' : ''}`}
-            onClick={onTest}
-            disabled={running || !canTest}
-            title={t('settings.testTitle')}
-          >
-            {running ? translateUi("ui.entryShell.testing") : translateUi("ui.entryShell.testConnection")}
-          </button>
-        </div>
-      </div>
-      {scanning ? (
-        <div className="onboarding-view__scan-copy" role="status">
-          <p className="onboarding-view__scan-status">
-            <IconLoader2 size={13} stroke={1.75} className="icon-spin" aria-hidden="true" />
-            <span>{t('settings.rescanRunning')}</span>
-          </p>
-          <p className="onboarding-view__scan-hint">
-            {t('settings.onboardingCliScanHint')}
-          </p>
-        </div>
-      ) : null}
-      {agents.length > 0 ? (
-        <div className="onboarding-view__agent-strip">
-          {agents.map((agent, index) => (
+        </div>}
+      </section>
+      <section className={onboardingStyles.agentArea}>
+        <div className="onboarding-view__setup-head">
+          <div>
+            <strong>{translateUi("ui.entryShell.findAndSelectYourLocalCli")}</strong>
+            <p>{daemonLive ? t('settings.codeAgentHint') : t('settings.modeDaemonOffline')}</p>
+          </div>
+          <div className="onboarding-view__setup-head-actions">
             <button
-              key={agent.id}
               type="button"
-              className={`onboarding-view__agent-chip${
-                selectedAgentId === agent.id ? ' is-selected' : ''
-              }`}
-              style={{ animationDelay: `${index * 45}ms` }}
-              onClick={() => onSelectAgent(agent.id)}
-              aria-pressed={selectedAgentId === agent.id}
+              className={`onboarding-view__mini-button${scanning ? ' is-loading' : ''}`}
+              onClick={onRefresh}
+              disabled={scanning || (hasPixflowWordPressContext() && !bridgeConnected)}
             >
-              <AgentIcon id={agent.id} size={22} />
-              <span>
-                <strong>{agent.name}</strong>
-                <small>{agent.version ?? t('common.installed')}</small>
-              </span>
+              <IconRefresh size={14} stroke={1.75} aria-hidden="true" className={scanning ? "icon-spin" : undefined} />
+              {scanning ? t('settings.rescanRunning') : t('settings.rescan').replace(/^ÃƒÂ¢Ã¢â‚¬Â Ã‚Â»\s*/, '')}
             </button>
-          ))}
+            <button
+              type="button"
+              className={`onboarding-view__mini-button${running ? ' is-loading' : ''}`}
+              onClick={onTest}
+              disabled={running || !canTest || (hasPixflowWordPressContext() && !bridgeConnected)}
+              title={t('settings.testTitle')}
+            >
+              {running ? translateUi("ui.entryShell.testing") : translateUi("ui.entryShell.testConnection")}
+            </button>
+          </div>
         </div>
-      ) : null}
-      {showEmpty ? (
-        <div className="onboarding-view__empty-slice">
-          {t('settings.noAgentsDetected')}
-        </div>
-      ) : null}
-      {selectedAgent && modelOptions.length > 0 ? (
-        <OnboardingDropdown
-          label={`${t('settings.modelPicker')} · ${selectedAgent.name}`}
-          placeholder={t('settings.modelSourceFallback')}
-          value={selectedModel}
-          options={modelOptions}
-          onChange={onSelectModel}
-          searchable
-          searchPlaceholder={t('newproj.modelSearch')}
-        />
-      ) : null}
-      {testState.status === 'running' ? (
-        <p className="onboarding-view__test-status is-running" role="status">
-          {t('settings.testRunning')}
-        </p>
-      ) : testState.status === 'done' ? (
-        <div
-          className={`onboarding-view__test-status is-${onboardingTestVariant(testState.result)}`}
-          role={testState.result.ok ? 'status' : 'alert'}
+        {scanning ? (
+          <div className="onboarding-view__scan-copy" role="status">
+            <p className="onboarding-view__scan-status">
+              <IconLoader2 size={13} stroke={1.75} className="icon-spin" aria-hidden="true" />
+              <span>{t('settings.rescanRunning')}</span>
+            </p>
+            <p className="onboarding-view__scan-hint">
+              {t('settings.onboardingCliScanHint')}
+            </p>
+          </div>
+        ) : null}
+        {agents.length > 0 ? (
+          <div className={onboardingStyles.agentGrid}>
+            {agents.map((agent) => (
+              <button
+                key={agent.id}
+                type="button"
+                className={onboardingStyles.agentOption}
+                onClick={() => onSelectAgent(agent.id)}
+                aria-pressed={selectedAgentId === agent.id}
+              >
+                <AgentIcon id={agent.id} size={22} />
+                <span>
+                  <strong>{agent.name}</strong>
+                  <small>{agent.version ?? t('common.installed')}</small>
+                </span>
+                {selectedAgentId === agent.id && <IconCheck size={16} aria-hidden="true" />}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {showEmpty ? (
+          <div className="onboarding-view__empty-slice">
+            {t('settings.noAgentsDetected')}
+          </div>
+        ) : null}
+        {bridgeConnected && selectedAgent?.id === 'claude' && <ClaudeSignIn align="start" onConnected={onRefresh} />}
+        {selectedAgent && models.length > 0 && (
+          <OnboardingDropdown
+            label={t('settings.modelPicker') + ' \u00b7 ' + selectedAgent.name}
+            placeholder={t('settings.modelPicker')}
+            value={selectedModel}
+            options={orderModelOptionsByAvailability(models).map(model => ({
+              value: model.id, label: model.label || model.id, enabled: model.enabled !== false,
+              meta: modelTradeoffLabel(model, t) || undefined,
+            }))}
+            onChange={onSelectModel}
+            searchable
+            searchPlaceholder={t('newproj.modelSearch')}
+          />
+        )}
+        {selectedAgent?.id === 'claude' && !models.length && <p>{t('settings.modelDiscoveryUnavailable')}</p>}
+        {reasoningOptions.length > 0 && (
+          <OnboardingDropdown
+            label={t('settings.reasoningPicker')}
+            value={reasoningOptions.find(option => option.id === selectedReasoning)?.id
+              ?? reasoningOptions.find(option => option.id === 'medium')?.id ?? reasoningOptions[0]!.id}
+            options={reasoningOptions.map(option => ({ value: option.id, label: option.label }))}
+            onChange={onSelectReasoning}
+            placeholder={t('settings.reasoningPicker')}
+          />
+        )}
+        {bridgeConnected && selectedAgent?.id === 'claude' && <CodexUsage provider="claude" model={selectedModel} />}
+        {testState.status === 'running' ? (
+          <p className="onboarding-view__test-status is-running" role="status">
+            {t('settings.testRunning')}
+          </p>
+        ) : testState.status === 'done' ? (
+          <div
+            className={`onboarding-view__test-status is-${onboardingTestVariant(testState.result)}`}
+            role={testState.result.ok ? 'status' : 'alert'}
+          >
+            {renderOnboardingAgentTestMessage(t, testState.result, selectedAgent?.name ?? '')}
+            {testState.result.ok && testState.result.detail ? (
+              <OnboardingTestDetails detail={testState.result.detail} />
+            ) : null}
+          </div>
+        ) : null}
+        <p
+          className={`${onboardingStyles.connectionGate}${cliSelected ? ` ${onboardingStyles.connected}` : ''}`}
+          role="status"
         >
-          {renderOnboardingAgentTestMessage(t, testState.result, selectedAgent?.name ?? '')}
-          {testState.result.ok && testState.result.detail ? (
-            <OnboardingTestDetails detail={testState.result.detail} />
-          ) : null}
+          {cliSelected
+            ? translateUi("ui.entryShell.localCliSelectedYouCanContinue")
+            : translateUi("ui.entryShell.selectADetectedLocalCliToContinue")}
+        </p>
+      </section>
+      <details className={onboardingStyles.connectHelp}>
+        <summary><IconInfoCircle size={16} aria-hidden="true" />{t('ui.mcpClientSection.setupGuide')}<IconChevronDown size={15} aria-hidden="true" /></summary>
+        <div>
+          <ol className={onboardingStyles.bridgeSteps}>
+            <li>{translateUi("ui.entryShell.downloadAndInstallPixflowDesignBridge")}</li>
+            <li>{translateUi("ui.entryShell.openTheBridgeAndKeepItRunning")}</li>
+            <li>{translateUi("ui.entryShell.allowBrowserAccessWhenPromptedInFirefox")}</li>
+            <li>{translateUi("ui.entryShell.installAndSignInToYourPreferred")}</li>
+          </ol>
+          <a className={onboardingStyles.articleLink} href="https://pixflow.dev/blog/what-is-pixflow-design-bridge" target="_blank" rel="noopener noreferrer">
+            {t("ui.finalOnboarding.105e56e56f")}
+          </a>
+          <p className={onboardingStyles.help}>
+            {translateUi("ui.entryShell.useChromeEdgeOrFirefoxForThe")}{' '}
+            <a href="https://docs.pixflow.dev/plugin/bridge/browser-access/" target="_blank" rel="noopener noreferrer">{translateUi("ui.entryShell.accidentallyBlockedAccess")}</a>
+            {' \u00b7 '}
+            <a href="https://docs.pixflow.dev/plugin/bridge/agents-and-providers/" target="_blank" rel="noopener noreferrer">{translateUi("ui.entryShell.installOrSignInToAnAgent")}</a>
+          </p>
         </div>
-      ) : null}
-      <p
-        className={`${onboardingStyles.connectionGate}${cliSelected ? ` ${onboardingStyles.connected}` : ''}`}
-        role="status"
-      >
-        {cliSelected
-          ? translateUi("ui.entryShell.localCliSelectedYouCanContinue")
-          : translateUi("ui.entryShell.selectADetectedLocalCliToContinue")}
-      </p>
+      </details>
     </div>
   );
 }
@@ -828,7 +883,7 @@ function OnboardingAmrModelSelect({
       onClick={(event) => event.stopPropagation()}
     >
       <OnboardingDropdown
-        label={`${t('settings.modelPicker')} · ${modelSourceLabel}`}
+        label={`${t('settings.modelPicker')} Ãƒâ€šÃ‚Â· ${modelSourceLabel}`}
         placeholder={t('settings.modelSourceFallback')}
         value={selectedModel}
         options={displayModels}
@@ -933,7 +988,7 @@ function OnboardingByokSetupPanel({
   const running = testState.status === 'running';
   const fetchingModels = modelsState.status === 'running';
   return (
-    <div className="onboarding-view__setup-panel">
+    <div className={onboardingStyles.connectPanel}>
       <aside className={onboardingStyles.byokNotice} role="note">
         <IconInfoCircle size={16} stroke={1.75} aria-hidden="true" />
         <div>

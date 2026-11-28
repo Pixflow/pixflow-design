@@ -73,9 +73,13 @@ function initialConfig(): AppConfig {
 async function renderConnectOnboarding({
   daemonLive = true,
   bridgeConnected = true,
+  agent = cliAgent,
+  licenseStatus = { license: { valid: true } },
 }: {
   daemonLive?: boolean;
   bridgeConnected?: boolean;
+  agent?: AgentInfo;
+  licenseStatus?: { requires_license?: boolean; license: { valid: boolean }; pro?: { installation: string; eligible: boolean } };
 } = {}) {
   window.history.replaceState(null, '', '/onboarding');
   const bridgeWindow = window as Window & { pixflowDesignBridgeStatus?: unknown };
@@ -104,7 +108,7 @@ async function renderConnectOnboarding({
           connectors={[]}
           connectorsLoading={false}
           config={config}
-          agents={[cliAgent]}
+          agents={[agent]}
           daemonLive={daemonLive}
           onModeChange={(mode) => setConfig((current) => ({ ...current, mode }))}
           onAgentChange={(agentId) => setConfig((current) => ({ ...current, agentId }))}
@@ -115,7 +119,7 @@ async function renderConnectOnboarding({
           onApiProtocolChange={() => undefined}
           onApiModelChange={() => undefined}
           onConfigPersist={(next) => setConfig(next)}
-          onRefreshAgents={() => [cliAgent]}
+          onRefreshAgents={() => [agent]}
           onThemeChange={() => undefined}
           onCreateProject={() => undefined}
           onCreatePluginShareProject={async () => ({ ok: false, message: 'Not used in onboarding.' })}
@@ -127,7 +131,7 @@ async function renderConnectOnboarding({
           onChangeDefaultDesignSystem={() => undefined}
           onOpenSettings={() => undefined}
           onCompleteOnboarding={onCompleteOnboarding}
-          pixflowLicenseStatus={{ license: { valid: true } } as never}
+          pixflowLicenseStatus={licenseStatus as never}
         />
       </I18nProvider>
     );
@@ -174,8 +178,23 @@ describe('Pixflow onboarding Connect step', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await screen.findByText('Bridge connected');
     expect(bridgeMocks.probe).toHaveBeenCalledWith({ force: true });
-    expect(bridgeMocks.ensure).toHaveBeenCalledWith({ allowSiteSwitch: true });
+    expect(bridgeMocks.ensure).toHaveBeenCalledWith({ allowSiteSwitch: false });
     expect(screen.queryByText('Connect Pixflow Design Bridge')).toBeNull();
+  });
+
+  it('waits for the extension on a fresh site and resumes without a reload', async () => {
+    bridgeMocks.probe.mockResolvedValueOnce({ available: false, status: 'unpaired' })
+      .mockResolvedValue({ available: true, status: 'ready' });
+    await renderConnectOnboarding({ bridgeConnected: false });
+    bridgeMocks.wordpress = true;
+    fireEvent.click(screen.getByRole('button', { name: /Connect an AI subscription/i }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByText('Connect this site')).toBeTruthy();
+    expect(bridgeMocks.ensure).not.toHaveBeenCalled();
+    window.dispatchEvent(new CustomEvent('pixflow-design:bridge-reconnect-request', { detail: { source: 'native-extension' } }));
+    await screen.findByText('Bridge connected');
+    expect(bridgeMocks.ensure).toHaveBeenCalledWith({ allowSiteSwitch: false });
   });
 
   it('shows a recoverable connection failure and retries without removing settings', async () => {
@@ -229,6 +248,35 @@ describe('Pixflow onboarding Connect step', () => {
     await screen.findByRole('heading', { name: /Connect your/ });
     fireEvent.click(screen.getByRole('button', { name: 'Download Pixflow Design Bridge' }));
     expect(open).toHaveBeenCalledWith(expected, '_blank', 'noopener,noreferrer');
+  });
+
+  it.each([
+    ['active', true, 'Pixflow Design Pro'],
+    ['missing', false, 'Free is ready'],
+  ] as const)('reports the installed edition when Pro is %s', async (installation, valid, expected) => {
+    await renderConnectOnboarding({ licenseStatus: {
+      requires_license: false, license: { valid }, pro: { installation, eligible: valid },
+    } });
+    fireEvent.click(screen.getByRole('button', { name: /Connect an AI subscription/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Claude Code/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }));
+    expect(await screen.findByText(expected, { exact: true })).toBeTruthy();
+    if (valid) expect(screen.queryByText('Free is ready')).toBeNull();
+  });
+
+  it('uses the named Claude catalogue and exposes account controls when selected', async () => {
+    await renderConnectOnboarding({ agent: {
+      ...cliAgent, id: 'claude',
+      models: [{ id: 'default', label: 'CLI default' }, { id: 'sonnet', label: 'Sonnet' }],
+    } });
+    fireEvent.click(screen.getByRole('button', { name: /Connect an AI subscription/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Claude Code/i }));
+    expect(await screen.findByRole('button', { name: 'Sign in with Claude' })).toBeTruthy();
+    expect(screen.getByText('Model \u00b7 Claude Code')).toBeTruthy();
+    expect(screen.getByText('Sonnet')).toBeTruthy();
+    expect(screen.queryByText('CLI default')).toBeNull();
   });
 
   it('continues after selecting a detected Local CLI without running the optional test', async () => {

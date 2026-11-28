@@ -114,3 +114,15 @@ test('recovery ignores the previous sign-in receipt and waits for a new verified
   await act(async () => { await vi.advanceTimersByTimeAsync(1001); });
   expect(connected).toHaveBeenCalledOnce();
 });
+
+test('explains the code handoff and distinguishes an expired attempt', async () => {
+  const connected = await mount();
+  request.mockResolvedValueOnce({state:'waiting', source:'cli', attemptId:'fresh', acceptsCode:true});
+  await act(async () => { fireEvent.click(screen.getByText('Sign in with Claude')); });
+  expect(screen.getByRole('status').textContent).toContain('paste it here');
+  expect(screen.queryByText(/check the connection automatically/)).toBeNull();
+  request.mockResolvedValue({state:'timed-out',source:'cli'});
+  await act(async () => { await vi.advanceTimersByTimeAsync(1001); });
+  expect(screen.getByRole('alert').textContent).toContain('expired');
+  expect(connected).not.toHaveBeenCalled();
+});
