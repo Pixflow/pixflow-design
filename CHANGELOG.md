@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Setup distinguishes a new site awaiting Bridge pairing from an offline Bridge, offers Claude sign-in and named models, and confirms the selected provider and installed edition.
+- Setup distinguishes an unpaired site from an offline Bridge, offers Claude sign-in and named models, and confirms the provider and installed edition.
 
 - Automatically optimise generated still images before adding them to the Media Library, using WebP at 80% quality when it reduces file size.
 
@@ -156,7 +156,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Use a compact two-column layout for the editor toolbarâ€™s Design tools.
+- Use a compact two-column layout for the editor toolbar’s Design tools.
 - Show files you can open or download as compact attachments at the end of assistant replies across providers.
 - List named models in the chat picker. For the first CLI run, select the newest available model when release dates are known and use Medium reasoning where supported. Remember subsequent CLI and API model choices.
 - Expanded interface translations across all 19 supported languages, including Media Library labels and the shared language catalogue used by Pro SEO Audit.
@@ -224,8 +224,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compare an image with its compressed preview and see the file size difference before saving a copy. Adjust the export format, quality and maximum width.
 - Use Bulk select to pick individual images or select matching images across library pages. Compress the selection or queue it for upscaling and save the results as copies.
 - Download optional Photo and Illustration models in Image upscaler settings. With Bridge connected, choosing Upscale image opens setup if a model is needed. Once installed, the enable switch controls availability in Media.
-- Upscale at 1.5Ã—, 2Ã—, 3Ã— or 4Ã—, or set a custom scale or target width. Inspect a detail at 100%, compare before and after, and adjust noise reduction where supported. Save directly, optionally compress the result, or explicitly overwrite the original in its existing format.
-- In Settings â†’ About, use the switch beside the diagnostics export to choose whether to include Bridge, device and Claude sign-in details.
+- Upscale at 1.5×, 2×, 3× or 4×, or set a custom scale or target width. Inspect a detail at 100%, compare before and after, and adjust noise reduction where supported. Save directly, optionally compress the result, or explicitly overwrite the original in its existing format.
+- In Settings → About, use the switch beside the diagnostics export to choose whether to include Bridge, device and Claude sign-in details.
 
 ### Pixflow Design Bridge
 
@@ -239,7 +239,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expand a compact timeline of reported steps, reasoning summaries and tool results. Repeated Claude stream events no longer duplicate tool activity, and opening Workspace no longer marks a running floating-panel conversation as failed.
 - Preview inline citations and expand Sources to see each cited page once. Long code blocks have visible Expand and Collapse controls.
 - Switch between API and Local CLI across Workspace, floating panels and Execution settings without reloading. Tool pages keep their navigation rail, hide chat controls and warn before leaving unsaved changes.
-- Export recent Pixflow licence, builder and tooling failures from Settings â†’ About. Private site history retains up to 128 events for seven days, including when WordPress debugging is off.
+- Export recent Pixflow licence, builder and tooling failures from Settings → About. Private site history retains up to 128 events for seven days, including when WordPress debugging is off.
 
 ### Pixflow Design Bridge
 
@@ -385,7 +385,7 @@ Pixflow Design 2.0.4 adds live Gutenberg editing, the separate Pro add-on, compl
 
 - Deliver Pro skill downloads and updates through the existing site connection, with verified packages. Preserve installed versions, disabled choices, saved skill references, personal skills and settings when updating or when downloads are unavailable. Pro users can manage optional skills without starting a trial.
 
-- Expand the optional Pro library to 30 skills with 20 attributed WordPress adaptations for design refinement, typography, colour, responsive layouts, accessibility, quality testing, multilingual/RTL content, performance, debugging, copywriting, content planning, comparison pages, structured data, data-driven pages, analytics, experiments, pricing and banners. Show warnings for enabled skills with overlapping workflows without changing the userÃ¢â‚¬â„¢s choices. On reopening Skills, group overlapping enabled installations first, then other installed skills, followed by available downloads; keep controls in place during installation.
+- Expand the optional Pro library to 30 skills with 20 attributed WordPress adaptations for design refinement, typography, colour, responsive layouts, accessibility, quality testing, multilingual/RTL content, performance, debugging, copywriting, content planning, comparison pages, structured data, data-driven pages, analytics, experiments, pricing and banners. Show warnings for enabled skills with overlapping workflows without changing the userâ€™s choices. On reopening Skills, group overlapping enabled installations first, then other installed skills, followed by available downloads; keep controls in place during installation.
 
 - Keep Settings above floating chat, annotation and review panels. Opening Settings from a quick menu no longer opens the Workspace behind it; closing Settings preserves the previously open chat panel.
 
@@ -407,7 +407,7 @@ Pixflow Design 2.0.4 adds live Gutenberg editing, the separate Pro add-on, compl
 
 - Compact the agent's working context in long API and Composio conversations while preserving complete saved chat history. Retain recent messages and important decisions, show compaction progress, and keep queued messages safe through preparation, cancellation and recovery. Use supported CLI providers' native context management and preserve accepted steering across reconnects.
 - Add automatic Workspace handoff to Gutenberg, Bricks, Etch and Elementor. Choose an editor and a new draft or compatible existing page; Pixflow transfers the chat brief and reference files, opens the floating panel and starts the agent. Show progress, keep retries tied to the original draft and editor tab, and preserve source chats and unrelated page content.
-- Refresh the Pro Workspace with the floating panelÃ¢â‚¬â„¢s shared composer, a permanent page icon rail and a separate collapsible Chats/Projects sidebar. Group chats into projects, pin projects or individual chats, search and rename chats, and move chats without changing their files or history. Preserve saved organisation across visits, replace the old Home/chat tabs with a compact toolbar, and remove the old home chips and Recent projects cards.
+- Refresh the Pro Workspace with the floating panelâ€™s shared composer, a permanent page icon rail and a separate collapsible Chats/Projects sidebar. Group chats into projects, pin projects or individual chats, search and rename chats, and move chats without changing their files or history. Preserve saved organisation across visits, replace the old Home/chat tabs with a compact toolbar, and remove the old home chips and Recent projects cards.
 - Fork a conversation into its own sidebar chat with the complete saved history through the selected reply, including older messages. Keep the original unchanged, retain a link back to it, and support safe retries and independent continuation.
 - Add live Gutenberg page and post editing through the Bridge and API providers: discover available blocks, read the unsaved document, insert, update, move and remove blocks, select targets, save, and use native undo/redo. Preserve unrelated content and native block serialization.
 - Add Gutenberg editor toolbar and quick-menu buttons, full-screen workspace access, and left/right floating-panel docking that reserves canvas space and restores saved placement.
@@ -488,7 +488,7 @@ Pixflow Design 2.0.4 adds live Gutenberg editing, the separate Pro add-on, compl
 
 ### Fixed
 
-- Fix the builder follower showing a blank caption during edits. Keep a readable UpdatingÃ¢â‚¬Â¦ label with subtle working feedback, show Updated when the edit completes and Saved only after a confirmed save, and respect reduced-motion preferences.
+- Fix the builder follower showing a blank caption during edits. Keep a readable Updatingâ€¦ label with subtle working feedback, show Updated when the edit completes and Saved only after a confirmed save, and respect reduced-motion preferences.
 - Fix right-to-left layout handling for Arabic and Persian across Pixflow panels, dialogs and menus, including overlays opened after changing language. Correct Settings header spacing and close-button placement so controls do not overlap, without changing the surrounding WordPress editor's direction.
 - Fix the System appearance icon always showing a sun. Show the current operating-system light/dark preference and update the icon when that preference changes, independently of an explicit Pixflow theme choice.
 - Preserve accepted steering messages in the conversation stream and after reconnecting or reloading, without duplicate bubbles. Wait for an in-progress Codex reply before delivering guidance, retain a normal queued follow-up when its final reply completes, and keep active-turn steering working without an empty response or a new Preparing state. Use the same Steer control in Workspace and the floating panel.

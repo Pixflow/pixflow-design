@@ -701,7 +701,7 @@ function OnboardingCliSetupPanel({
           </span>}
         </div>
         {!bridgeChecking && !bridgeConnected && <div className={onboardingStyles.bridgeRecovery}>
-          {needsPairing && <p role="status">{t('ui.nativeShell.siteNeedsPairing')} Pixflow Bridge (Chrome) Ã¢â€ â€™ <strong>{t('ui.nativeShell.connectThisSite')}</strong></p>}
+          {needsPairing && <p role="status">{t('ui.nativeShell.siteNeedsPairing')} Pixflow Bridge (Chrome) → <strong>{t('ui.nativeShell.connectThisSite')}</strong></p>}
           <div className={onboardingStyles.bridgeActions}>
             <Button variant="primary" onClick={() => setBridgeRetry((value) => value + 1)}>{t('ui.direct-site.retryConnection')}</Button>
             <Button
@@ -735,7 +735,7 @@ function OnboardingCliSetupPanel({
               disabled={scanning || (hasPixflowWordPressContext() && !bridgeConnected)}
             >
               <IconRefresh size={14} stroke={1.75} aria-hidden="true" className={scanning ? "icon-spin" : undefined} />
-              {scanning ? t('settings.rescanRunning') : t('settings.rescan').replace(/^ÃƒÂ¢Ã¢â‚¬Â Ã‚Â»\s*/, '')}
+              {scanning ? t('settings.rescanRunning') : t('settings.rescan').replace(/^↻\s*/, '')}
             </button>
             <button
               type="button"
@@ -883,7 +883,7 @@ function OnboardingAmrModelSelect({
       onClick={(event) => event.stopPropagation()}
     >
       <OnboardingDropdown
-        label={`${t('settings.modelPicker')} Ãƒâ€šÃ‚Â· ${modelSourceLabel}`}
+        label={`${t('settings.modelPicker')} · ${modelSourceLabel}`}
         placeholder={t('settings.modelSourceFallback')}
         value={selectedModel}
         options={displayModels}
