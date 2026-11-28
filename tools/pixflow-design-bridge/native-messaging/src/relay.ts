@@ -12,6 +12,7 @@ export function validateRequest(value: any, config: Configuration) {
   // Existing browser-facing API families; the Bridge retains authorization.
   if (url.pathname !== '/api/test/connection' && !/^\/api\/(?:health|version|agents|app-config|active|chat|runs|projects|conversations|messages|pixflow|connectors|mcp|media|audio|uploads|files|skills|design-systems|models|providers|research|auth|amr|artifacts|dialog|editors|import|integrations|applied-plugins|pixflow-sync|plugins)(?:\/|$)/.test(url.pathname)) throw new Error('Endpoint not enabled in native adapter');
   if (/^\/api\/pixflow\/(?:daemon|shutdown|update)(?:\/|$)/.test(url.pathname)) throw new Error('Lifecycle endpoint rejected');
+  if (url.pathname.replace(/\/+$/, '') === '/api/pixflow/site-context/native-enroll') throw Error('Native enrollment requires the extension control channel');
   const method = String(value.method || 'GET').toUpperCase();
   if (!['GET','HEAD','POST','PUT','PATCH','DELETE'].includes(method)) throw new Error('Method rejected');
   if (value.body != null && (typeof value.body !== 'string' || Buffer.byteLength(value.body) > 24 * 1024 * 1024)) throw new Error('Body too large');

@@ -16,7 +16,8 @@ export interface PixflowBridgeGatewayOptions {
   getDaemonUrl(): string | null;
   getWebUrl(): string | null;
   getSite?(): PixflowBridgeGatewaySite | null;
-  switchSite?(site: PixflowBridgeGatewaySiteInput, browserOrigin?: string): Promise<unknown>;
+  switchSite?(site: PixflowBridgeGatewaySiteInput, browserOrigin?: string, nativeConsent?: "approve" | "restore"): Promise<unknown>;
+  canRestoreSite?(key: string, origin: string): Promise<boolean>;
   resolveSite?(key: string, origin: string): Pick<PixflowBridgeGatewayOptions, 'getState' | 'getDaemonUrl' | 'getWebUrl' | 'getSite' | 'getRuntimeState' | 'acquire'> | null;
   getRuntimeState?(): PixflowSiteRuntimeState;
   acquire?(active: boolean): Promise<(() => void) | null>;
@@ -135,6 +136,22 @@ async function handleRequest(
     return;
   }
   if (requestUrl.pathname === '/api/pixflow/runtime-idle') { writeJson(res, 403, { ok: false }); return; }
+  if (requestUrl.pathname === '/api/pixflow/site-context/native-enroll') {
+    // Local native control plane. Browser traffic always uses the origin-bound route.
+    if (req.method !== 'POST' || origin || Object.keys(req.headers).some(key => key.startsWith('sec-fetch-'))
+      || req.headers['x-pixflow-native-enrollment'] !== '1' || !options.switchSite) {
+      writeJson(res, 403, { ok: false }); return;
+    }
+    const body = await readJsonBody(req);
+    const site = { siteKey: stringField(body, 'siteKey'), siteUrl: stringField(body, 'siteUrl'),
+      siteOrigin: stringField(body, 'siteOrigin'), siteLabel: stringField(body, 'siteLabel') };
+    if (!matchesBrowserSite(site, site.siteOrigin) || !['approve','restore'].includes(String(body.consent))) {
+      writeJson(res, 400, { ok: false }); return;
+    }
+    const result = await options.switchSite(site, site.siteOrigin, body.consent === 'approve' ? 'approve' : 'restore');
+    const ok = isRecord(result) && result.ok === true;
+    writeJson(res, ok ? 200 : 409, { ok }); return;
+  }
   if (options.resolveSite && (siteKey || origin) && requestUrl.pathname !== '/api/pixflow/site-context/switch') {
     const selected = options.resolveSite(siteKey, origin);
     if (selected) options = { ...options, ...selected };
@@ -142,6 +159,7 @@ async function handleRequest(
       writeJson(res, requestUrl.pathname === '/api/health' ? 200 : 409, {
         ok: requestUrl.pathname === '/api/health' && options.getState() === 'running', product: 'pixflow-design-bridge', version: options.version,
         state: options.getState(), site: null, code: 'PIXFLOW_SITE_NOT_CONNECTED',
+        ...(requestUrl.pathname === '/api/health' && options.canRestoreSite ? { canRestoreSite: await options.canRestoreSite(siteKey,origin) } : {}),
         error: 'Connect this site to Pixflow Design Bridge to continue.',
       });
       return;
@@ -226,7 +244,9 @@ async function handleRequest(
       writeJson(res, 403, { ok: false, error: 'The requested site does not match this browser origin.' });
       return;
     }
-    const result = await options.switchSite(site, origin || undefined);
+    const result = origin && body.restoreOnly === true
+      ? await options.switchSite(site, origin, 'restore')
+      : await options.switchSite(site, origin || undefined);
     writeJson(res, 200, origin && isRecord(result) && result.site
       ? { ...result, site: publicSiteInfo(result.site, origin) } : result);
     return;

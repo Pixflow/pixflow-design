@@ -19,16 +19,14 @@ export function reconnectRequest(chrome: any, activate: () => Promise<void>, rem
     recent.set(sender.tab.id, now());
     if (recent.size > 100) recent.delete(recent.keys().next().value!);
     const stored = await chrome.storage.local.get('directSites');
-    // Explicit reconnect may offer UI, but only the popup can change this preference.
+    // Only the extension action changes an explicit direct preference.
     const prefersDirect = (stored.directSites || []).includes(origin);
     rememberCandidate(site); // In-memory metadata only; native enrollment still verifies the site.
     const u = new URL(origin);
     if (!prefersDirect && await chrome.permissions.contains({origins: [u.protocol + '//' + u.hostname + '/*']})) {
-      await activate();
+      void activate().catch(()=>{});
       return {state: 'reconnecting'};
     }
-    if (!await focused() || !chrome.action?.openPopup) return {state: 'unavailable'};
-    await chrome.action.openPopup({windowId: sender.tab.windowId});
-    return {state: 'approval'};
+    return {state: prefersDirect ? 'direct' : 'permission'};
   };
 }

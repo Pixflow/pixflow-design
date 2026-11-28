@@ -1,3 +1,4 @@
+import { allowInstallation } from './site-approval.js';
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -35,7 +36,6 @@ import { startPixflowBridgeHttpGateway, type PixflowBridgeGatewayHandle } from "
 import { startPackagedSidecars, type PackagedSidecarHandle, type PixflowPackagedSiteContext } from "./sidecars.js";
 import { openWindowsBridgeUpdateWindow } from './windows-bridge-update-launcher.js';
 import { createWindowsBridgeUpdater } from './windows-bridge-updater.js';
-import { createPendingSiteApproval } from './pending-site-approval.js';
 import { createBridgeLifecycleQueue } from './bridge-lifecycle-queue.js';
 import { syncWindowsUninstallDisplayVersion } from "./windows-lifecycle.js";
 
@@ -247,14 +247,12 @@ export async function runPixflowBridgeTray({
     }
   };
 
-  const approveSite = createPendingSiteApproval();
-  let lastConnectionPrompt = 0;
   const switchSite = async (site: {
     siteKey: string;
     siteLabel?: string;
     siteOrigin?: string;
     siteUrl?: string;
-  }, browserOrigin?: string): Promise<unknown> => {
+  }, browserOrigin?: string, nativeConsent?: "approve" | "restore"): Promise<unknown> => {
     if (windowsUpdate?.isInstalling()) return { ok: false, error: 'A Bridge update is in progress.' };
     const key = site.siteKey.trim().toLowerCase();
     if (!/^[a-zA-Z0-9._-]{8,128}$/.test(key)) {
@@ -262,26 +260,8 @@ export async function runPixflowBridgeTray({
     }
     if (browserOrigin) {
       const address = new URL(site.siteUrl!).href;
-      // This record is owned by the tray, outside every agent project and site database.
-      const approvals = join(paths.namespaceRoot, 'approved-wordpress-sites');
-      const marker = join(approvals, key);
-      const approved = await readFile(marker, 'utf8').catch(() => '');
-      if (approved !== address) {
-        const error = await approveSite(key, address, async () => {
-          if (Date.now() - lastConnectionPrompt < 30_000) return 'Try connecting again in a moment.';
-          lastConnectionPrompt = Date.now();
-          const choice = await electron.dialog.showMessageBox({
-            signal: AbortSignal.timeout(60_000),
-            type: 'question', title: 'Connect WordPress to Pixflow Design Bridge?',
-            message: 'Allow this WordPress installation to use Bridge on this computer?',
-            detail: address + '\n\nAdministrators of this installation can use local agents, projects and terminals. Approve a site only if you trust its administrators.',
-            buttons: ['Cancel', 'Connect site'], defaultId: 0, cancelId: 0, noLink: true,
-          });
-          if (choice.response !== 1) return 'Connection declined on this computer.';
-          await mkdir(approvals, { recursive: true, mode: 0o700 });
-          await writeFile(marker, address, { mode: 0o600 });
-        });
-        if (error) return { ok: false, error };
+      if (!await allowInstallation(paths.namespaceRoot, key, address, nativeConsent === 'approve')) {
+        return { ok:false, code:'PIXFLOW_SITE_NOT_CONNECTED', error:'Open the Pixflow Bridge extension for this site and choose Connect this site.' };
       }
     }
     return lifecycle.run(async () => {
@@ -415,6 +395,13 @@ export async function runPixflowBridgeTray({
     getDaemonUrl: () => sidecars?.daemon.url ?? null,
     getWebUrl: () => sidecars?.web.url ?? null,
     getSite: () => activeSite,
+    canRestoreSite: async (key, origin) => {
+      if (!/^[a-f0-9]{64}$/.test(key) || !origin) return false;
+      try {
+        const address = await readFile(join(paths.namespaceRoot,'approved-wordpress-sites',key),'utf8');
+        return new URL(address).origin === origin && createHash('sha256').update(address.replace(/\/+$/, '')).digest('hex') === key;
+      } catch { return false; }
+    },
     resolveSite: (key, origin) => {
       const candidates = [...connectedSites.values()].filter(entry =>
         (!key || entry.site.key === key) && (!origin || entry.site.origin === origin));

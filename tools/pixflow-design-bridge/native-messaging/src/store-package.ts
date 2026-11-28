@@ -8,7 +8,7 @@ export const storeConfiguration = {
 export const storeFiles = ['background.js', 'content.js', 'page.js', 'popup.js', 'popup.html', 'popup.css', 'brand.svg', 'icon.png', 'manifest.json', 'config.json'] as const;
 export function storeManifest() {
   return {
-    manifest_version: 3, name: 'Pixflow Design Bridge', version: '1.0.3',
+    manifest_version: 3, name: 'Pixflow Design Bridge', version: '1.0.4',
     description: 'Connect Pixflow Design in WordPress to your installed Pixflow Bridge using an optional native connection.',
     minimum_chrome_version: '120',
     icons: {128: 'icon.png'},

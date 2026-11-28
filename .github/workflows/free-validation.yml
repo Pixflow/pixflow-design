@@ -47,7 +47,7 @@ jobs:
           pnpm --filter @open-design/daemon test tests/pixflow-bridge-pairing.test.ts tests/pixflow-central-entitlement-gate.test.ts
           pnpm --filter @open-design/daemon test tests/runtimes/executables.test.ts tests/runtimes/env-and-detection.test.ts tests/runtimes/detection-diagnostics.test.ts
           pnpm --filter @open-design/daemon test discovery-health
-          pnpm --filter @open-design/packaged test pixflow-bridge-http pending-site-approval
+          pnpm --filter @open-design/packaged test pixflow-bridge-http site-approval
       - name: Windows Bridge update regression
         run: |
           pnpm --filter @open-design/packaged test windows-bridge-updater
@@ -59,7 +59,7 @@ jobs:
         run: |
           pnpm --filter @open-design/daemon exec vitest run tests/runtimes/codex-usage.test.ts tests/runtimes/claude-usage.test.ts tests/runtimes/claude-usage-protocol.test.ts tests/routes/codex-usage.test.ts tests/routes/claude-usage.test.ts
           pnpm --filter @open-design/web test tests/components/CodexUsage.test.tsx tests/components/CodexUsageIndicator.test.tsx tests/components/usage-refresh.test.tsx
-          node --import tsx --test tools/pixflow-design-bridge/tests/native-reconnect.test.ts
+          node --import tsx --test tools/pixflow-design-bridge/tests/native-reconnect.test.ts tools/pixflow-design-bridge/tests/native-automatic.test.ts tools/pixflow-design-bridge/tests/native-enrollment.test.ts tools/pixflow-design-bridge/tests/native-status.test.ts
       - name: Inline slash command regression
         run: pnpm --filter @open-design/web test tests/components/ChatComposer.design-settings.test.tsx
       - name: Tooltip portal regression

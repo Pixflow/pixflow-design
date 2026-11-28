@@ -42,6 +42,28 @@ it('forwards a validated browser connection to desktop consent and preserves loc
   expect(switchSite).toHaveBeenLastCalledWith(site, undefined);
 });
 
+it('binds native enrollment to the exact installation and keeps browser calls on the consent path', async () => {
+  const switchSite = vi.fn(async () => ({ ok:true }));
+  const base = await startGateway({ version:'test',getState:()=>'running',getDaemonUrl:()=>null,getWebUrl:()=>null,switchSite });
+  const origin='https://customer.test', url=origin+'/shop';
+  const site={siteKey:createHash('sha256').update(url).digest('hex'),siteUrl:url,siteOrigin:origin,siteLabel:'Shop'};
+  async function native(consent:string,extra:Record<string,string>={},siteUrl=url){
+    return new Promise<number>((resolve,reject)=>{
+      const req=request(base+'/api/pixflow/site-context/native-enroll',{method:'POST',headers:{'content-type':'application/json','x-pixflow-native-enrollment':'1',...extra}},res=>{
+        res.resume();resolve(res.statusCode??0);
+      });req.on('error',reject);req.end(JSON.stringify({...site,siteUrl,consent}));
+    });
+  }
+  expect(await native('approve',{Origin:origin})).toBe(403);
+  expect(await native('approve',{'Sec-Fetch-Mode':'cors'})).toBe(403);
+  expect(await native('approve',{},origin+'/other')).toBe(400);
+  expect(switchSite).not.toHaveBeenCalled();
+  for(const mode of ['restore','approve']){
+    expect(await native(mode)).toBe(200);
+    expect(switchSite).toHaveBeenLastCalledWith(site,origin,mode);
+  }
+});
+
 it('rejects rebinding hosts before proxying, switching or preflight while retaining loopback clients', async () => {
   const switchSite = vi.fn(async () => ({}));
   const gateway = await startGateway({ version: 'test', getState: () => 'running', getDaemonUrl: () => null, getWebUrl: () => null, switchSite });

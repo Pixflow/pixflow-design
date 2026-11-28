@@ -75,8 +75,16 @@ test('extension enrollment connects a new site without loopback browser requests
   res.setHeader('content-type','application/json');
   if(req.url==='/api/pixflow/site-context')res.end(JSON.stringify({ok:true,site:null}));
   else if(req.url==='/api/health')res.end(JSON.stringify({ok:true,site:selected}));
-  else if(req.url==='/api/pixflow/site-context/switch'){
-   assert.equal(req.headers.origin,origin);switches++;selected={key:site.siteKey,origin};res.end('{"ok":true}');
+  else if(req.url==='/api/pixflow/site-context/native-enroll'){
+   assert.equal(req.headers.origin,undefined);
+   assert.equal(req.headers['x-pixflow-native-enrollment'],'1');
+   let body='';
+   req.on('data',chunk=>body+=chunk);
+   req.on('end',()=>{
+    const data=JSON.parse(body);
+    if(data.consent==='approve'){switches++;selected={key:site.siteKey,origin};}
+    res.statusCode=selected?200:409;res.end(JSON.stringify({ok:!!selected}));
+   });
   }else{protectedRequests++;res.end('{}');}
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -89,7 +97,10 @@ test('extension enrollment connects a new site without loopback browser requests
  const wait=async(predicate:()=>boolean)=>{const deadline=Date.now()+5000;while(!predicate()){if(Date.now()>deadline)throw Error('Timeout');await new Promise(r=>setTimeout(r,10));}};
  try{
   child.stdin.write(encode({id:'before',origin,url:bridge+'/api/projects'}));await wait(()=>events.some(e=>e.id==='before'));assert.equal(events.at(-1).type,'error');
-  child.stdin.write(encode({id:'enroll',type:'enroll',site}));await wait(()=>events.some(e=>e.type==='enrolled'));assert.equal(switches,1);
+  child.stdin.write(encode({id:'enroll',type:'enroll',site,userApproved:false}));
+  await wait(()=>events.some(e=>e.id==='enroll'&&e.type==='error'));assert.equal(switches,0);
+  child.stdin.write(encode({id:'enroll',type:'enroll',site,userApproved:true}));
+  await wait(()=>events.some(e=>e.type==='enrolled'));assert.equal(switches,1);
   child.stdin.write(encode({id:'allowed',origin,url:bridge+'/api/projects'}));await wait(()=>events.some(e=>e.id==='allowed'&&e.type==='end'));assert.equal(protectedRequests,1);
   child.stdin.write(encode({id:'foreign',origin:'https://other.example',url:bridge+'/api/projects'}));await wait(()=>events.some(e=>e.id==='foreign'));assert.equal(events.at(-1).type,'error');assert.equal(protectedRequests,1);
   events.length=0;child.stdin.write(encode({id:'enroll',type:'enroll',site}));await wait(()=>events.some(e=>e.type==='enrolled'));assert.equal(switches,1,'repeat connection must not switch an already registered site');

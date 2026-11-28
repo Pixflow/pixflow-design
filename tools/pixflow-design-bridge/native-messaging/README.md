@@ -6,7 +6,7 @@ The extension forwards fetch requests to the existing Bridge through Chrome nati
 
 ## Connection and coverage
 
-The popup follows Pixflow's neutral light/dark surfaces, compact controls and superellipse corners. It uses `tabs` to identify the focused paired site before optional host approval; this does not grant persistent site access. The Store package does not request `activeTab`. The Connect action requests host permission explicitly. Existing configured origins remain the allowlist; the popup cannot enroll arbitrary sites.
+Open the extension on the active WordPress site and select **Connect this site**. The extension uses Chrome’s temporary active-tab access to identify that installation. Bridge remembers the approved address across reloads and restarts. The optional browser relay requests persistent host access only when enabled separately.
 
 Saved permission is distinct from connection status: a bounded, read-only `/api/health` request travels through the native host before the popup reports Bridge connected. This verifies transport reachability, not WordPress login, installed CLI agents or authorization to edit a page. Setup, permission, refusal, timeout and unavailable-Bridge states have separate recovery copy. Disconnect disables extension transport without removing unrelated Chrome permissions, deleting chat/settings data or replaying a run.
 
@@ -54,7 +54,7 @@ Additional checks exercise the actual native host process with eight concurrent 
 
 ## Customer-site enrollment
 
-Approved paired sites now connect on extension installation, browser startup, tab activation and completed navigation without a second popup action. Chrome 133+ receives a pattern-scoped host-access request for the active tab when permission is missing. Chrome itself decides whether to display that request; older versions retain the popup approval fallback. Permission approval triggers automatic enrollment. The extension does not grant browser permission or pair an arbitrary WordPress installation itself.
+Approved paired sites now connect on extension installation, browser startup, tab activation and completed navigation without a second popup action. Chrome 133+ receives a pattern-scoped host-access request for the active tab when permission is missing. Chrome itself decides whether to display that request; older versions retain the popup approval fallback. Using Connect in the extension selects the exact WordPress installation. The native host carries that decision to the desktop Bridge. Later visits restore that installation automatically. Background checks never open the extension popup. The extension does not grant browser permission or pair an arbitrary WordPress installation itself.
 
 Choosing the direct connection is stored separately and survives browser restarts; background discovery must not override it. Permission removal still immediately invalidates active connections and pending admissions. Automatic activation retains the exact paired origin, existing Bridge authorization and no-replay behavior.
 

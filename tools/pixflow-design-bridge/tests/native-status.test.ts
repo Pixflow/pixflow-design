@@ -35,7 +35,7 @@ test('enrolls the selected approved site on the health probe port when another s
   f.port.onMessage.emit({id:'popup-health',type:'end'});
  } else f.port.onMessage.emit({id:'popup-health',type:'error',error:'Native adapter rejected the site'});
  assert.equal(await result,'connected');
- assert.deepEqual(first,{id:'enroll',type:'enroll',site});
+ assert.deepEqual(first,{id:'enroll',type:'enroll',site,userApproved:false});
  assert.equal(f.port.closed,true);
 });
 

@@ -9,9 +9,14 @@ export function validateBrowserSite(value:any, origin:string):BrowserSite|null {
  }catch{return null;}
 }
 /** activeTab authorizes inspection after clicking the popup; saved host consent covers later visits. */
-export async function discoverBrowserSites(chrome:any):Promise<BrowserSite[]> {
+export async function discoverBrowserSites(chrome:any, activeOnly = false):Promise<BrowserSite[]> {
  const sites=new Map<string,BrowserSite>();
- for(const tab of await chrome.tabs.query({})) {
+ const active = await chrome.tabs.query({active:true,lastFocusedWindow:true});
+ const tabs = activeOnly ? active : [...active,...await chrome.tabs.query({})];
+ const seen = new Set<number>();
+ for(const tab of tabs) {
+  if(seen.has(tab.id))continue;
+  seen.add(tab.id);
   let origin:string;try{origin=new URL(tab.url).origin;if(!/^https?:/.test(origin))continue;}catch{continue;}
   try {
    const results=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:()=>{
@@ -20,7 +25,7 @@ export async function discoverBrowserSites(chrome:any):Promise<BrowserSite[]> {
     return {siteKey:c.siteHash,siteOrigin:c.siteOrigin,siteUrl:c.siteUrl,siteLabel:c.siteLabel};
    }});
    const site=validateBrowserSite(results.find((r:any)=>r.frameId===0)?.result,origin);
-   if(site)sites.set(origin,site);
+   if(site && !sites.has(origin))sites.set(origin,site);
   }catch{/* No permission, navigation, or unsupported tab. */}
  }
  return [...sites.values()];

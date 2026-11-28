@@ -388,9 +388,10 @@ export async function ensurePixflowOptionalBridgeSiteContext(options?: {
   if (!siteKey) return;
 
   const request = (async () => {
-    const timeoutMs = Math.max(5_000, Math.min(45_000, Number(options?.timeoutMs || 45_000)));
+    const defaultTimeoutMs = allowSiteSwitch ? 90_000 : 45_000;
+    const timeoutMs = Math.max(5_000, Math.min(defaultTimeoutMs, Number(options?.timeoutMs || defaultTimeoutMs)));
     const startedAt = Date.now();
-    type SiteReadiness = { ok?: boolean; state?: string; runtimeState?: string; site?: { key?: string } };
+    type SiteReadiness = { canRestoreSite?:boolean; ok?: boolean; state?: string; runtimeState?: string; site?: { key?: string } };
     // Selection can be published before the replacement runtime is listening.
     // Older daemons omit readiness fields; an explicit negative is never ready.
     const isReady = (value: SiteReadiness) => String(value?.site?.key || '') === siteKey
@@ -418,21 +419,25 @@ export async function ensurePixflowOptionalBridgeSiteContext(options?: {
     publishRuntime(health.runtimeState || 'ready');
     if (isReady(health)) { refreshFailedProvidersAfterReconnect(); return; }
     if (!allowSiteSwitch && health.runtimeState === 'sleeping') return;
-    if(!allowSiteSwitch && health.site?.key && health.site.key!==siteKey) {
+    if(!allowSiteSwitch && health.site?.key!==siteKey && (health.site?.key || health.canRestoreSite === false)) {
       throw new PixflowOptionalBridgeUnavailableError('Bridge is connected to another site. Send a request or choose Reconnect to switch to this site.');
     }
 
     if (String(health?.site?.key || '') !== siteKey || ['sleeping', 'releasing', 'unavailable'].includes(health.runtimeState || '')) {
     publishRuntime('waking');
-    await pixflowOptionalBridgeJson('pixflow/site-context/switch', {
+    const switched = await pixflowOptionalBridgeJson<{ok?: boolean; error?: string}>('pixflow/site-context/switch', {
       method: 'POST',
       body: JSON.stringify({
         siteKey,
+        restoreOnly: !allowSiteSwitch,
         siteUrl: String(config?.siteUrl || ''),
         siteOrigin: String(config?.siteOrigin || ''),
         siteLabel: String(config?.siteLabel || ''),
       }),
     }, { timeoutMs: Math.max(1, timeoutMs - (Date.now() - startedAt)) });
+    if (switched?.ok === false) {
+      throw new PixflowOptionalBridgeUnavailableError(switched.error || 'Open the Pixflow Bridge extension and choose Connect this site.');
+    }
     }
 
     while (Date.now() - startedAt < timeoutMs) {

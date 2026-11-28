@@ -4,9 +4,11 @@ const element=<T extends HTMLElement>(id:string)=>document.getElementById(id) as
 const site=element<HTMLSelectElement>('site'),action=element<HTMLButtonElement>('action'),disconnect=element<HTMLButtonElement>('disconnect');
 const title=element('state-title'),description=element('state-description'),status=element('connection'),notice=element('notice');
 element<HTMLButtonElement>('close').onclick=()=>window.close();
+const installations=new Map<string,{siteKey:string;siteUrl:string}>();
+let pairedDirect=false;
 let origin='',busy=false,state:ConnectionState|'unsupported'='direct';
 const copy:Record<string,[string,string,string]>={
- direct:['Connect this site','Use your local CLI from Pixflow in WordPress or your builder.','Connect to Pixflow Bridge'],
+ direct:['Connect this site','Use your local CLI from Pixflow in WordPress or your builder.','Connect this site'],
  permission:['Site permission needed','Allow access to this site in Chrome to use the extension connection.','Allow site access'],
  connected:['Bridge connected','Continue in Pixflow on this site to choose your Local CLI.','Check connection'],
  'missing-host':['Bridge setup needed','Chrome cannot find the Pixflow connection helper. Install the compatible Bridge and complete its extension setup, then check again.','Check again'],
@@ -17,29 +19,38 @@ const copy:Record<string,[string,string,string]>={
 };
 function render(next:typeof state){
  state=next;const text=copy[next];title.textContent=text[0];description.textContent=text[1];action.textContent=text[2];
- status.dataset.state=next;document.body.dataset.state=next;disconnect.hidden=['direct','unsupported'].includes(next);disconnect.disabled=busy;action.disabled=busy||!origin;site.disabled=busy;
+ status.dataset.state=next;document.body.dataset.state=next;disconnect.hidden=pairedDirect||['direct','unsupported'].includes(next);element('relay').hidden=!(pairedDirect && next==='connected');disconnect.disabled=busy;action.disabled=busy||!origin;site.disabled=busy;
  action.setAttribute('aria-busy',String(busy));
 }
 function loading(label:string){busy=true;render(state);title.textContent=label;status.dataset.state='checking';action.textContent=label;notice.textContent='';}
 async function check(){
  loading('Checking connection…');
- try{const result=await chrome.runtime.sendMessage({type:'status',origin});if(result.error)throw Error(result.error);render(copy[result.state]?result.state:'unavailable');}
+ try{const result=await chrome.runtime.sendMessage({type:'status',origin,siteKey:installations.get(origin)?.siteKey});if(result.error)throw Error(result.error);pairedDirect=result.direct===true;render(copy[result.state]?result.state:'unavailable');}
  catch{render('unavailable');}
  finally{busy=false;render(state);}
 }
-action.onclick=async()=>{
+async function connect(relayOnly: boolean){
  if(busy||!origin)return;
- if(!['direct','permission'].includes(state)){await check();return;}
+ if(!relayOnly && state==='connected'){await check();return;}
  loading('Connecting…');
  try{
   // Request from the click itself, preserving Chrome's user gesture.
   const u=new URL(origin),permission={origins:[u.protocol+'//'+u.hostname+'/*']};
-  if(!await chrome.permissions.request(permission)){render('permission');notice.textContent='Access was not granted. You can try again or keep using the direct connection.';return;}
-  const result=await chrome.runtime.sendMessage({type:'enable',origin});if(result.error)throw Error(result.error);
+  const selected=installations.get(origin);
+  if(selected && !relayOnly){
+   const result=await chrome.runtime.sendMessage({type:'pair',origin,siteKey:selected.siteKey});
+   if(result.error)throw Error(result.error);
+   if(!await chrome.permissions.contains(permission)){await check();return;}
+  }
+  const allowed=(selected && !relayOnly) || await chrome.permissions.request(permission);
+  if(!allowed){render('permission');notice.textContent='Access was not granted. You can try again or keep using the direct connection.';return;}
+  const result=await chrome.runtime.sendMessage({type:'enable',origin,siteKey:selected?.siteKey});if(result.error)throw Error(result.error);
   await check();
- }catch{render('permission');notice.textContent='Could not finish connecting. Check the site permission in Chrome, then try again.';}
+ }catch(error){render('unavailable');notice.textContent=error instanceof Error?error.message:'Could not finish connecting to Bridge.';}
  finally{busy=false;render(state);}
-};
+}
+action.onclick=()=>void connect(false);
+element('relay').onclick=()=>void connect(true);
 disconnect.onclick=async()=>{
  if(busy||!origin)return;loading('Disconnecting…');
  try{const result=await chrome.runtime.sendMessage({type:'disable',origin});if(result.error)throw Error(result.error);render('direct');notice.textContent='Extension disconnected. Pixflow can use its direct connection. Active requests are not replayed.';}
@@ -53,8 +64,9 @@ void (async()=>{
   const config=await chrome.runtime.sendMessage({type:'configuration'});if(config.error)throw Error(config.error);
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   let current='';try{current=new URL(tab?.url||'').origin;}catch{}
-  for(const value of config.sites){const option=document.createElement('option');option.value=value;const host=new URL(value).host;option.textContent=config.sites.some((other:string)=>other!==value&&new URL(other).host===host)?value:host;option.title=value;site.append(option);}
-  origin=config.sites.includes(current)?current:config.sites.length===1?config.sites[0]:'';
+  for(const candidate of config.candidates||[]){if(!installations.has(candidate.siteOrigin))installations.set(candidate.siteOrigin,candidate);}
+  for(const value of config.sites){const option=document.createElement('option');option.value=value;const host=new URL(value).host;option.textContent=config.sites.some((other:string)=>other!==value&&new URL(other).host===host)?value:host;option.title=installations.get(value)?.siteUrl||value;if(installations.get(value)?.siteUrl!==value && installations.has(value))option.textContent=installations.get(value)!.siteUrl;site.append(option);}
+  origin=config.sites.includes(current)?current:'';
   if(origin){site.value=origin;site.title=origin;await check();}else render('unsupported');
  }catch{render('unsupported');notice.textContent='Extension setup could not be loaded. Reload the extension in Chrome, then reopen this popup.';}
  finally{busy=false;render(state);}

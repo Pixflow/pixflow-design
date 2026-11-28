@@ -4,17 +4,17 @@ import {automaticConnection} from '../native-messaging/src/automatic-connection'
 function fixture() {
   const activated: string[] = [], requests: any[] = [];
   let granted = false, directSites: string[] = [];
-  const chrome = {storage: {local: {get: async () => ({directSites})}}, permissions: {
+  const chrome = {action:{openPopup:()=>assert.fail('unexpected setup popup')},storage: {local: {get: async () => ({directSites})}}, permissions: {
     contains: async () => granted,
     addHostAccessRequest: async (request: any) => {requests.push(request);},
   }, tabs: {query: async () => [{id: 42}]}};
   const reconcile = automaticConnection(chrome, async () => ({sites: ['https://customer.example:8443']}), async origin => {activated.push(origin);});
   return {reconcile, activated, requests, grant: () => {granted = true;}, direct: () => {directSites = ['https://customer.example:8443'];}};
 }
-test('first visit presents scoped Chrome approval and approval connects without a second action', async () => {
+test('first visit stays quiet and previously granted browser access reconnects', async () => {
   const f = fixture(); await f.reconcile();
   assert.deepEqual(f.activated, []);
-  assert.deepEqual(f.requests, [{tabId: 42, pattern: 'https://customer.example/*'}]);
+  assert.deepEqual(f.requests, []);
   f.grant(); await f.reconcile();
   assert.deepEqual(f.activated, ['https://customer.example:8443']);
 });
@@ -22,9 +22,9 @@ test('explicit direct preference survives automatic navigation and startup check
   const f = fixture(); f.direct(); f.grant(); await f.reconcile();
   assert.deepEqual(f.activated, []); assert.deepEqual(f.requests, []);
 });
-test('repeated navigation events do not repeatedly request site access', async () => {
+test('background navigation never requests new host access', async () => {
   const f = fixture(); await f.reconcile(); await f.reconcile(); await f.reconcile();
-  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests.length, 0);
   assert.equal(f.activated.length, 0);
 });
 test('older Chrome without host-access requests leaves the explicit popup fallback available', async () => {

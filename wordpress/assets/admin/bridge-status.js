@@ -281,17 +281,18 @@
     });
   }
 
-  function switchSiteContext(previousPayload) {
+  function switchSiteContext(previousPayload, restoreOnly) {
     setState('switching', 'Pixflow Bridge: switching', 'Switching Pixflow Design Bridge to this WordPress site...');
     return bridgeJson('pixflow/site-context/switch', {
       method: 'POST',
-      timeoutMs: 6000,
+      timeoutMs: 90000,
       headers: { 'Content-Type': 'application/json' },
       body: {
         siteKey: config.siteHash || '',
         siteOrigin: config.siteOrigin || '',
         siteUrl: config.siteUrl || '',
-        siteLabel: config.siteLabel || ''
+        siteLabel: config.siteLabel || '',
+        restoreOnly: restoreOnly === true
       }
     }).then(function (payload) {
       if (!payload || payload.ok === false) {
@@ -331,13 +332,13 @@
       }
       failedProbeCount = 0;
       if (isSiteMismatch(payload)) {
-        if (opts.allowSwitch !== true) {
+        if (opts.allowSwitch !== true && payload.canRestoreSite !== true) {
           hasResolvedOnce = true;
           persistPreconnect(payload, 'mismatch');
           setState('error', 'Pixflow Bridge', 'Pixflow Design Bridge is connected to another WordPress site. Click to connect it to this site.');
           return null;
         }
-        return switchSiteContext(payload);
+        return switchSiteContext(payload, opts.allowSwitch !== true);
       }
       return payload;
     }).then(function (payload) {
@@ -385,11 +386,12 @@
       if (extensionReconnectPending) return;
       extensionReconnectPending = true;
       var settled = false;
-      var finish = function () {
+      var finish = function (reply) {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
         extensionReconnectPending = false;
+        if (reply && ['reconnecting', 'approval', 'busy'].indexOf(reply.state) >= 0) return;
         reconnectDirect();
       };
       var timer = window.setTimeout(finish, 2000);
@@ -398,10 +400,10 @@
         window.chrome.runtime.sendMessage('hbnbiboohlelmngadeolikeejamjlbkh', {
           type: 'pixflow-bridge-reconnect',
           site: {siteKey: site.siteHash, siteOrigin: site.siteOrigin, siteUrl: site.siteUrl, siteLabel: site.siteLabel}
-        }, function () {
+        }, function (reply) {
           // Older/absent extensions are normal: retain the existing direct flow.
-          void window.chrome.runtime.lastError;
-          finish();
+          var failed = window.chrome.runtime.lastError;
+          finish(failed ? null : reply);
         });
       } catch (_) { finish(); }
       return;

@@ -1,3 +1,4 @@
+import {request} from 'node:http';
 import {createHash} from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { decoder, relay, writer, validateRequest, type Configuration } from './relay';
@@ -29,11 +30,16 @@ const consume=decoder(message=>{
     enrollment=enrollment.then(async()=>{
       const site=validateBrowserSite(message.site,message.site?.siteOrigin);
       if(!site||!config.discoverPairedSite||createHash('sha256').update(site.siteUrl).digest('hex')!==site.siteKey)throw Error('Invalid site metadata');
-      const health=await fetch(config.bridge+'/api/health',{headers:{Origin:site.siteOrigin,'x-pixflow-site-key':site.siteKey},redirect:'error',signal:AbortSignal.timeout(5000)}).then(r=>r.json()).catch(()=>null);
-      if(health?.site?.key!==site.siteKey){
-      const response=await fetch(config.bridge+'/api/pixflow/site-context/switch',{method:'POST',headers:{'content-type':'application/json',Origin:site.siteOrigin},body:JSON.stringify(site),redirect:'error',signal:AbortSignal.timeout(45000)});
-      if(!response.ok||(await response.json()).ok!==true)throw Error('Bridge could not connect this site');
-      }
+      // Only an explicit popup action can grant. Older clients and background
+      // reconnects may restore an existing installation.
+      await new Promise<void>((resolve,reject)=>{
+        const req=request(new URL('/api/pixflow/site-context/native-enroll',config.bridge),{
+          method:'POST',headers:{'content-type':'application/json','x-pixflow-native-enrollment':'1'},
+          signal:AbortSignal.timeout(45000)
+        },res=>{res.resume();res.on('end',()=>res.statusCode===200?resolve():reject(Error('Site enrollment unavailable')));res.on('error',reject);});
+        req.on('error',reject);
+        req.end(JSON.stringify({...site,consent:message.userApproved===true?'approve':'restore'}));
+      });
       if(!config.sites.includes(site.siteOrigin))config.sites.push(site.siteOrigin);
       await send({id:'enroll',type:'enrolled'});
     }).catch(()=>send({id:'enroll',type:'error',error:'Bridge could not connect this site'}));

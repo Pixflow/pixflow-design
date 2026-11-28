@@ -38,9 +38,17 @@ function invalidateConnections(origin?:string){
 async function connectRemembered(origin:string){
  const config=await configuration();
  const site=config.candidates?.find((site:BrowserSite)=>site.siteOrigin===origin);
- if(site&&await enabled(origin))await enrollNativeSite(chrome.runtime,config.hostName,site);
+ if(site&&await enabled(origin)){
+  await enrollNativeSite(chrome.runtime,config.hostName,site);
+ }
 }
-async function registrations(){
+let registrationWrites=Promise.resolve();
+function registrations(){
+ const result=registrationWrites.then(updateRegistrations);
+ registrationWrites=result.catch(()=>{});
+ return result;
+}
+async function updateRegistrations(){
  const config=await configuration(),s=await chrome.storage.local.get('sites');
  await chrome.scripting.unregisterContentScripts();
  for(const [index,origin] of (s.sites||[]).entries()){
@@ -98,11 +106,43 @@ chrome.runtime.onMessage.addListener((message:any,sender:any,reply:any)=>{
  if(sender.id!==chrome.runtime.id||!sender.url?.startsWith(chrome.runtime.getURL('')))return;
  void (async()=>{
   const config=await configuration();
-  if(message.type==='configuration'){reply({sites:config.sites,enabled:(await chrome.storage.local.get('sites')).sites||[]});return;}
+  if(message.type==='configuration'){reply({sites:config.sites,candidates:config.candidates?.map((s:BrowserSite)=>({siteOrigin:s.siteOrigin,siteKey:s.siteKey,siteUrl:s.siteUrl})),enabled:(await chrome.storage.local.get('sites')).sites||[]});return;}
   if(!config.sites.includes(message.origin))throw new Error('Site not configured');
+  if(message.type==='pair'){
+   if(!config.discoverPairedSite || sender.url !== chrome.runtime.getURL('popup.html')) throw Error('Open the Pixflow Bridge extension to connect this site.');
+   const site=(await discoverBrowserSites(chrome,true)).find(candidate=>candidate.siteKey===message.siteKey && candidate.siteOrigin===message.origin);
+   if(!site)throw Error('The active WordPress site changed. Reopen the extension on that site.');
+   await enrollNativeSite(chrome.runtime,config.hostName,site,undefined,true);
+   await persistConsent(async()=>{
+    const stored=await chrome.storage.local.get(['rememberedSites','approvedInstallations','directSites']);
+    const direct=new Set<string>(stored.directSites||[]);
+    if(!await chrome.permissions.contains({origins:[pattern(site.siteOrigin)]}))direct.add(site.siteOrigin);
+    await chrome.storage.local.set({
+     rememberedSites:[...(stored.rememberedSites||[]).filter((s:BrowserSite)=>s.siteKey!==site.siteKey),site],
+     approvedInstallations:{...stored.approvedInstallations,[site.siteOrigin]:site.siteKey},directSites:[...direct],
+    });
+   });
+   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+   if(tab?.id && tab.url && new URL(tab.url).origin===site.siteOrigin){
+    await chrome.scripting.executeScript({target:{tabId:tab.id}, world:'MAIN', args:[site.siteKey], func:(key:string)=>{
+     const w=window as any;
+     const config=w.__PIXFLOW_DESIGN_WORDPRESS__??w.pixflowDesignWpAdmin??w.pixflowDesignShell;
+     if(config?.siteHash===key)window.dispatchEvent(new CustomEvent('pixflow-design:bridge-reconnect-request',{detail:{source:'native-extension'}}));
+    }}).catch(()=>{}); // A navigation can finish between approval and notification.
+   }
+   reply({ok:true});return;
+  }
   if(message.type==='status'){
    const stored=(await chrome.storage.local.get('sites')).sites||[];
-   if(!stored.includes(message.origin)||disabledOrigins.has(message.origin)){reply({state:'direct'});return;}
+   if(!stored.includes(message.origin)||disabledOrigins.has(message.origin)){
+    const site=config.candidates?.find((s:BrowserSite)=>s.siteOrigin===message.origin && s.siteKey===message.siteKey);
+    const {approvedInstallations}=await chrome.storage.local.get('approvedInstallations');
+    if(site && approvedInstallations?.[message.origin]===site.siteKey){
+     const state=await probeBridge(chrome.runtime,message.origin,config.bridge,7000,config.hostName,site);
+     reply({state,direct:true});return;
+    }
+    reply({state:'direct'});return;
+   }
    if(!await enabled(message.origin)){reply({state:'permission'});return;}
    const generation=permissionGeneration;
    await connectRemembered(message.origin);
@@ -115,17 +155,25 @@ chrome.runtime.onMessage.addListener((message:any,sender:any,reply:any)=>{
   if(message.type==='disable'){disabledOrigins.add(message.origin);invalidateConnections(message.origin);}
   else if(message.type!=='enable')throw new Error('Unknown operation');
   await persistConsent(async()=>{
-   const stored=await chrome.storage.local.get(['sites','directSites','rememberedSites']);
+   const stored=await chrome.storage.local.get(['sites','directSites','rememberedSites','approvedInstallations']);
    const sites=new Set<string>(stored.sites||[]),directSites=new Set<string>(stored.directSites||[]);
    if(message.type==='enable'){
     const granted=await chrome.permissions.contains({origins:[pattern(message.origin)]});
     if(generation!==permissionGeneration||!granted)throw new Error('Site access changed; enable the connection again');
     sites.add(message.origin);
     const candidate=config.candidates?.find((site:BrowserSite)=>site.siteOrigin===message.origin);
-    if(candidate)await chrome.storage.local.set({rememberedSites:[...(stored.rememberedSites||[]).filter((site:BrowserSite)=>site.siteOrigin!==message.origin),candidate]});
+    if(config.discoverPairedSite && (!candidate || candidate.siteKey!==message.siteKey))throw Error('The selected installation changed; select it again');
+    if(candidate){
+     if(stored.approvedInstallations?.[message.origin]!==candidate.siteKey)throw Error('Connect this site first.');
+     stored.approvedInstallations={...stored.approvedInstallations,[message.origin]:candidate.siteKey};
+     stored.rememberedSites=[...(stored.rememberedSites||[]).filter((site:BrowserSite)=>site.siteOrigin!==message.origin),candidate];
+    }
     directSites.delete(message.origin);
-   }else {sites.delete(message.origin);directSites.add(message.origin);}
-   await chrome.storage.local.set({sites:[...sites],directSites:[...directSites]});
+   }else {
+    sites.delete(message.origin);directSites.add(message.origin);
+    if(stored.approvedInstallations)delete stored.approvedInstallations[message.origin];
+   }
+   await chrome.storage.local.set({...stored,sites:[...sites],directSites:[...directSites]});
    if(message.type==='enable'){
     const granted=await chrome.permissions.contains({origins:[pattern(message.origin)]});
     if(generation!==permissionGeneration||!granted){

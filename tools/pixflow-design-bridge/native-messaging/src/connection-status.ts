@@ -21,7 +21,7 @@ export function probeBridge(runtime:any, origin:string, bridge:string, timeoutMs
     else if(message.type==='error')finish('unavailable');
    });
    // Enrollment is per native process: another approved site may be active globally.
-   if(site)port.postMessage({id:'enroll',type:'enroll',site});else health();
+   if(site)port.postMessage({id:'enroll',type:'enroll',site,userApproved:false});else health();
   }catch{finish('unavailable');}
  });
 }
