@@ -8,6 +8,7 @@ function current_user_can(...$args) { global $allowed; return $allowed; }
 function user_can(...$args) { return current_user_can(); }
 function get_current_user_id() { return 4; }
 function get_current_blog_id() { return 1; }
+function get_queried_object_id() { global $queriedPost; return $queriedPost; }
 function set_transient($key,$value,$ttl) { global $transients; $transients[$key]=$value; }
 function get_transient($key) { global $transients; return $transients[$key]??false; }
 function delete_transient($key) { global $transients; unset($transients[$key]); }
@@ -23,9 +24,16 @@ function denied(callable $run) { try {$run();} catch(RuntimeException $e) { retu
 $session=['editorTarget'=>['postId'=>9],'userId'=>4,'blogId'=>1,'expiresAt'=>time()+3600];
 set_transient('session',$session,3600);
 $grant=Preview::issue($session,'session',9);
+check(Preview::authenticate(0)===0 && !isset($filters['redirect_canonical']),'Ordinary requests retain canonical redirects');
 $_SERVER=['HTTP_X_PIXFLOW_PREVIEW'=>$grant['token'],'REQUEST_METHOD'=>'GET','REQUEST_URI'=>'/sub/?page_id=9&preview=true'];
 check(Preview::authenticate(0)===4,'Exact saved draft authorized');
 check($filters['wp_headers']([])['Cache-Control']==='private, no-store, max-age=0','Private cache policy');
+$post->post_status='publish'; Preview::authenticate(0);
+$queriedPost=9;
+check(isset($filters['redirect_canonical']) && $filters['redirect_canonical']('https://site.example/sub/header/')===false,'The granted published page renders directly at its scoped preview URL');
+$queriedPost=12;
+check($filters['redirect_canonical']('https://site.example/sub/other/')==='https://site.example/sub/other/','Other queried documents retain canonical redirects');
+$post->post_status='draft';
 foreach(['/sub/?page_id=10&preview=true','/wp-admin/','/sub/?page_id=9&preview=true&action=delete'] as $uri) {
     $_SERVER['REQUEST_URI']=$uri; denied(fn()=>Preview::authenticate(0));
 }

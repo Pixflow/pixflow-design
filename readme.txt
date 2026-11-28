@@ -51,6 +51,7 @@ Update the Bridge before updating the plugin. Your existing plugin becomes Free.
 * Verify native tabs in saved-page previews and wait for visible images to decode before measuring their layout.
 * Show supported reference images directly to assistants without duplicating their encoded data in tool text.
 * Refresh prepared chat guidance when the selected Library reference changes, including changes from another tab.
+* Keep authorised page previews available when WordPress normally redirects the page to its public permalink.
 
 = 2.3.3 =
 

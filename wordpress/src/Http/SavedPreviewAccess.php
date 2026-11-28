@@ -51,6 +51,12 @@ final class SavedPreviewAccess
             || !user_can((int)$grant['userId'],'read_post',(int)$grant['postId'])) {
             wp_die('Saved preview access expired or does not match this document.', 'Preview unavailable', ['response'=>403]);
         }
+        // The screenshot grant belongs to this exact URL. WordPress may otherwise
+        // redirect a published page preview to its pretty permalink.
+        $postId = (int) $grant['postId'];
+        add_filter('redirect_canonical', static function ($redirect) use ($postId) {
+            return get_queried_object_id() === $postId ? false : $redirect;
+        });
         add_filter('show_admin_bar', '__return_false');
         add_filter('wp_headers', static function(array $headers): array {
             $headers['Cache-Control']='private, no-store, max-age=0';
