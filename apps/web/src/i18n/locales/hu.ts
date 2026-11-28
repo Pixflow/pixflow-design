@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const hu: Dict = {
+  "templateSizing.label": "Sablonok alapmérete",
+  "templateSizing.auto": "Bricks-beállítások használata",
+  "templateSizing.original": "A sablon értékeinek megtartása",
+  "templateSizing.saveError": "Nem sikerült menteni a sablon alapméretét.",
+  "variableReview.add": "Hozzáadás",
+  "variableReview.reuse": "Újrafelhasználás",
+  "variableReview.update": "Frissítés",
+  "variableReview.preserve": "Módosított értékek megtartása",
+  "variableReview.replace": "Módosított értékek cseréje",
+  "variableReview.confirm": "A fent felsorolt módosított értékek cseréje",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

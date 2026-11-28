@@ -20,7 +20,9 @@ export type PixflowFrameworkRoute = {
   requiresMapping?: boolean;
 };
 
+export type TemplateRootSize = "auto" | "100%" | "62.5%" | "original";
 export type PixflowFrameworkState = {
+  rootSize?: TemplateRootSize;
   routes: PixflowFrameworkRoute[];
   activeRouteId: string;
   mapping: {
@@ -167,6 +169,13 @@ export async function fetchPixflowFrameworkState(): Promise<PixflowFrameworkStat
     throw new Error((response.body as { message?: string })?.message ?? 'Could not load Pixflow token mapping.');
   }
   return response.body;
+}
+
+export async function saveTemplateRootSize(rootSize: TemplateRootSize): Promise<void> {
+  const response = await requestWordPressRest<{ rootSize?: TemplateRootSize; message?: string }>(
+    'framework/template-sizing', { method: 'POST', body: { rootSize } },
+  );
+  if (!response.ok || response.body?.rootSize !== rootSize) throw new Error(response.body?.message || 'Could not save template sizing.');
 }
 
 export async function activatePixflowFrameworkRoute(routeId: string): Promise<PixflowFrameworkState> {

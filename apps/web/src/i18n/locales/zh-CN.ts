@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const zhCN: Dict = {
+  "templateSizing.label": "模板基础字号",
+  "templateSizing.auto": "使用 Bricks 设置",
+  "templateSizing.original": "保留模板原值",
+  "templateSizing.saveError": "无法保存模板基础字号。",
+  "variableReview.add": "添加",
+  "variableReview.reuse": "复用",
+  "variableReview.update": "更新",
+  "variableReview.preserve": "保留已编辑的值",
+  "variableReview.replace": "替换已编辑的值",
+  "variableReview.confirm": "替换上方列出的已编辑值",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

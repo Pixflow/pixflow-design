@@ -30,6 +30,16 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // flat (not deeply nested) so missing-key TS errors point straight at the
 // offending string instead of a generic object mismatch.
 export interface Dict {
+  "templateSizing.label": string;
+  "templateSizing.auto": string;
+  "templateSizing.original": string;
+  "templateSizing.saveError": string;
+  "variableReview.add": string;
+  "variableReview.reuse": string;
+  "variableReview.update": string;
+  "variableReview.preserve": string;
+  "variableReview.replace": string;
+  "variableReview.confirm": string;
   "media.upscale.lockAspect": string;
   "media.upscale.add": string;
   "media.upscale.sharpen": string;

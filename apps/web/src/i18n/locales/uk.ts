@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const uk: Dict = {
+  "templateSizing.label": "Базовий розмір шаблонів",
+  "templateSizing.auto": "Використовувати налаштування Bricks",
+  "templateSizing.original": "Зберегти значення шаблону",
+  "templateSizing.saveError": "Не вдалося зберегти базовий розмір шаблонів.",
+  "variableReview.add": "Додати",
+  "variableReview.reuse": "Використати повторно",
+  "variableReview.update": "Оновити",
+  "variableReview.preserve": "Зберегти змінені значення",
+  "variableReview.replace": "Замінити змінені значення",
+  "variableReview.confirm": "Замінити перелічені вище змінені значення",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

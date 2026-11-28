@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const zhTW: Dict = {
+  "templateSizing.label": "範本基準字級",
+  "templateSizing.auto": "使用 Bricks 設定",
+  "templateSizing.original": "保留範本原值",
+  "templateSizing.saveError": "無法儲存範本基準字級。",
+  "variableReview.add": "新增",
+  "variableReview.reuse": "重用",
+  "variableReview.update": "更新",
+  "variableReview.preserve": "保留已編輯的值",
+  "variableReview.replace": "取代已編輯的值",
+  "variableReview.confirm": "取代上方列出的已編輯值",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

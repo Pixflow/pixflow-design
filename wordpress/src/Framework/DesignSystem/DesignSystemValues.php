@@ -93,8 +93,8 @@ class DesignSystemValues
                 $normal[] = 'border-width:max(var(--border--btn,1px),2px)!important';
                 $outline[] = 'border-width:max(var(--border--btn,1px),2px)!important';
             } elseif ($preset === 'sleek') {
-                $normal[] = 'padding:0.55rem 1.15rem!important';
-                $outline[] = 'padding:0.55rem 1.15rem!important';
+                $normal[] = 'padding:var(--btn-padding-block,0.55rem) var(--btn-padding-inline,1.15rem)!important';
+                $outline[] = 'padding:var(--btn-padding-block,0.55rem) var(--btn-padding-inline,1.15rem)!important';
             }
 
             $lines[] = $this->button_selector($variant) . '{' . implode(';', $normal) . '}';

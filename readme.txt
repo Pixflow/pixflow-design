@@ -46,6 +46,7 @@ Update the Bridge before updating the plugin. Your existing plugin becomes Free.
 
 **Fixed**
 
+* Show your saved Bricks colours in the builder preview and use your shared button padding in the Sleek preset.
 * Recover builder chat drafts and queued messages after storage interruptions, and keep chat history available on SQLite sites.
 * Keep generated and placeholder image captions empty unless requested or required by the saved design.
 * Improve assistant file-tool guidance and distinguish existing Bricks elements from the available element catalogue.

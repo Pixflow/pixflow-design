@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const id: Dict = {
+  "templateSizing.label": "Ukuran dasar templat",
+  "templateSizing.auto": "Gunakan pengaturan Bricks",
+  "templateSizing.original": "Pertahankan nilai templat",
+  "templateSizing.saveError": "Ukuran dasar templat gagal disimpan.",
+  "variableReview.add": "Tambahkan",
+  "variableReview.reuse": "Gunakan kembali",
+  "variableReview.update": "Perbarui",
+  "variableReview.preserve": "Pertahankan nilai yang diedit",
+  "variableReview.replace": "Ganti nilai yang diedit",
+  "variableReview.confirm": "Ganti nilai yang diedit pada daftar di atas",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

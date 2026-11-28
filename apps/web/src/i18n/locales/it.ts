@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const it: Dict = {
+  "templateSizing.label": "Dimensione di base dei modelli",
+  "templateSizing.auto": "Usa le impostazioni di Bricks",
+  "templateSizing.original": "Mantieni i valori del modello",
+  "templateSizing.saveError": "Impossibile salvare la dimensione di base.",
+  "variableReview.add": "Aggiungi",
+  "variableReview.reuse": "Riutilizza",
+  "variableReview.update": "Aggiorna",
+  "variableReview.preserve": "Mantieni i valori modificati",
+  "variableReview.replace": "Sostituisci i valori modificati",
+  "variableReview.confirm": "Sostituisci i valori modificati elencati sopra",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

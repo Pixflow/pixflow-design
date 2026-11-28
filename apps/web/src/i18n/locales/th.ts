@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const th: Dict = {
+  "templateSizing.label": "ขนาดพื้นฐานของเทมเพลต",
+  "templateSizing.auto": "ใช้การตั้งค่า Bricks",
+  "templateSizing.original": "คงค่าของเทมเพลต",
+  "templateSizing.saveError": "บันทึกขนาดพื้นฐานของเทมเพลตไม่สำเร็จ",
+  "variableReview.add": "เพิ่ม",
+  "variableReview.reuse": "ใช้ซ้ำ",
+  "variableReview.update": "อัปเดต",
+  "variableReview.preserve": "เก็บค่าที่แก้ไข",
+  "variableReview.replace": "แทนที่ค่าที่แก้ไข",
+  "variableReview.confirm": "แทนที่ค่าที่แก้ไขตามรายการด้านบน",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const ko: Dict = {
+  "templateSizing.label": "템플릿 기본 크기",
+  "templateSizing.auto": "Bricks 설정 사용",
+  "templateSizing.original": "템플릿 값 유지",
+  "templateSizing.saveError": "템플릿 기본 크기를 저장할 수 없습니다.",
+  "variableReview.add": "추가",
+  "variableReview.reuse": "재사용",
+  "variableReview.update": "업데이트",
+  "variableReview.preserve": "수정한 값 유지",
+  "variableReview.replace": "수정한 값 교체",
+  "variableReview.confirm": "위에 표시된 수정한 값 교체",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

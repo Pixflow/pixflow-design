@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const pl: Dict = {
+  "templateSizing.label": "Rozmiar bazowy szablonów",
+  "templateSizing.auto": "Użyj ustawień Bricks",
+  "templateSizing.original": "Zachowaj wartości szablonu",
+  "templateSizing.saveError": "Nie udało się zapisać rozmiaru bazowego.",
+  "variableReview.add": "Dodaj",
+  "variableReview.reuse": "Użyj ponownie",
+  "variableReview.update": "Zaktualizuj",
+  "variableReview.preserve": "Zachowaj zmienione wartości",
+  "variableReview.replace": "Zastąp zmienione wartości",
+  "variableReview.confirm": "Zastąp zmienione wartości wymienione powyżej",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

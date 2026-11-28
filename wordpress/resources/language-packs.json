@@ -2,112 +2,112 @@
   "schema": 1,
   "locales": {
     "id": {
-      "sha256": "5e4a7efdaa1df550d48d157b683b7c2b3310472bb5527ce63c352c249b116ec2",
-      "bytes": 827868,
+      "sha256": "157dbbba17d94866ff019a0494c3ea88068e500dc239868f920af09195ade7f1",
+      "bytes": 828373,
       "wpLocale": "id_ID",
-      "file": "id-5e4a7efdaa1df550d48d157b683b7c2b3310472bb5527ce63c352c249b116ec2.json"
+      "file": "id-157dbbba17d94866ff019a0494c3ea88068e500dc239868f920af09195ade7f1.json"
     },
     "de": {
-      "sha256": "cc5ebe47725ced951bbc80bbd4542f1650d05b2a5bb3b7f17907de2f516ffac9",
-      "bytes": 800214,
+      "sha256": "e2c784b403bcaf2a6206c600ed2cc8ab5789dccac0fe641f1e0a47b588ae52cc",
+      "bytes": 800760,
       "wpLocale": "de_DE",
-      "file": "de-cc5ebe47725ced951bbc80bbd4542f1650d05b2a5bb3b7f17907de2f516ffac9.json"
+      "file": "de-e2c784b403bcaf2a6206c600ed2cc8ab5789dccac0fe641f1e0a47b588ae52cc.json"
     },
     "zh-CN": {
-      "sha256": "ad5d31c8ed88cdf98afca96ff4dd2e9ad1fbe8d276b893aaa269e9bb4f8cee18",
-      "bytes": 777217,
+      "sha256": "efa9313a638804396201856c9ffdbe8551e272dcf9eb41d751fe735083504e25",
+      "bytes": 777671,
       "wpLocale": "zh_CN",
-      "file": "zh-CN-ad5d31c8ed88cdf98afca96ff4dd2e9ad1fbe8d276b893aaa269e9bb4f8cee18.json"
+      "file": "zh-CN-efa9313a638804396201856c9ffdbe8551e272dcf9eb41d751fe735083504e25.json"
     },
     "zh-TW": {
-      "sha256": "29176281f3db84188bae493313c75a56632e1eccc8eaf79a0462d4468416e6ba",
-      "bytes": 781757,
+      "sha256": "b4a51c8cd27377aaff733bfd9da59a474dce8309676e0799a56745c1a05fbfa3",
+      "bytes": 782211,
       "wpLocale": "zh_TW",
-      "file": "zh-TW-29176281f3db84188bae493313c75a56632e1eccc8eaf79a0462d4468416e6ba.json"
+      "file": "zh-TW-b4a51c8cd27377aaff733bfd9da59a474dce8309676e0799a56745c1a05fbfa3.json"
     },
     "pt-BR": {
-      "sha256": "856a79340cacf89960bcd0d7311394033b14d62751fe800cf633d647d8fc3f70",
-      "bytes": 871349,
+      "sha256": "0e9eceb571aec752bb93071e4f63ccb73b4ae1dfd1b91530c122355dbdb3ea2a",
+      "bytes": 871869,
       "wpLocale": "pt_BR",
-      "file": "pt-BR-856a79340cacf89960bcd0d7311394033b14d62751fe800cf633d647d8fc3f70.json"
+      "file": "pt-BR-0e9eceb571aec752bb93071e4f63ccb73b4ae1dfd1b91530c122355dbdb3ea2a.json"
     },
     "es-ES": {
-      "sha256": "591bdce799aad1a55ed15d81b55b070ea34c54bde1bc9bf37d7dd1e36a6f9d6e",
-      "bytes": 886638,
+      "sha256": "68c9048c7a01a901c673b2636a3bfbc25403fcb4d9aad5fe8e4412e136c425c3",
+      "bytes": 887183,
       "wpLocale": "es_ES",
-      "file": "es-ES-591bdce799aad1a55ed15d81b55b070ea34c54bde1bc9bf37d7dd1e36a6f9d6e.json"
+      "file": "es-ES-68c9048c7a01a901c673b2636a3bfbc25403fcb4d9aad5fe8e4412e136c425c3.json"
     },
     "ru": {
-      "sha256": "2b4c0914477720d9919dea323ae039629fe36f78dbadc372eecce3647c6ce3cd",
-      "bytes": 1081873,
+      "sha256": "78ad4aaa9a5e25a9011383d8ac71a3d4b88699a3256e758deb8440cb11596bfc",
+      "bytes": 1082644,
       "wpLocale": "ru_RU",
-      "file": "ru-2b4c0914477720d9919dea323ae039629fe36f78dbadc372eecce3647c6ce3cd.json"
+      "file": "ru-78ad4aaa9a5e25a9011383d8ac71a3d4b88699a3256e758deb8440cb11596bfc.json"
     },
     "fa": {
-      "sha256": "a81b2197913c8dd6fefb5492602f8dce914708bee44bc1e1ce286858a2eef92a",
-      "bytes": 1109661,
+      "sha256": "0584962574ec567e1c92937fc3be2a929250303864bce307b9fb3c2ac43fa3f1",
+      "bytes": 1110325,
       "wpLocale": "fa_IR",
-      "file": "fa-a81b2197913c8dd6fefb5492602f8dce914708bee44bc1e1ce286858a2eef92a.json"
+      "file": "fa-0584962574ec567e1c92937fc3be2a929250303864bce307b9fb3c2ac43fa3f1.json"
     },
     "ar": {
-      "sha256": "847ef1763c59a32c88f6182145714d8219a32feb0122cb8647cb66f6bc85e9ab",
-      "bytes": 1042491,
+      "sha256": "69fc24fb77fc102c366dcc8ccbe69839a384ace6553a5536a0e26e48a1b3b74f",
+      "bytes": 1043137,
       "wpLocale": "ar",
-      "file": "ar-847ef1763c59a32c88f6182145714d8219a32feb0122cb8647cb66f6bc85e9ab.json"
+      "file": "ar-69fc24fb77fc102c366dcc8ccbe69839a384ace6553a5536a0e26e48a1b3b74f.json"
     },
     "ja": {
-      "sha256": "c31f647dc2926bbe2367694c78c46502a093ccc1838c016a336fb553bbae463a",
-      "bytes": 998727,
+      "sha256": "2864ff19c259198d02abc33ea064818fe7883e002f1288f0e9b2d326641a1af5",
+      "bytes": 999258,
       "wpLocale": "ja",
-      "file": "ja-c31f647dc2926bbe2367694c78c46502a093ccc1838c016a336fb553bbae463a.json"
+      "file": "ja-2864ff19c259198d02abc33ea064818fe7883e002f1288f0e9b2d326641a1af5.json"
     },
     "ko": {
-      "sha256": "a9502678c868e10f399384bd7a2821f3c76b672caafb5bf435fc2c64e967c19e",
-      "bytes": 908506,
+      "sha256": "ded467ba658144e6ad1d6c5a62d0224757462b037a5d3cf90563b8c08175f518",
+      "bytes": 908999,
       "wpLocale": "ko_KR",
-      "file": "ko-a9502678c868e10f399384bd7a2821f3c76b672caafb5bf435fc2c64e967c19e.json"
+      "file": "ko-ded467ba658144e6ad1d6c5a62d0224757462b037a5d3cf90563b8c08175f518.json"
     },
     "pl": {
-      "sha256": "c2cb604c663e87f4f363557b98f612a746dd34570ff278b5cf9e81c5784dee3c",
-      "bytes": 872948,
+      "sha256": "cd0e951b84ccdf5d9b1ff25f9df24a5f19d1768ba73efc988172904ab0a67858",
+      "bytes": 873469,
       "wpLocale": "pl_PL",
-      "file": "pl-c2cb604c663e87f4f363557b98f612a746dd34570ff278b5cf9e81c5784dee3c.json"
+      "file": "pl-cd0e951b84ccdf5d9b1ff25f9df24a5f19d1768ba73efc988172904ab0a67858.json"
     },
     "hu": {
-      "sha256": "2554bae8246316103933cec239ee453687ff062ea96ff4ccf290f4661e6784e3",
-      "bytes": 908776,
+      "sha256": "338b93693d20b23d0579e3acd61e80df25296bd0676b39a939fbb59167675c95",
+      "bytes": 909333,
       "wpLocale": "hu_HU",
-      "file": "hu-2554bae8246316103933cec239ee453687ff062ea96ff4ccf290f4661e6784e3.json"
+      "file": "hu-338b93693d20b23d0579e3acd61e80df25296bd0676b39a939fbb59167675c95.json"
     },
     "fr": {
-      "sha256": "78d5aa62f7838ae98d7750ea69cc70385c0e86c1a2ea7923d6610be72d13195f",
-      "bytes": 817712,
+      "sha256": "0cf5d9e561c6447dee12e722b83a5417b7a5d595dec9d0021cadd2625195fccc",
+      "bytes": 818269,
       "wpLocale": "fr_FR",
-      "file": "fr-78d5aa62f7838ae98d7750ea69cc70385c0e86c1a2ea7923d6610be72d13195f.json"
+      "file": "fr-0cf5d9e561c6447dee12e722b83a5417b7a5d595dec9d0021cadd2625195fccc.json"
     },
     "uk": {
-      "sha256": "12957ef38f9c0ff06691c2989940eb5322f535e070edb5177dc2cf50d95dee79",
-      "bytes": 1204105,
+      "sha256": "bb72392b238a3198f5e9190f50ed12c0fc45606715b4cf9b2e21087e20d471d4",
+      "bytes": 1204852,
       "wpLocale": "uk",
-      "file": "uk-12957ef38f9c0ff06691c2989940eb5322f535e070edb5177dc2cf50d95dee79.json"
+      "file": "uk-bb72392b238a3198f5e9190f50ed12c0fc45606715b4cf9b2e21087e20d471d4.json"
     },
     "tr": {
-      "sha256": "247d2de1739b4a9bb52722028ae6c8ae47a5e5debdbb1ea5d8ae0cc9c652b923",
-      "bytes": 873874,
+      "sha256": "f383e3980ee970c7f6107e9320f6f26653b3403fd3bad0fc98df2cae95187e76",
+      "bytes": 874395,
       "wpLocale": "tr_TR",
-      "file": "tr-247d2de1739b4a9bb52722028ae6c8ae47a5e5debdbb1ea5d8ae0cc9c652b923.json"
+      "file": "tr-f383e3980ee970c7f6107e9320f6f26653b3403fd3bad0fc98df2cae95187e76.json"
     },
     "th": {
-      "sha256": "de1b9ef3547b856a1e598312b8a51eaf76cefb485c92144593a4044d2a8b0bb0",
-      "bytes": 1435164,
+      "sha256": "0dc7a98459cea7e5d0629dcb329785853e2499d03f1367658e65347f6f783c44",
+      "bytes": 1435941,
       "wpLocale": "th",
-      "file": "th-de1b9ef3547b856a1e598312b8a51eaf76cefb485c92144593a4044d2a8b0bb0.json"
+      "file": "th-0dc7a98459cea7e5d0629dcb329785853e2499d03f1367658e65347f6f783c44.json"
     },
     "it": {
-      "sha256": "f7a87f7a92b13ba8d551cf9f351826f534d4ab4c3b54d383a4c57eeef2862f3b",
-      "bytes": 871778,
+      "sha256": "58380c6574804ccb5fdb272ce10786c105a6bd518c9e464482200552602a213c",
+      "bytes": 872311,
       "wpLocale": "it_IT",
-      "file": "it-f7a87f7a92b13ba8d551cf9f351826f534d4ab4c3b54d383a4c57eeef2862f3b.json"
+      "file": "it-58380c6574804ccb5fdb272ce10786c105a6bd518c9e464482200552602a213c.json"
     }
   }
 }

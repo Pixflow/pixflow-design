@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const fa: Dict = {
+  "templateSizing.label": "اندازهٔ پایهٔ الگوها",
+  "templateSizing.auto": "استفاده از تنظیمات Bricks",
+  "templateSizing.original": "حفظ مقادیر الگو",
+  "templateSizing.saveError": "ذخیرهٔ اندازهٔ پایهٔ الگو ممکن نشد.",
+  "variableReview.add": "افزودن",
+  "variableReview.reuse": "استفادهٔ مجدد",
+  "variableReview.update": "به‌روزرسانی",
+  "variableReview.preserve": "حفظ مقادیر ویرایش‌شده",
+  "variableReview.replace": "جایگزینی مقادیر ویرایش‌شده",
+  "variableReview.confirm": "مقادیر ویرایش‌شدهٔ بالا جایگزین شوند",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

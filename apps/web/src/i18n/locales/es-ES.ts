@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const esES: Dict = {
+  "templateSizing.label": "Tamaño base de las plantillas",
+  "templateSizing.auto": "Usar los ajustes de Bricks",
+  "templateSizing.original": "Conservar los valores de la plantilla",
+  "templateSizing.saveError": "No se ha podido guardar el tamaño base.",
+  "variableReview.add": "Añadir",
+  "variableReview.reuse": "Reutilizar",
+  "variableReview.update": "Actualizar",
+  "variableReview.preserve": "Conservar los valores editados",
+  "variableReview.replace": "Reemplazar los valores editados",
+  "variableReview.confirm": "Reemplazar los valores editados de la lista anterior",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

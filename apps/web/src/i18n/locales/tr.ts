@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const tr: Dict = {
+  "templateSizing.label": "Şablon temel boyutu",
+  "templateSizing.auto": "Bricks ayarlarını kullan",
+  "templateSizing.original": "Şablon değerlerini koru",
+  "templateSizing.saveError": "Şablon temel boyutu kaydedilemedi.",
+  "variableReview.add": "Ekle",
+  "variableReview.reuse": "Yeniden kullan",
+  "variableReview.update": "Güncelle",
+  "variableReview.preserve": "Düzenlenen değerleri koru",
+  "variableReview.replace": "Düzenlenen değerleri değiştir",
+  "variableReview.confirm": "Yukarıda listelenen düzenlenmiş değerleri değiştir",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

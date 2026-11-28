@@ -172,7 +172,8 @@ describe('Pixflow framework builder sync', () => {
       { id: 'eymqui', name: 'color-scheme-3' },
       { id: 'pfsq04', name: 'color-scheme-4' },
     ];
-    syncPixflowDesignSystemIntoBricks({ globalClasses: nextClasses }, profile);
+    syncPixflowDesignSystemIntoBricks({ globalClasses: nextClasses, globalVariables: [{ id: 'custom-accent', name: 'accent', value: '#128464' }] }, profile);
+    expect(dom.window.document.documentElement.style.getPropertyValue('--accent')).toBe('#128464');
 
     expect(providedState.globalClasses).toEqual(nextClasses);
     expect(providedState.globalClassIndexById).toEqual({ rwbopf: 0, eymqui: 1, pfsq04: 2 });

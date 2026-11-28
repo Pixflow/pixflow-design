@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const ja: Dict = {
+  "templateSizing.label": "テンプレートの基準サイズ",
+  "templateSizing.auto": "Bricks の設定を使用",
+  "templateSizing.original": "テンプレートの値を維持",
+  "templateSizing.saveError": "基準サイズを保存できませんでした。",
+  "variableReview.add": "追加",
+  "variableReview.reuse": "再利用",
+  "variableReview.update": "更新",
+  "variableReview.preserve": "編集した値を保持",
+  "variableReview.replace": "編集した値を置換",
+  "variableReview.confirm": "上記の編集済みの値を置き換える",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",

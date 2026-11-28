@@ -301,8 +301,8 @@ function managedProfileClassCss(profile: PixflowDesignSystemProfile) {
 function syncPreviewCss(state: PixflowBuilderStyleState, profile: PixflowDesignSystemProfile) {
   const canvas = getCanvasDocument();
   const documents = [document, canvas].filter((value): value is Document => value !== null);
-  const declarations = collectDeclarations(state);
-  for (const [name, value] of collectProfileColorDeclarations(profile)) declarations.set(name, value);
+  const declarations = collectProfileColorDeclarations(profile);
+  for (const [name, value] of collectDeclarations(state)) declarations.set(name, value);
   const css = [
     buildPreviewCss(profile, declarations),
     managedGlobalClassCss(state) || managedProfileClassCss(profile),

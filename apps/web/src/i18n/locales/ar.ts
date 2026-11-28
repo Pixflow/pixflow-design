@@ -1,6 +1,16 @@
 import type { Dict } from '../types';
 
 export const ar: Dict = {
+  "templateSizing.label": "الحجم الأساسي للقوالب",
+  "templateSizing.auto": "استخدام إعدادات Bricks",
+  "templateSizing.original": "الاحتفاظ بقيم القالب",
+  "templateSizing.saveError": "تعذّر حفظ الحجم الأساسي للقوالب.",
+  "variableReview.add": "إضافة",
+  "variableReview.reuse": "إعادة استخدام",
+  "variableReview.update": "تحديث",
+  "variableReview.preserve": "الاحتفاظ بالقيم المعدّلة",
+  "variableReview.replace": "استبدال القيم المعدّلة",
+  "variableReview.confirm": "استبدال القيم المعدّلة الواردة أعلاه",
   "media.upscale.previewRendered": "Preview rendered (not saved)",
   "media.upscale.copySaved": "Copy saved",
   "media.upscale.originalReplaced": "Original replaced",
