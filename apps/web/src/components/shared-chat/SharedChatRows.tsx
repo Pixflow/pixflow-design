@@ -412,7 +412,7 @@ const SharedUserMessage = memo(function SharedUserMessage({
       ) : null}
       {message.content ? (
         <>
-          <Bubble align="end"><BubbleContent className="user-text user-bubble"><PageAnnotationMessage content={questionAnswerDisplayText(message.content)} skillMentions={message.runContext?.skillMentions} /></BubbleContent></Bubble>
+          <Bubble align="end"><BubbleContent className="user-text user-bubble"><PageAnnotationMessage designReference={message.runContext?.designReference} content={questionAnswerDisplayText(message.content)} skillMentions={message.runContext?.skillMentions} /></BubbleContent></Bubble>
           <MessageFooter className="user-actions">
             {ts ? (
               <time

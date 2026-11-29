@@ -31,6 +31,7 @@ export type PixflowFrameworkDesignSystemProfile = {
   buttonStylePreset?: 'default' | 'bubble' | 'brick' | 'gradient' | 'sleek' | 'elevate';
   buttonGradientEnd?: string;
   buttonRadius: 'unset' | 'none' | 'small' | 'medium' | 'large';
+  surfaceRadiusPx?: number;
   surfaceRadius: 'unset' | 'none' | 'small' | 'medium' | 'large';
 };
 

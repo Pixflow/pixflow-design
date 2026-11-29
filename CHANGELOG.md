@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- See the selected Library reference in the composer, Design styling menu and sent message. Browse longer catalogues by scrolling.
+
 - Browse separate UI/UX Library and Skills views from Workspace, with catalogue previews below the Home composer.
 - Use a conversation-scoped design reference with either your existing design system or the reference styling.
 

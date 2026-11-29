@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Popover } from '@base-ui/react/popover';
 import { createPortal } from 'react-dom';
 import type { ChatSessionMode } from '@open-design/contracts';
 import { useT } from '../i18n';
@@ -13,6 +14,7 @@ interface Props {
   onChange?: (mode: ChatSessionMode) => void;
   disabled?: boolean;
   menuExtra?: ReactNode;
+  stylingIcon?: ReactNode;
   preferencesOnly?: boolean;
 }
 
@@ -132,7 +134,7 @@ function ModeDescriptionCard({
   );
 }
 
-export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra, preferencesOnly = hasPixflowWordPressContext() }: Props) {
+export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra, stylingIcon, preferencesOnly = hasPixflowWordPressContext() }: Props) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<ChatSessionMode | null>(null);
@@ -140,7 +142,7 @@ export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra,
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [position, setPosition] = useState<CSSProperties>({ visibility: 'hidden' });
-  const floating = open && !!rootRef.current?.closest('.pixflow-bricks-agent-shell, .workspace-shell');
+  const floating = !preferencesOnly && open && !!rootRef.current?.closest('.pixflow-bricks-agent-shell, .workspace-shell');
   const portalTarget = floating ? workspacePortalTarget(rootRef.current) : null;
   const cardId = useId();
   const modes = MODE_META.map<ModeView>((item) => ({
@@ -155,7 +157,7 @@ export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra,
   const active = modes.find((item) => item.mode === mode) ?? modes[1]!;
   const preview = modes.find((item) => item.mode === (previewMode ?? mode)) ?? active;
   const disabledState = disabled || (!preferencesOnly && !onChange);
-  const showCard = open && !disabledState && !floating && !preferencesOnly;
+  const showCard = open && !disabledState && !floating;
   const triggerLabel = preferencesOnly ? t('pixflow.styling.label') : active.title;
 
   const closeMenu = useCallback(() => {
@@ -174,7 +176,7 @@ export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra,
       const above = Math.max(0, anchor.top - margin - gap);
       const below = Math.max(0, window.innerHeight - anchor.bottom - margin - gap);
       const openAbove = above >= popover.scrollHeight || above >= below;
-      const width = Math.min(preferencesOnly ? 304 : popover.scrollWidth, window.innerWidth - margin * 2);
+      const width = Math.min(popover.scrollWidth, window.innerWidth - margin * 2);
       setPosition({
         ...workspacePortalThemeStyle(triggerRef.current),
         position: 'fixed',
@@ -201,7 +203,7 @@ export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra,
   }, [open, floating, preferencesOnly]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || preferencesOnly) return;
 
     const handlePointerDown = (event: PointerEvent) => {
       if (rootRef.current?.contains(event.target as Node) || popoverRef.current?.contains(event.target as Node)) return;
@@ -217,12 +219,31 @@ export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra,
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [closeMenu, open]);
+  }, [closeMenu, open, preferencesOnly]);
 
+  if (preferencesOnly) {
+    return <div className="session-mode-toggle" ref={rootRef}>
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger className="session-mode-toggle__trigger od-tooltip" disabled={disabledState}
+          aria-label={triggerLabel} title={triggerLabel} data-tooltip={triggerLabel} data-testid="session-mode-trigger">
+          {stylingIcon || <Icon name="sparkles" size={13}/>}
+          <span className="session-mode-toggle__label">{triggerLabel}</span><Icon name="chevron-down" size={12}/>
+        </Popover.Trigger>
+        {open && <Popover.Portal container={workspacePortalTarget(rootRef.current)}>
+          <Popover.Positioner side="top" align="start" sideOffset={8} collisionPadding={12} className={styles.anchor}>
+            <Popover.Popup className={styles.settings} style={workspacePortalThemeStyle(rootRef.current)}>
+              <Popover.Title className={styles.settingsTitle}>{triggerLabel}</Popover.Title>
+              <div className={styles.settingsBody}>{menuExtra}<ChangeReviewPreference/></div>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>}
+      </Popover.Root>
+    </div>;
+  }
   const popover = open ? (
-        <div ref={popoverRef} className={`session-mode-toggle__popover${floating ? ` ${styles.floating}` : ''}${preferencesOnly ? ` ${styles.preferences}` : ''}`} style={floating ? position : undefined}>
+        <div ref={popoverRef} className={`session-mode-toggle__popover${floating ? ` ${styles.floating}` : ''}`} style={floating ? position : undefined}>
           <div className="session-mode-toggle__menu" role="menu">
-            {!preferencesOnly && <div className="session-mode-toggle__options">
+            <div className="session-mode-toggle__options">
               {modes.map((item) => {
                 const itemActive = item.mode === mode;
                 return (
@@ -236,9 +257,9 @@ export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra,
                   </button>
                 );
               })}
-            </div>}
+            </div>
             {menuExtra}
-            {preferencesOnly && <ChangeReviewPreference />}
+
           </div>
           {showCard ? <ModeDescriptionCard item={preview} bestForLabel={t('chat.mode.cardBestFor')} tryLabel={t('chat.mode.cardTry')} className="session-mode-toggle__popover-card" id={cardId} role="tooltip" /> : null}
         </div>
@@ -276,8 +297,8 @@ export function SessionModeToggle({ mode, onChange, disabled = false, menuExtra,
           setPreviewMode(mode);
         }}
       >
-        <Icon name={preferencesOnly ? 'sparkles' : active.icon} size={13} />
-        <span className="session-mode-toggle__label">{preferencesOnly ? triggerLabel : active.label}</span>
+        <Icon name={active.icon} size={13} />
+        <span className="session-mode-toggle__label">{active.label}</span>
         <Icon name="chevron-down" size={12} />
       </button>
       {portalTarget ? createPortal(popover, portalTarget) : popover}

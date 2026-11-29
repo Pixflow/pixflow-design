@@ -3708,7 +3708,8 @@ export function WpAdminAgentFrameApp({ initialConfig }: { initialConfig?: AppCon
   }, [translateUi, agents, config, mode, sessionKey]);
 
   const sendPrompt = useCallback(async (prompt: string, attachments: ChatAttachment[], _comments: ChatCommentAttachment[], meta?: SharedChatSendMeta, handoff?: BuilderHandoffExecution, onAccepted?: () => void, onClaudeSignInRequired?: (messageId: string, conversationId: string) => boolean) => {
-    const runContext = meta?.context?.skillMentions?.length ? { skillMentions: meta.context.skillMentions } : undefined;
+    const runContext = meta?.context?.skillMentions?.length || meta?.context?.designReference
+      ? { skillMentions: meta.context.skillMentions, designReference: meta.context.designReference } : undefined;
     const discussion = handoff ? {} : readPanelDiscussion(prompt);
     const annotationAgent = selectedAdminAgent(config, agents);
     const annotationImages = config.mode !== 'api' && annotationImageInput(annotationAgent, selectedModel(config, annotationAgent).model);
@@ -4823,7 +4824,8 @@ export function WpAdminAgentFrameApp({ initialConfig }: { initialConfig?: AppCon
               streaming={streaming || workspaceStops.length>0}
               sendDisabled={Boolean(selectionPending || !durableHistory.ready || hydratedSessionKey !== sessionKey || !siteAccess.ready || !!siteAccess.error || (config.mode === 'daemon' && (agents.length === 0 || bridgeUpdateState.required)))}
               sessionMode={mode}
-              sessionModeMenuExtra={<><EnhancedDesignGuidance surface="wp_admin" enabled={config.enhancedDesignGuidance} />{<DesignSystemSwitch />}<UiLibrarySelection binding={durableHistory.binding} disabled={streaming}/></>}
+              composerReference={onSelectionChange => <UiLibrarySelection binding={preparationAddress} disabled={streaming} onSelectionChange={onSelectionChange} lastSent={[...(durableHistory.messages)].reverse().find(message => message.role === 'user')?.runContext?.designReference}/>}
+              sessionModeMenuExtra={<><EnhancedDesignGuidance surface="wp_admin" enabled={config.enhancedDesignGuidance} />{<DesignSystemSwitch />}<UiLibrarySelection picker sessionKey={sessionKey} binding={preparationAddress} disabled={streaming}/></>}
               onSessionModeChange={selectSessionMode}
               draftStorageKey={durableHistory.binding || conversationBinding(sessionKey) ? conversationDraftKey((durableHistory.binding || conversationBinding(sessionKey))!) : composerStorageKey('pixflow:draft:' + sessionKey)}
               draftStorageFallbackKey={conversationBinding(sessionKey) ? undefined : composerStorageKey(durableHistory.binding ? 'pixflow:draft:' + sessionKey : 'pixflow-design:wp-admin-agent:draft')}

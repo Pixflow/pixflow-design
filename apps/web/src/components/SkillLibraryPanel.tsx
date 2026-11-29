@@ -1,5 +1,7 @@
+import { LibraryLoadMore } from './LibraryLoadMore';
+import { Skeleton } from './Skeleton';
 import { LibrarySectionHeader } from './LibrarySectionHeader';
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Button } from '@open-design/components';
 import { IconRefresh, IconTrash, IconSearch } from '@tabler/icons-react';
 import type { SkillLibraryAction, SkillLibraryItem } from '@open-design/contracts';
@@ -16,6 +18,8 @@ export function SkillLibraryPanel({ onChange, catalogue, presentation = 'rows', 
   const localCatalogue = useSkillLibraryCatalogue(!catalogue);
   const { state, error, setError, load } = catalogue ?? localCatalogue;
   const [busy, setBusy] = useState<string | null>(null);
+  const [limit, setLimit] = useState(12);
+  const loadMore = useCallback(() => setLimit(count=>count+12), []);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const selectedItem = state?.skills.find(item => item.id === selected);
@@ -44,6 +48,14 @@ export function SkillLibraryPanel({ onChange, catalogue, presentation = 'rows', 
   const groupedIds = new Set([...groupedOverlapIds, ...installed.map(item => item.id)]);
   const remaining = state?.skills.filter(item => !groupedIds.has(item.id)) ?? [];
   const availableCount = remaining.filter(item => !item.installedVersion && item.canInstall && matchesSearch(item)).length;
+  const filteredOverlap = overlapping.filter(matchesSearch);
+  const filteredInstalled = installed.filter(matchesSearch);
+  const filteredRemaining = remaining.filter(matchesSearch);
+  const cardLimit = presentation === 'cards' ? limit : Infinity;
+  const visibleOverlap = filteredOverlap.slice(0,cardLimit);
+  const visibleInstalled = filteredInstalled.slice(0,Math.max(0,cardLimit-visibleOverlap.length));
+  const visibleRemaining = filteredRemaining.slice(0,Math.max(0,cardLimit-visibleOverlap.length-visibleInstalled.length));
+  const hasMore = filteredOverlap.length + filteredInstalled.length + filteredRemaining.length > cardLimit;
   async function mutate(item: SkillLibraryItem, action: SkillLibraryAction) {
       const response = await pixflowWordPressRestFetch('/skill-library', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -118,30 +130,33 @@ export function SkillLibraryPanel({ onChange, catalogue, presentation = 'rows', 
         <Button variant="ghost" className={styles.iconButton} aria-label={t('designFiles.refresh')} title={t('designFiles.refresh')} disabled={busy !== null} onClick={() => { setError(''); void load(true).catch(e => setError(e.message)); }}><IconRefresh size={16} stroke={1.6} aria-hidden="true" /></Button>
       </div>
     } />
-    {!preview && presentation === 'cards' && <label className={styles.search}><IconSearch size={17} stroke={1.5} aria-hidden="true" /><input type="search" aria-label={t('ui.chatComposer.searchSkills2')} placeholder={t('ui.chatComposer.searchSkills')} value={search} onChange={event => setSearch(event.target.value)} /></label>}
+    {!preview && presentation === 'cards' && <label className={styles.search}><IconSearch size={17} stroke={1.5} aria-hidden="true" /><input type="search" aria-label={t('ui.chatComposer.searchSkills2')} placeholder={t('ui.chatComposer.searchSkills')} value={search} onChange={event => {setSearch(event.target.value);setLimit(12);}} /></label>}
     {!preview && presentation === 'cards' && categories.length > 0 && <div className={styles.filters} role="group" aria-label={t('pluginsHome.categoryFilterAria')}>
-      <Button variant="ghost" className={styles.filter} aria-pressed={category === 'all'} onClick={() => setCategory('all')}>{t('common.all')}{' '}<span>{state?.skills.length}</span></Button>
-      {categories.map(item => <Button key={item.id} variant="ghost" className={styles.filter} aria-pressed={category === item.id} onClick={() => setCategory(item.id)}>{t(skillLibraryCategories[item.id].label)}{' '}<span>{item.count}</span></Button>)}
+      <Button variant="ghost" className={styles.filter} aria-pressed={category === 'all'} onClick={() => {setCategory('all');setLimit(12);}}>{t('common.all')}{' '}<span>{state?.skills.length}</span></Button>
+      {categories.map(item => <Button key={item.id} variant="ghost" className={styles.filter} aria-pressed={category === item.id} onClick={() => {setCategory(item.id);setLimit(12);}}>{t(skillLibraryCategories[item.id].label)}{' '}<span>{item.count}</span></Button>)}
     </div>}
     {(error || state?.error) && <p className={styles.notice} role="status">{error || state?.error}</p>}
-    {!state && !error && <p role="status">{t('common.loading')}</p>}
+    {!state && !error && <div className={styles.grid} aria-busy="true">
+      {Array.from({length:preview ? 6 : 12},(_,index)=><Skeleton key={index} style={{height:100}}/>)}
+    </div>}
     {state && !state.skills.some(matchesSearch) && <p className={styles.notice} role="status">{t(search.trim() || category !== 'all' ? 'context.noMatches' : 'ui.chatComposer.noSkillsAvailableYet')}</p>}
     {overlaps.length > 0 && overlapping.length === 0 && <aside className={styles.overlapNotice} role="status"><strong>{t('skillLibrary.overlapTitle')}</strong>{overlapDetails}</aside>}
     {preview ? <div className={styles.grid}>{state?.skills.slice(0, 6).map(renderCard)}</div> : <div className={styles.groups}>
-      {overlapping.some(matchesSearch) && <section aria-label={t('skillLibrary.overlapTitle')}>
+      {visibleOverlap.length > 0 && <section aria-label={t('skillLibrary.overlapTitle')}>
         <div className={styles.groupHeading}><h4>{t('skillLibrary.overlapTitle')}</h4><span>{overlapping.filter(matchesSearch).length}</span></div>
         <div className={styles.overlapDetails} role="status">{overlapDetails}</div>
-        <div className={styles.grid}>{overlapping.filter(matchesSearch).map(renderCard)}</div>
+        <div className={styles.grid}>{visibleOverlap.map(renderCard)}</div>
       </section>}
-      {installed.some(matchesSearch) && <section aria-label={t('settings.libraryInstalled')}>
+      {visibleInstalled.length > 0 && <section aria-label={t('settings.libraryInstalled')}>
         <div className={styles.groupHeading}><h4>{t('settings.libraryInstalled')}</h4><span>{installed.filter(matchesSearch).length}</span></div>
-        <div className={styles.grid}>{installed.filter(matchesSearch).map(renderCard)}</div>
+        <div className={styles.grid}>{visibleInstalled.map(renderCard)}</div>
       </section>}
-      {remaining.some(matchesSearch) && <section aria-label={availableCount > 0 ? t('skillLibrary.availableToInstall') : undefined}>
+      {visibleRemaining.length > 0 && <section aria-label={availableCount > 0 ? t('skillLibrary.availableToInstall') : undefined}>
         {availableCount > 0 && <div className={styles.groupHeading}><h4>{t('skillLibrary.availableToInstall')}</h4><span>{availableCount}</span></div>}
-        <div className={styles.grid}>{remaining.filter(matchesSearch).map(renderCard)}</div>
+        <div className={styles.grid}>{visibleRemaining.map(renderCard)}</div>
       </section>}
     </div>}
+    {!preview && hasMore && <LibraryLoadMore key={limit} onLoad={loadMore}/>}
     {selectedItem && <SkillLibraryDetails key={selectedItem.id} item={selectedItem} busy={busy !== null} actionError={error} onClose={() => setSelected(null)} onInstall={() => void change(selectedItem, 'install')} />}
   </section>;
 }
