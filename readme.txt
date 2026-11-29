@@ -37,6 +37,8 @@ Update the Bridge before updating the plugin. Your existing plugin becomes Free.
 
 **Added**
 
+* See the selected Library reference in the composer, Design styling menu and sent message. Browse longer catalogues by scrolling.
+
 * Browse separate UI/UX Library and Skills views from Workspace, with catalogue previews below the Home composer.
 * Use a conversation-scoped design reference with either your existing design system or the reference styling.
 

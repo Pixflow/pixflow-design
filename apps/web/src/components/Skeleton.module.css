@@ -1,0 +1,3 @@
+.skeleton { border-radius:8px; background:var(--bg-fill-tertiary); animation:pulse 2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity:.55; } }
+@media (prefers-reduced-motion:reduce) { .skeleton { animation:none; } }

@@ -1,5 +1,7 @@
 export interface RunContextSelection {
   skillIds?: string[];
+  /** Display snapshot of the library selection at submission. */
+  designReference?: { id: string; version: string; title: string; styling: 'reference' | 'site' };
   /** Display-only references to exact UTF-16 ranges of the submitted prompt. */
   skillMentions?: ChatSkillMention[];
   pluginIds?: string[];

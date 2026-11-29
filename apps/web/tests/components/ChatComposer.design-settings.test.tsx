@@ -73,3 +73,23 @@ it('sends inline design skill tokens verbatim, including restored draft commands
    { start: 44, token: '/design critique', label: 'Design Critique' },
  ]);
 });
+
+it('keeps the submitted design reference on the message after clearing the composer selection', async () => {
+  const reference = { id:'pxref-c67db24f7ec6', version:'1.0.0', title:'Porsche', styling:'site' as const };
+  const send = vi.fn();
+  render(<ChatComposer projectId="p" projectFiles={[]} streaming={false} onEnsureProject={async()=> 'p'} onSend={send} onStop={()=>{}}
+    composerReference={change => <><button onClick={()=>change(reference)}>Choose reference</button><button onClick={()=>change(undefined)}>Clear reference</button></>}/>);
+  fireEvent.click(screen.getByText('Choose reference'));
+  await typeAndSettle('Design a homepage.');
+  fireEvent.click(screen.getByTestId('chat-send'));
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
+  const submitted = send.mock.calls[0]![3].context.designReference;
+  fireEvent.click(screen.getByText('Clear reference'));
+  await typeAndSettle('Try a new direction.');
+  fireEvent.click(screen.getByTestId('chat-send'));
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls[1]![3]?.context?.designReference).toBeUndefined();
+  const {PageAnnotationMessage} = await import('../../src/components/PageAnnotationMessage');
+  const bubble = render(<PageAnnotationMessage content="Design a homepage." designReference={submitted}/>);
+  expect(bubble.container.textContent).toBe('PorscheDesign a homepage.');
+});

@@ -82,6 +82,7 @@ import type {
 } from '@open-design/contracts';
 import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../comments';
 import { Icon, type IconName } from "./Icon";
+import { UiLibraryThumbnail } from '../pixflow/planning-contribution';
 import { SessionModeToggle } from './SessionModeToggle';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
 import {
@@ -215,6 +216,7 @@ interface Props {
   sessionMode?: ChatSessionMode;
   onSessionModeChange?: (mode: ChatSessionMode) => void;
   hideSessionModeToggle?: boolean;
+  composerReference?: (onChange: (value: RunContextSelection['designReference']) => void) => ReactNode;
   sessionModeMenuExtra?: ReactNode;
   sendDisabled?: boolean;
   initialDraft?: string;
@@ -409,6 +411,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       sessionMode = 'design',
       onSessionModeChange,
       hideSessionModeToggle = false,
+      composerReference,
       sessionModeMenuExtra,
       sendDisabled = false,
       initialDraft,
@@ -466,6 +469,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const { locale, t } = useI18n();
     const analytics = useAnalytics();
     const bridgeUpdateRequired = usePixflowBridgeUpdateRequired();
+    const [designReference, setDesignReference] = useState<RunContextSelection['designReference']>();
     const [annotationAuthorizing, setAnnotationAuthorizing] = useState(false);
     const annotationDispatch = useRef(false);
     const effectiveSendDisabled = annotationAuthorizing || (sendDisabled || bridgeUpdateRequired) && !(queueStorageKey && streaming);
@@ -1196,6 +1200,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       const connectorIds = stagedConnectors.map((c) => c.id);
       const workspaceItems = selectedWorkspaceContexts;
       const context: RunContextSelection = {
+        ...(designReference ? { designReference } : {}),
         ...(skillIds.length > 0 ? { skillIds } : {}),
         ...(pluginIds.length > 0 ? { pluginIds } : {}),
         ...(mcpServerIds.length > 0 ? { mcpServerIds } : {}),
@@ -2410,6 +2415,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             if (!removed) return;
             restoreComposerDraft({ text: item.prompt, attachments: item.attachments, commentAttachments: item.comments, meta: item.meta });
           }} />}
+        {composerReference?.(setDesignReference)}
         <InputGroup className="composer-shell">
           {/*
             Spec Â§8.4 â€” context bar above the composer input. The
@@ -2816,6 +2822,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             {hideSessionModeToggle || (!sessionModeMenuExtra && getPixflowWordPressConfig()?.bricksIntegrationActive === false && getPixflowWordPressConfig()?.etchIntegrationActive !== true && getPixflowWordPressConfig()?.elementorIntegrationActive !== true) ? null : (
               <SessionModeToggle
                 menuExtra={sessionModeMenuExtra}
+                stylingIcon={designReference && <UiLibraryThumbnail key={designReference.id + designReference.version} reference={designReference}/>}
                 mode={sessionMode}
                 onChange={(next) => {
                   if (next !== sessionMode) {
