@@ -4,17 +4,7 @@ import { ChatHistoryRequestError, chatHistoryOwnerScope, historyMessageFingerpri
 import { historicalRecoveryCopy, preserveHistoryCopies } from './history-recovery';
 import { conversationBinding } from './conversation-address';
 
-/** The browser outbox is a recovery copy, never an expiring transcript cache. */
-function readOutbox<T extends HistoryMessage>(key: string): { messages: T[]; readable: boolean; migrationIds?: string[] } {
-  try {
-    const value = JSON.parse(localStorage.getItem(key) || '[]');
-    const messages = Array.isArray(value) ? value : value?.version === 1 ? value.messages : null;
-    const migrationIds = Array.isArray(value) ? [] : value?.migrationIds;
-    if (!Array.isArray(messages) || messages.some(item => !item || typeof item !== 'object' || typeof item.id !== 'string')
-      || !Array.isArray(migrationIds) || migrationIds.some(id => typeof id !== 'string')) return { messages: [], readable: false };
-    return { messages: messages as T[], migrationIds, readable: true };
-  } catch { return { messages: [], readable: false }; }
-}
+import { decodeOutbox, migrateOwnerOutboxes, withOutbox } from './chat-recovery-store';
 
 /** A live reply retained across remount is not an insert-only legacy cache.
  * Recover only an exact append against the revision this writer actually read;
@@ -79,51 +69,61 @@ export function useDurableChatHistory<T extends HistoryMessage>({ sessionKey, me
     scrollAnchor.current = null;
   }, [history, scrollRef]);
   const owner = getPixflowWordPressConfig();
-  const outboxKey = `pixflow:chat-history-outbox:${owner?.siteHash || owner?.siteUrl || owner?.restBaseUrl}:${owner?.userId || 'current'}:${sessionKey}`;
-  const persistOutbox = useCallback(() => {
+  const ownerPrefix = `pixflow:chat-history-outbox:${owner?.siteHash || owner?.siteUrl || owner?.restBaseUrl}:${owner?.userId || 'current'}:`;
+  const outboxKey = ownerPrefix + sessionKey;
+  const persistOutbox = useCallback(async () => {
     if (!readableOutbox.current) { setError('save'); return false; }
+    const owner = generation.current;
+    const queued = new Map(pending.current);
+    const migration = new Map(migrationSnapshots.current);
+    const acknowledged = new Map(acknowledgedOutbox.current);
+    const removed = new Set(removedOutbox.current);
+    const baseline = new Map(known.current);
+    const written = writtenOutbox.current;
     try {
-      const shared = readOutbox<T>(outboxKey);
-      if (!shared.readable) { setError('save'); return false; }
-      // Another tab may have queued its final reply since this tab hydrated.
-      // Remove only exact server acknowledgements, never unrelated identities.
-      const merged = new Map(shared.messages.filter(item => !removedOutbox.current.has(item.id!)
-        && acknowledgedOutbox.current.get(item.id!) !== historyMessageFingerprint(item)).map(item => [item.id!, item]));
-      const displaced: T[] = [];
-      for (const [id, item] of pending.current) {
-        const prior = merged.get(id);
-        if (prior && historyMessageFingerprint(prior) !== historyMessageFingerprint(item)
-          && historyMessageFingerprint(prior) !== writtenOutbox.current.get(id)
-          && historyMessageFingerprint(prior) !== historyMessageFingerprint(known.current.get(id) || {})) displaced.push(prior);
-        merged.set(id, item);
-      }
-      if (displaced.length) {
-        // Preserve an alternate from another writer before replacing its slot.
-        // Do not auto-replay it, change its identity, or prune unacknowledged data.
-        // A failed archive write leaves the original outbox untouched.
-        const archiveKey = `${outboxKey}:alternates`;
-        const archive = readOutbox<T>(archiveKey);
-        if (!archive.readable) { setError('save'); return false; }
-        const copies = [...archive.messages];
-        const fingerprints = new Set(copies.map(historyMessageFingerprint));
-        for (const item of displaced) if (!fingerprints.has(historyMessageFingerprint(item))) {
-          copies.push(item); fingerprints.add(historyMessageFingerprint(item));
+      const commit = withOutbox(outboxKey, storage => {
+        const shared = decodeOutbox<T>(storage.getItem(outboxKey));
+        // Another tab may have queued its final reply since this tab hydrated.
+        // Remove only exact server acknowledgements, never unrelated identities.
+        const merged = new Map(shared.messages.filter(item => !removed.has(item.id!)
+          && acknowledged.get(item.id!) !== historyMessageFingerprint(item)).map(item => [item.id!, item]));
+        const displaced: T[] = [];
+        for (const [id, item] of queued) {
+          const prior = merged.get(id);
+          if (prior && historyMessageFingerprint(prior) !== historyMessageFingerprint(item)
+            && historyMessageFingerprint(prior) !== written.get(id)
+            && historyMessageFingerprint(prior) !== historyMessageFingerprint(baseline.get(id) || {})) displaced.push(prior);
+          merged.set(id, item);
         }
-        localStorage.setItem(archiveKey, JSON.stringify(copies));
-      }
-      if (merged.size) {
-        const messages = [...merged.values()];
-        const inheritedMigration = new Set(shared.migrationIds);
-        const migrationIds = messages.filter(item => pending.current.has(item.id!)
-          ? migrationSnapshots.current.get(item.id!) === item : inheritedMigration.has(item.id!)).map(item => item.id!);
-        // A crash-safe migration copy is insert-only input, not an unsaved edit.
-        // Carry that provenance across tabs until its import is acknowledged.
-        localStorage.setItem(outboxKey, JSON.stringify(migrationIds.length ? { version: 1, messages, migrationIds } : messages));
-      }
-      else localStorage.removeItem(outboxKey);
-      writtenOutbox.current = new Map([...pending.current].map(([id, item]) => [id, historyMessageFingerprint(item)]));
+        if (displaced.length) {
+          // Preserve an alternate from another writer before replacing its slot.
+          // Do not auto-replay it, change its identity, or prune unacknowledged data.
+          // A failed archive write leaves the original outbox untouched.
+          const archiveKey = `${outboxKey}:alternates`;
+          const archive = decodeOutbox<T>(storage.getItem(archiveKey));
+          const copies = [...archive.messages];
+          const fingerprints = new Set(copies.map(historyMessageFingerprint));
+          for (const item of displaced) if (!fingerprints.has(historyMessageFingerprint(item))) {
+            copies.push(item); fingerprints.add(historyMessageFingerprint(item));
+          }
+          storage.setItem(archiveKey, JSON.stringify(copies));
+        }
+        if (merged.size) {
+          const messages = [...merged.values()];
+          const inheritedMigration = new Set(shared.migrationIds);
+          const migrationIds = messages.filter(item => queued.has(item.id!)
+            ? migration.get(item.id!) === item : inheritedMigration.has(item.id!)).map(item => item.id!);
+          // A crash-safe migration copy is insert-only input, not an unsaved edit.
+          // Carry that provenance across tabs until its import is acknowledged.
+          storage.setItem(outboxKey, JSON.stringify(migrationIds.length ? { version: 1, messages, migrationIds } : messages));
+        }
+        else storage.removeItem(outboxKey);
+      });
+      if (commit instanceof Promise) await commit;
+      written.clear();
+      for (const [id, item] of queued) written.set(id, historyMessageFingerprint(item));
       return true;
-    } catch { setError('save'); return false; }
+    } catch { if (owner === generation.current) setError('save'); return false; }
   }, [outboxKey]);
   const activeWrite = useRef<Promise<void> | undefined>(undefined);
   const flush = useCallback(async (onlyIds?: ReadonlySet<string>): Promise<void> => {
@@ -170,9 +170,9 @@ export function useDurableChatHistory<T extends HistoryMessage>({ sessionKey, me
           const queued = pending.current.get(id);
           if (queued) pending.current.set(id, { ...queued, historyRevision: saved.historyRevision });
         }
-        persistOutbox();
+        if (!await persistOutbox()) failed = true;
       }
-      if (pending.current.size === 0) setError(null);
+      if (owner === generation.current && !failed && pending.current.size === 0) setError(null);
     } catch { failed = true; if (owner === generation.current) setError('save'); }
     finally {
       release();
@@ -193,24 +193,26 @@ export function useDurableChatHistory<T extends HistoryMessage>({ sessionKey, me
     const initialLegacy = legacy.current || [];
     known.current = new Map(initial.filter(item => item.id).map(item => [item.id!, item]));
     acknowledgedOutbox.current = new Map(); writtenOutbox.current = new Map(); removedOutbox.current = new Set();
-    const recovery = readOutbox<T>(outboxKey);
-    readableOutbox.current = recovery.readable;
-    if (!recovery.readable) {
-      // Do not replace a record we could not inspect. A browser/storage failure
-      // is not evidence that the recovery copy is empty or disposable.
-      pending.current = new Map(); setError('save'); setLoading(false);
-      return () => { generation.current++; };
-    }
-    pending.current = new Map(recovery.messages.map(item => [item.id!, item]));
-    const migrationIds = new Set(recovery.migrationIds);
-    const recoveredIds = new Set([...pending.current.keys()].filter(id => !migrationIds.has(id)));
-    for (const item of initialLegacy) if (item.id && !pending.current.has(item.id)) pending.current.set(item.id, item);
-    for (const item of initial) if (item.id && !pending.current.has(item.id)) pending.current.set(item.id, item);
-    const migrationCopies = new Map(pending.current);
-    migrationSnapshots.current = new Map([...migrationCopies].filter(([id]) => !recoveredIds.has(id)));
-    persistOutbox();
+    readableOutbox.current = false;
+    pending.current = new Map();
     void (async () => {
       try {
+        const read = withOutbox(outboxKey, storage => decodeOutbox<T>(storage.getItem(outboxKey)));
+        const recovery = read instanceof Promise ? await read : read;
+        if (owner !== generation.current || initialOwner.current !== chatHistoryOwnerScope()) return;
+        readableOutbox.current = true;
+        void migrateOwnerOutboxes(ownerPrefix, outboxKey).catch(() => {});
+        pending.current = new Map(recovery.messages.map(item => [item.id!, item]));
+        const migrationIds = new Set(recovery.migrationIds);
+        const recoveredIds = new Set([...pending.current.keys()].filter(id => !migrationIds.has(id)));
+        for (const item of initialLegacy) if (item.id && !pending.current.has(item.id)) pending.current.set(item.id, item);
+        for (const item of initial) if (item.id && !pending.current.has(item.id)) pending.current.set(item.id, item);
+        const migrationCopies = new Map(pending.current);
+        migrationSnapshots.current = new Map([...migrationCopies].filter(([id]) => !recoveredIds.has(id)));
+        for (const item of latest.current) {
+          if (item.id && item !== known.current.get(item.id)) pending.current.set(item.id, item);
+        }
+        void persistOutbox();
         const hasMessages = initial.length > 0 || initialLegacy.length > 0 || pending.current.size > 0;
         // A selected canonical address needs no alias lookup. The history read
         // still authorizes access before hydration; migration/recovery retains
@@ -287,7 +289,7 @@ export function useDurableChatHistory<T extends HistoryMessage>({ sessionKey, me
         for (const item of changed) pending.current.set(item.id!, item);
         persistOutbox(); setReadyKey(sessionKey); setError(null);
         await flush();
-      } catch { if (owner === generation.current) setError('load'); }
+      } catch { if (owner === generation.current) setError(readableOutbox.current ? 'load' : 'save'); }
       finally { if (owner === generation.current) setLoading(false); }
     })();
     return () => { restoreController.abort(); generation.current++; };
@@ -299,7 +301,7 @@ export function useDurableChatHistory<T extends HistoryMessage>({ sessionKey, me
   }, [active, emptyLookup, messages.length]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !readableOutbox.current) return;
     for (const item of messages) {
       if (!item.id) continue;
       const previous = known.current.get(item.id);
@@ -420,10 +422,10 @@ export function useDurableChatHistory<T extends HistoryMessage>({ sessionKey, me
     const owner = generation.current;
     const target = binding.current;
     const captured = [...pending.current.values()];
-    const archive = readOutbox<T>(`${outboxKey}:alternates`);
-    if (!archive.readable) { setError('save'); return; }
     setRecovering(true);
     try {
+      const archive = await withOutbox(outboxKey, storage => decodeOutbox<T>(storage.getItem(`${outboxKey}:alternates`)));
+      if (owner !== generation.current || initialOwner.current !== chatHistoryOwnerScope()) return;
       await preserveHistoryCopies(target, [...captured, ...archive.messages.map(historicalRecoveryCopy)], title);
       if (owner !== generation.current || initialOwner.current !== chatHistoryOwnerScope()) return;
       const canonical = await importChatHistory(target, captured);
@@ -443,7 +445,7 @@ export function useDurableChatHistory<T extends HistoryMessage>({ sessionKey, me
       });
       latest.current = restored; hydrate.current?.(restored);
       setHistory(current => mergeChatHistory(current, canonical.messages as T[]));
-      if (persistOutbox() && !pending.current.size) setError(null);
+      if (await persistOutbox() && owner === generation.current && !pending.current.size) setError(null);
     } catch { if (owner === generation.current) setError('save'); }
     finally { if (owner === generation.current) setRecovering(false); }
   }, [outboxKey, persistOutbox, recovering]);

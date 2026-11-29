@@ -644,6 +644,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       }
     }, [initialDraft, draft]);
 
+    const [draftSaveFailed, setDraftSaveFailed] = useState(false);
     const draftOwner = useRef(draftStorageKey);
     const snapshotInitialized = useRef(false);
     const snapshotRef = useRef<Parameters<ChatComposerHandle['restoreDraft']>[0]>({ text: draft });
@@ -654,7 +655,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       if (draftOwner.current !== draftStorageKey || JSON.stringify(snapshotRef.current) === JSON.stringify(next)) return;
       snapshotRef.current = next;
       restoreComposerDraft(next);
-    }), [draftStorageKey]);
+    }, setDraftSaveFailed), [draftStorageKey]);
     useLayoutEffect(() => {
       if (!snapshotInitialized.current || draftOwner.current !== draftStorageKey) {
         if (snapshotInitialized.current) {
@@ -2395,6 +2396,14 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       >
         {bridgeUpdateRequired ? <PixflowBridgeUpdateNotice /> : null}
         {annotationSendError && <p className={annotationFeedback.message} role="alert">{annotationSendError}</p>}
+        {draftStorageKey && draftSaveFailed && <div className={annotationFeedback.message} role="alert">
+          {t('workspaceSidebar.saveError')}
+          <Button type="button" onClick={() => {
+            const latest = snapshotRef.current;
+            saveComposerDraft(draftStorageKey, latest.text);
+            saveComposerSnapshot(draftStorageKey, latest);
+          }}>{t('preview.retry')}</Button>
+        </div>}
         {queueStorageKey && <ComposerQueue queue={messageQueue} busy={streaming} canSteer={streaming && !!onSteer}
           onEdit={item => {
             const removed = messageQueue.takeForEditing(item.id);

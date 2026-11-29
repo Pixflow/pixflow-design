@@ -1,3 +1,4 @@
+import { watchRecoveryChanges } from './chat-recovery-store';
 import { effectiveAgentModelChoice } from '../components/agentModelSelection';
 import { compactTranscriptEvents } from './direct-history-storage';
 import { conversationBinding, conversationDraftKey } from './conversation-address';
@@ -3270,9 +3271,11 @@ export function WpAdminAgentFrameApp({ initialConfig }: { initialConfig?: AppCon
     const onStorage = (event: StorageEvent) => {
       if (!event.key || event.key.startsWith('pixflow:chat-history-outbox:')) prep.invalidateHistory();
     };
+    const stopWatchingRecovery = watchRecoveryChanges(() => prep.invalidateHistory());
     window.addEventListener('storage', onStorage);
     window.addEventListener('pagehide', invalidate);
     return () => {
+      stopWatchingRecovery();
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pagehide', invalidate);
       // Send transfers the in-flight preparation before appending the new prompt.

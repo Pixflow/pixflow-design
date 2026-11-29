@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep large Bricks conversations and unsent drafts after reload when browser storage fills up. If a draft cannot be saved, you can retry after freeing space.
+
 - Show your saved Bricks colours in the builder preview and use your shared button padding in the Sleek preset.
 - Recover builder chat drafts and queued messages after storage interruptions, and keep chat history available on SQLite sites.
 - Keep generated and placeholder image captions empty unless requested or required by the saved design.
