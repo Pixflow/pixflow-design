@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Setup distinguishes an unpaired site from an offline Bridge, offers Claude sign-in and named models, and confirms the provider and installed edition.
+
 - Automatically optimise generated still images before adding them to the Media Library, using WebP at 80% quality when it reduces file size.
 
 ### Fixed

@@ -23,6 +23,12 @@ it.each([{ ok: false }, { ok: true, site: null, code: 'PIXFLOW_SITE_NOT_CONNECTE
   expect(await probePixflowOptionalBridge({force:true})).toMatchObject({available:false});
 });
 
+it.each([[true, 'restorable'], [false, 'unpaired']] as const)('reports a reachable site with restore permission %s', async (canRestoreSite, status) => {
+  setup(vi.fn(async () => Response.json({ ok:true, code:'PIXFLOW_SITE_NOT_CONNECTED', canRestoreSite })));
+  const {probePixflowOptionalBridge} = await import('../../src/pixflow/optional-bridge');
+  expect(await probePixflowOptionalBridge({force:true})).toMatchObject({available:false, status});
+});
+
 it.each(['busy','endpoint-network'])('does not disconnect a healthy Bridge when Claude sign-in encounters %s', async kind => {
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/health')) return Response.json({ ok:true, version:'2.1.3', runtimeState:'ready' });

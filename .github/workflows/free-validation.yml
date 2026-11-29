@@ -41,7 +41,7 @@ jobs:
       - name: Standalone installer packaging regression
         run: pnpm --filter @open-design/tools-pack exec vitest run tests/web-standalone-after-pack.test.ts
       - name: Bridge diagnostics regression
-        run: pnpm --filter @open-design/web test tests/providers/registry.test.ts tests/providers/registry-site-connect.test.ts tests/pixflow/bridge-request-connectivity.test.ts tests/pixflow/bricksAgentFailureBanner.test.tsx tests/pixflow/provider-discovery-state.test.ts tests/components/AvatarMenu.test.tsx tests/pixflow/bridge-site-startup.test.ts tests/pixflow/automatic-bridge-pairing.test.ts tests/pixflow/bridge-update-gate.test.ts tests/pixflow/bridge-url.test.ts
+        run: pnpm --filter @open-design/web test tests/providers/registry.test.ts tests/providers/registry-site-connect.test.ts tests/pixflow/bridge-request-connectivity.test.ts tests/pixflow/bricksAgentFailureBanner.test.tsx tests/pixflow/provider-discovery-state.test.ts tests/components/EntryShell.onboarding-connect.test.tsx tests/components/ClaudeSignIn.test.tsx tests/components/AvatarMenu.test.tsx tests/pixflow/bridge-site-startup.test.ts tests/pixflow/automatic-bridge-pairing.test.ts tests/pixflow/bridge-update-gate.test.ts tests/pixflow/bridge-url.test.ts
       - name: Provider discovery and Bridge health
         run: |
           pnpm --filter @open-design/daemon test tests/pixflow-bridge-pairing.test.ts tests/pixflow-central-entitlement-gate.test.ts

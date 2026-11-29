@@ -24,7 +24,7 @@ export type PixflowOptionalBridgeHealth = {
   runtimeState?: string;
   version?: string;
   requiredVersion?: string;
-  status: 'ready' | 'missing' | 'error';
+  status: 'ready' | 'missing' | 'error' | 'unpaired' | 'restorable';
   windowsUpdate?: boolean;
   error?: string;
 };
@@ -551,8 +551,13 @@ export async function probePixflowOptionalBridge(options?: {
       options?.timeoutMs ?? SITE_HEALTH_TIMEOUT_MS,
     );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const json = (await response.json()) as { ok?: boolean; code?: string; error?: string; version?: string; runtimeState?: string; windowsUpdate?: boolean };
-    if (json.ok === false || json.code === 'PIXFLOW_SITE_NOT_CONNECTED') {
+    const json = (await response.json()) as { ok?: boolean; code?: string; error?: string; version?: string; runtimeState?: string; windowsUpdate?: boolean; canRestoreSite?: boolean };
+    if (json.code === 'PIXFLOW_SITE_NOT_CONNECTED' && json.ok !== false) {
+      const value: PixflowOptionalBridgeHealth = { available: false, status: json.canRestoreSite === true ? 'restorable' : 'unpaired', error: json.error };
+      cachedHealth = { checkedAt: Date.now(), value };
+      return value;
+    }
+    if (json.ok === false) {
       throw new Error(json.error || PIXFLOW_OPTIONAL_BRIDGE_UNAVAILABLE_MESSAGE);
     }
     if (json.runtimeState) window.dispatchEvent(new CustomEvent('pixflow-design:bridge-runtime-state', { detail: { state: json.runtimeState } }));

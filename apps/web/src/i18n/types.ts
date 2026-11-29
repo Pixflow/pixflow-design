@@ -157,6 +157,7 @@ export interface Dict {
   "settings.claudeCompleteSignIn": string;
   "settings.claudeConnectionRecovery": string;
   "settings.claudeWaiting": string;
+  "settings.claudeSignInExpired": string;
   "settings.claudeSignInFailed": string;
   "settings.claudeBrowserHint": string;
   "settings.claudeSignedIn": string;
@@ -6844,6 +6845,8 @@ export interface Dict {
   "ui.nativeShell.closeConnections": string;
   "ui.nativeShell.refreshing": string;
   "ui.nativeShell.refreshFailed": string;
+  "ui.nativeShell.connectThisSite": string;
+  "ui.nativeShell.siteNeedsPairing": string;
   "ui.nativeShell.wrongSite": string;
   "ui.nativeShell.singleSite": string;
   "ui.nativeShell.idlePolicy": string;

@@ -1,4 +1,3 @@
-.bridgeSetup,
 .byokNotice {
   display: grid;
   gap: 10px;
@@ -9,14 +8,12 @@
 }
 .articleLink { width: fit-content; font-size: 12px; }
 
-.bridgeSetup strong,
 .byokNotice strong {
   color: var(--text-strong);
   font-size: 13px;
   line-height: 1.3;
 }
 
-.bridgeSetup p,
 .byokNotice p {
   margin: 4px 0 0;
   color: var(--text-muted);
@@ -32,11 +29,6 @@
   color: var(--text);
   font-size: 12px;
   line-height: 1.45;
-}
-
-.bridgeSetup {
-  border-color: var(--border);
-  background: var(--bg-panel);
 }
 
 .bridgeSteps li::marker {
@@ -57,7 +49,11 @@
   line-height: 1.4;
 }
 
-.bridgeDownload {
+.bridgeActions .bridgeDownload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: fit-content;
 }
 
@@ -277,7 +273,7 @@
 .flow :global(.onboarding-view__agent-chip.is-selected) { border-color: var(--text-muted); background: var(--composer-hover); box-shadow: none; }
 .flow :global(.onboarding-view__agent-chip:hover) { background: var(--composer-hover); }
 .flow :global(.onboarding-view__setup-panel) { border: none; background: transparent; padding: 0; box-shadow: none; }
-.flow :global(.onboarding-view__mini-button) { border-radius: 999px; box-shadow: none; background: var(--bg-subtle); }
+.flow :global(.onboarding-view__mini-button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 999px; box-shadow: none; background: var(--bg-subtle); }
 .flow :global(.onboarding-view__primary) { border-radius: 999px; background: var(--text-strong); color: var(--bg-panel); border-color: transparent; box-shadow: none; }
 @media (max-width: 600px) {
   .header, .scroll { padding: 20px; }
@@ -301,3 +297,47 @@
   box-shadow: none;
 }
 
+
+.connectPanel {
+  display: grid;
+  min-width: 0;
+  gap: 20px;
+  container-type: inline-size;
+}
+.bridgeCard {
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-subtle);
+}
+.bridgeRow, .bridgeState, .bridgeIcon, .agentOption, .connectHelp summary {
+  display: flex;
+  align-items: center;
+}
+.bridgeRow { padding: 14px 16px; gap: 12px; }
+.bridgeRow strong { font-size: 14px; font-weight: 600; color: var(--text-strong); }
+.bridgeIcon { flex: none; width: 36px; height: 36px; justify-content: center; border-radius: 10px; background: var(--bg-panel); color: var(--text); }
+.bridgeState { margin-inline-start: auto; gap: 6px; font-size: 12px; color: var(--text-muted); }
+.bridgeState svg { flex: none; }
+.bridgeRecovery { display: grid; gap: 10px; padding: 0 16px 16px; }
+.bridgeRecovery p { margin: 0; font-size: 13px; line-height: 1.5; }
+.agentArea { display: grid; gap: 12px; min-width: 0; }
+.agentArea .connectionGate { padding: 0; background: transparent; border: 0; font-weight: 400; }
+.agentGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 8px; }
+.agentOption { text-align: start; cursor: pointer; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; color: var(--text); background: var(--bg-panel); }
+.agentOption:hover { background: var(--bg-subtle); }
+.agentOption[aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--bg-panel)); }
+.agentOption > span:has(> strong) { display: grid; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.agentOption small { color: var(--text-muted); }
+.agentOption > svg { flex: none; }
+.connectHelp { border-top: 1px solid var(--border); color: var(--text-muted); }
+.connectHelp summary { width: fit-content; gap: 8px; padding: 12px 0 0; cursor: pointer; list-style: none; font-size: 13px; }
+.connectHelp summary::-webkit-details-marker { display: none; }
+.connectHelp[open] summary svg:last-child { transform: rotate(180deg); }
+.connectHelp > div { display: grid; gap: 10px; padding-block-start: 12px; }
+.connectHelp summary:focus-visible, .agentOption:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@container (max-width: 420px) {
+  .bridgeRow { flex-wrap: wrap; }
+  .bridgeState { margin-inline-start: 0; flex-basis: 100%; }
+  .agentArea :global(.onboarding-view__setup-head) { flex-wrap: wrap; gap: 8px; }
+}
