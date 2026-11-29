@@ -46,7 +46,7 @@ jobs:
           php wordpress/tests/direct-session-features.test.php
       - run: pnpm guard
       - run: pnpm typecheck
-      - run: pnpm --filter @open-design/web test ConversationActions FloatingChatMenu last-active-chat last-active-restoration floating-conversation composer-draft ChatComposer.infinite-render durable-history ProjectView.api-empty-response ProjectView.run-isolation ProjectView.run-cleanup daemon-workspace-handoff daemon-sse-reconnect completed-workspace-run
+      - run: pnpm --filter @open-design/web test ConversationActions FloatingChatMenu last-active-chat last-active-restoration floating-conversation composer-draft chat-recovery-store ChatComposer.infinite-render durable-history ProjectView.api-empty-response ProjectView.run-isolation ProjectView.run-cleanup daemon-workspace-handoff daemon-sse-reconnect completed-workspace-run
       - run: pnpm --filter @open-design/web test tests/pixflow/direct-site.test.tsx tests/pixflow/working-context.test.ts tests/components/SharedChatRows.test.tsx
       - run: pnpm --filter @open-design/web test bridge-connection-route AvatarMenu WorkspaceBridgeStatus
       - run: pnpm --filter @open-design/web test agent-trace activity-label live-prose-reveal inline-citation stream-elements activity-disclosure assistant-message-tool-status assistant-message-thinking-volume ChatPane.streaming run-reattach

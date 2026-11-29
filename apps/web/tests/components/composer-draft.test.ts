@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 const owner = vi.hoisted(() => ({ restBaseUrl: 'https://test.invalid/rest', userId: 1 }));
 vi.mock('../../src/pixflow/wordpress-context', () => ({ getPixflowWordPressConfig: () => owner }));
+vi.mock('../../src/pixflow/chat-recovery-store', () => ({composerRecoveryRecord:vi.fn(async()=>undefined)}));
 import { loadComposerDraft, saveComposerDraft, loadComposerSnapshot, saveComposerSnapshot } from '../../src/components/composer-draft';
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); owner.userId = 1; });
 it('keeps the latest draft through a quota failure and composer remount without resurrecting old text', () => {
@@ -52,4 +53,39 @@ it('recovers unsent text and uploaded file references after reload with local st
   restored.saveComposerDraft('reload', '');
   restored.saveComposerSnapshot('reload', {text:'', attachments:[]});
   expect(sessionStorage.length).toBe(0);
+});
+
+it('recovers a quota snapshot on mount without overwriting newer typing', async () => {
+  const { composerRecoveryRecord } = await import('../../src/pixflow/chat-recovery-store');
+  const { subscribeComposerSnapshot } = await import('../../src/components/composer-draft');
+  const read = vi.mocked(composerRecoveryRecord);
+  const fresh = {text:'latest', attachments:[{path:'design.pdf'}]};
+  read.mockResolvedValue({value:JSON.stringify(fresh), session:null, local:null});
+  const receive=vi.fn();
+  const unsubscribe=subscribeComposerSnapshot('quota-both', receive);
+  await Promise.resolve();
+  expect(receive).toHaveBeenCalledWith(fresh);
+  unsubscribe();
+  const changed=vi.fn();
+  subscribeComposerSnapshot('other',changed);
+  saveComposerSnapshot('other',{text:'new typing',attachments:[]});
+  await Promise.resolve();
+  expect(changed).not.toHaveBeenCalledWith(fresh);
+});
+
+it('warns before leaving an uncommitted draft and clears the warning after a successful save', async () => {
+  const { composerRecoveryRecord } = await import('../../src/pixflow/chat-recovery-store');
+  const { saveComposerSnapshot: save, subscribeComposerSnapshot: watch } = await import('../../src/components/composer-draft');
+  const notify = vi.fn();
+  const stop = watch('all-full', () => {}, notify);
+  vi.mocked(composerRecoveryRecord).mockRejectedValueOnce(new DOMException('Full','QuotaExceededError'));
+  const writes = vi.spyOn(Storage.prototype,'setItem').mockImplementation(() => { throw new DOMException('Full','QuotaExceededError'); });
+  save('all-full',{text:'keep this', attachments:[]});
+  await vi.waitFor(() => expect(notify).toHaveBeenLastCalledWith(true));
+  expect(window.dispatchEvent(new Event('beforeunload',{cancelable:true}))).toBe(false);
+  writes.mockRestore();
+  save('all-full',{text:'saved now',attachments:[]});
+  expect(notify).toHaveBeenLastCalledWith(false);
+  expect(window.dispatchEvent(new Event('beforeunload',{cancelable:true}))).toBe(true);
+  stop();
 });
