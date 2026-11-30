@@ -4,6 +4,3 @@
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; padding: 4px 8px; border-radius: 999px; background: rgb(255 255 255 / 10%); border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 20%, transparent); font-size: 12px; line-height: 1.4; }
 .chip svg { flex-shrink: 0; display: block; }
 .chip span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-
-.reference { display:flex; align-items:center; gap:6px; margin-block-end:8px; font-size:12px; font-weight:550; overflow-wrap:anywhere; }
-.reference svg { flex:none; }
