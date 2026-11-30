@@ -11,21 +11,6 @@ import type { PlanningContribution } from './planning-contract';
 export { planningAvailable } from './planning-availability';
 
 type Contribution = PlanningContribution;
-export function UiLibraryHome(props: { preview?: boolean; onViewAll?: () => void }) {
-  usePixflowFeatureAsset('pixflow-planning');
-  const Component = pixflowFeatureEnabled('planning') && renderer()?.UiLibraryHome;
-  return Component ? <Component {...props} /> : null;
-}
-export function UiLibraryThumbnail({reference}: {reference:{id:string;version:string;title:string}}) {
-  usePixflowFeatureAsset('pixflow-planning');
-  const Component = pixflowFeatureEnabled('planning') && renderer()?.UiLibraryThumbnail;
-  return Component ? <Component reference={reference}/> : null;
-}
-export function UiLibrarySelection(props: import('./planning-contract').LibrarySelectionProps) {
-  usePixflowFeatureAsset('pixflow-planning');
-  const Component = pixflowFeatureEnabled('planning') && renderer()?.UiLibrarySelection;
-  return Component ? <Component {...props} /> : null;
-}
 type Factory = (host: { modules: Record<string, unknown> }) => Contribution;
 let factory: Factory | undefined;
 let contribution: Contribution | undefined;

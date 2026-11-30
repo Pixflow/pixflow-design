@@ -115,7 +115,9 @@ describe('parseRoute / buildPath (issue #1505)', () => {
 
 
 describe('Workspace catalogues', () => {
-  it.each(['ui-library', 'skills'] as const)('preserves the %s view across URL round trips', view => {
+  it('keeps Skills discoverable and returns a deferred Library link to Home', () => {
+    expect(parseRoute('/ui-library')).toEqual({ kind: 'home', view: 'home' });
+    const view = 'skills';
     const route: Route = { kind: 'home', view };
     expect(buildPath(route)).toBe(`/${view}`);
     expect(roundTrip(route)).toEqual(route);

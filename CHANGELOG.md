@@ -11,10 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- See the selected Library reference in the composer, Design styling menu and sent message. Browse longer catalogues by scrolling.
-
-- Browse separate UI/UX Library and Skills views from Workspace, with catalogue previews below the Home composer.
-- Use a conversation-scoped design reference with either your existing design system or the reference styling.
+- Browse Skills below the Workspace Home composer or open the full Skills catalogue.
 
 ### Changed
 
@@ -31,8 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep generated and placeholder image captions empty unless requested or required by the saved design.
 - Improve assistant file-tool guidance and distinguish existing Bricks elements from the available element catalogue.
 - Verify native tabs in saved-page previews and wait for visible images to decode before measuring their layout.
-- Show supported reference images directly to assistants without duplicating their encoded data in tool text.
-- Refresh prepared chat guidance when the selected Library reference changes, including changes from another tab.
 - Keep authorised page previews available when WordPress normally redirects the page to its public permalink.
 
 ## [2.3.3]
