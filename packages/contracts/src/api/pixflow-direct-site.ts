@@ -224,6 +224,34 @@ export interface PixflowBricksLiveContext {
   updatedAt: string;
   markdown: string;
   sections: Record<string, unknown>;
+  /** Bounded startup snapshot. The mirror fetches full records for this revision. */
+  partial?: true;
+}
+
+/** Keep a large site catalogue out of the run POST. The existing mirror fetches full records. */
+export function bricksStartupContext(value: unknown): unknown {
+  const snapshot = value as Partial<PixflowBricksLiveContext> | undefined;
+  if (snapshot?.schemaVersion !== 1 || snapshot.status !== 'ready' || !snapshot.sections || JSON.stringify(snapshot).length <= 128_000) return value;
+  const sections: Record<string, unknown> = {};
+  for (const key of ['elements', 'variables', 'colors', 'components']) {
+    const records = snapshot.sections?.[key];
+    if (Array.isArray(records)) {
+      const sample = records.slice(0, 80);
+      if (JSON.stringify(sample).length <= 16_000) sections[key] = sample;
+    }
+  }
+  if (Array.isArray(snapshot.sections?.elements)) sections.elementCount = snapshot.sections.elements.length;
+  return {
+    schemaVersion: snapshot.schemaVersion,
+    documentId: snapshot.documentId,
+    postId: snapshot.postId,
+    revision: snapshot.revision,
+    status: snapshot.status,
+    updatedAt: snapshot.updatedAt,
+    partial: true,
+    sections,
+    markdown: 'Startup preview. Full Bricks records will be mirrored from the connected editor.',
+  };
 }
 
 /** One native BYOK provider turn transported through the owned WordPress session. */

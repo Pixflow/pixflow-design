@@ -3535,6 +3535,9 @@ export const id: Dict = {
   'settings.bricksAbilitiesLabel': "Kemampuan bawaan Bricks",
   'settings.bricksAbilitiesDescription': "Menyelaraskan alat perubahan dan perbaikan Bricks milik Pixflow Design dengan pengaturan bawaan «Enable Bricks abilities». Tersedia pada Bricks 2.4 beta atau lebih baru.",
   'settings.bricksAbilitiesUnavailable': "Kemampuan bawaan Bricks tidak tersedia di situs ini. Periksa versi Bricks, WordPress Abilities API, atau BRICKS_DISABLE_MCP.",
+  "settings.bricksAgentDraftsLabel": "Simpan perubahan agen sebagai draf Bricks",
+  "settings.bricksAgentDraftsDescription": "Buka atau buat draf Bricks secara otomatis saat agen menyimpan perubahan. Anda dapat meninjau dan menerbitkannya di Bricks.",
+  "settings.bricksAgentDraftsUnavailable": "Memerlukan Bricks 2.5 atau lebih baru dengan draf diaktifkan di Bricks → Pengaturan → Builder.",
   'avatar.siteSleeping': "Situs sedang tidur",
   'avatar.siteWakeHint': "Pilihan Anda tersimpan. Mengirim permintaan akan menyambungkan kembali secara otomatis.",
 

@@ -273,6 +273,15 @@ describe('direct site agent connection', () => {
     expect(prompt).toContain('Gutenberg native operations use argument files');
     expect(prompt).toContain('Local helper scripts that themselves use require belong in .cjs');
   });
+  it('directs Bricks agents to the versioned draft preview', () => {
+    const session = { endpoint: 'http://localhost/tools', token: 'fixture', writable: true, expiresAt: 0 };
+    const prompt = directSitePrompt({ agentId: 'codex', prompt: 'Change the heading', history: [], context: { editor: 'bricks' }, canvasId: 'tab', session });
+    expect(prompt).toContain('use bricks.preview or bricks.layout with the exact previewUrl returned by bricks.save');
+    expect(prompt).toContain('including its brx_version');
+    expect(prompt).not.toContain('Use browser.preview for actual screenshots');
+    const other = directSitePrompt({ agentId: 'codex', prompt: 'Change the heading', history: [], context: { editor: 'gutenberg' }, canvasId: 'tab', session });
+    expect(other).toContain('use browser.preview for the saved connected WordPress page or post');
+  });
   it('gives CLI agents a normal Pro availability result with the explanation link', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-pro-boundary-')); dirs.push(dir);
     const app = express(); app.use(express.json());

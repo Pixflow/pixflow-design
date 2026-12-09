@@ -3535,6 +3535,9 @@ export const th: Dict = {
   'settings.bricksAbilitiesLabel': "ความสามารถดั้งเดิมของ Bricks",
   'settings.bricksAbilitiesDescription': "ทำให้เครื่องมือแก้ไขและซ่อมแซม Bricks ของ Pixflow Design สอดคล้องกับการตั้งค่า «Enable Bricks abilities» ของ Bricks ใช้ได้กับ Bricks 2.4 beta ขึ้นไป",
   'settings.bricksAbilitiesUnavailable': "ไซต์นี้ใช้ความสามารถดั้งเดิมของ Bricks ไม่ได้ ตรวจสอบเวอร์ชัน Bricks, WordPress Abilities API หรือ BRICKS_DISABLE_MCP",
+  "settings.bricksAgentDraftsLabel": "บันทึกการแก้ไขของเอเจนต์เป็นฉบับร่างใน Bricks",
+  "settings.bricksAgentDraftsDescription": "เปิดหรือสร้างฉบับร่างใน Bricks โดยอัตโนมัติเมื่อเอเจนต์บันทึก คุณสามารถตรวจสอบและเผยแพร่ได้ใน Bricks",
+  "settings.bricksAgentDraftsUnavailable": "ต้องใช้ Bricks 2.5 ขึ้นไป และเปิดใช้ฉบับร่างใน Bricks → การตั้งค่า → ตัวสร้าง",
   'avatar.siteSleeping': "เว็บไซต์อยู่ในโหมดพัก",
   'avatar.siteWakeHint': "บันทึกตัวเลือกของคุณแล้ว การส่งคำขอจะเชื่อมต่อใหม่โดยอัตโนมัติ",
 

@@ -9,7 +9,7 @@ import type { PixflowDirectSiteSession, PixflowDirectSiteRunRequest, PixflowDire
 import type { ComposerQueueItem } from '../components/composer-queue';
 import type { AgentEvent, AppConfig } from '../types';
 import { runByokSite, SiteDeliveryUncertain, type ByokSiteCheckpoint } from './direct-site-byok';
-import { PIXFLOW_CLAUDE_SIGN_IN_REQUIRED } from '@open-design/contracts';
+import { bricksStartupContext, PIXFLOW_CLAUDE_SIGN_IN_REQUIRED } from '@open-design/contracts';
 import { translateAgentEvent } from '../providers/daemon';
 
 import { pixflowRuntimeFetch, pixflowWordPressRestFetch } from './runtime-fetch';
@@ -445,6 +445,9 @@ async function executeDirectSite(input: Omit<PixflowDirectSiteRunRequest, 'sessi
   });
   try {
     const { voiceConnection, signal, onUpdate: _onUpdate, onOutcome: _onOutcome, onPlainReplyFinished: _onPlainReplyFinished, onAccepted: _onAccepted, resume: _resume, persistenceMetadata: _metadata, persistenceSurface: _surface, historySource: _historySource, panelPreparation: _prepared, ...request } = input;
+    if (request.context && typeof request.context === 'object' && 'liveBuilderContext' in request.context) {
+      request.context = { ...request.context, liveBuilderContext: bricksStartupContext(request.context.liveBuilderContext) };
+    }
     const conversationId=input.resume?.conversationId || input.conversationId || directConversationId(input.persistenceSurface || 'bricks',input.history,input.canvasPostId ? `post:${input.canvasPostId}` : input.canvasId);
     if(continuation) {
       const pending=pendingDirectSiteRun(input.persistenceSurface);
