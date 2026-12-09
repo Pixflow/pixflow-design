@@ -3535,6 +3535,9 @@ export const ja: Dict = {
   'settings.bricksAbilitiesLabel': "Bricks のネイティブ機能",
   'settings.bricksAbilitiesDescription': "Pixflow Design の Bricks 変更・修復ツールを、Bricks 標準の「Enable Bricks abilities」設定と連動させます。Bricks 2.4 beta 以降で利用できます。",
   'settings.bricksAbilitiesUnavailable': "このサイトでは Bricks のネイティブ機能を利用できません。Bricks のバージョン、WordPress Abilities API、BRICKS_DISABLE_MCP を確認してください。",
+  "settings.bricksAgentDraftsLabel": "エージェントの編集を Bricks の下書きとして保存",
+  "settings.bricksAgentDraftsDescription": "エージェントが保存するときに Bricks の下書きを自動で開くか作成します。Bricks で内容を確認して公開できます。",
+  "settings.bricksAgentDraftsUnavailable": "Bricks 2.5 以降が必要です。Bricks → 設定 → ビルダーで下書きを有効にしてください。",
   'avatar.siteSleeping': "サイトはスリープ中",
   'avatar.siteWakeHint': "選択は保存されています。リクエストを送信すると自動的に再接続します。",
 

@@ -3536,6 +3536,9 @@ export const zhCN: Dict = {
   'settings.bricksAbilitiesLabel': "Bricks 原生能力",
   'settings.bricksAbilitiesDescription': "使 Pixflow Design 的 Bricks 修改和修复工具与 Bricks 原生的“Enable Bricks abilities”设置保持一致。适用于 Bricks 2.4 beta 或更新版本。",
   'settings.bricksAbilitiesUnavailable': "此网站无法使用 Bricks 原生能力。请检查 Bricks 版本、WordPress Abilities API 或 BRICKS_DISABLE_MCP。",
+  "settings.bricksAgentDraftsLabel": "将智能体的修改保存为 Bricks 草稿",
+  "settings.bricksAgentDraftsDescription": "智能体保存时自动打开或创建 Bricks 草稿。你可以在 Bricks 中审核并发布。",
+  "settings.bricksAgentDraftsUnavailable": "需要 Bricks 2.5 或更高版本，并在 Bricks → 设置 → 构建器中启用草稿。",
   'avatar.siteSleeping': "站点休眠中",
   'avatar.siteWakeHint': "您的选择已保存。发送请求后会自动重新连接。",
 

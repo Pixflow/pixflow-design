@@ -3535,6 +3535,9 @@ export const de: Dict = {
   'settings.bricksAbilitiesLabel': "Native Bricks-Funktionen",
   'settings.bricksAbilitiesDescription': "Stimmt die Bricks-Bearbeitungs- und Reparaturwerkzeuge von Pixflow Design mit der nativen Einstellung zur Aktivierung der Bricks-Funktionen ab. Verfügbar ab Bricks 2.4 Beta.",
   'settings.bricksAbilitiesUnavailable': "Native Bricks-Funktionen sind auf dieser Website nicht verfügbar. Prüfe die Bricks-Version, die WordPress Abilities API oder BRICKS_DISABLE_MCP.",
+  "settings.bricksAgentDraftsLabel": "Agentenänderungen als Bricks-Entwürfe speichern",
+  "settings.bricksAgentDraftsDescription": "Öffnet oder erstellt beim Speichern durch den Agenten automatisch einen Bricks-Entwurf. Du kannst ihn in Bricks prüfen und veröffentlichen.",
+  "settings.bricksAgentDraftsUnavailable": "Erfordert Bricks 2.5 oder neuer und aktivierte Entwürfe unter Bricks → Einstellungen → Builder.",
   'avatar.siteSleeping': "Website im Ruhezustand",
   'avatar.siteWakeHint': "Ihre Auswahl ist gespeichert. Eine Anfrage stellt die Verbindung automatisch wieder her.",
 

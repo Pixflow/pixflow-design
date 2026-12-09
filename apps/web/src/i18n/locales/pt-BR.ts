@@ -3535,6 +3535,9 @@ export const ptBR: Dict = {
   'settings.bricksAbilitiesLabel': "Capacidades nativas do Bricks",
   'settings.bricksAbilitiesDescription': "Mantém as ferramentas de alteração e reparo do Bricks no Pixflow Design alinhadas à configuração nativa de ativação das capacidades do Bricks. Disponível no Bricks 2.4 beta ou posterior.",
   'settings.bricksAbilitiesUnavailable': "As capacidades nativas do Bricks não estão disponíveis neste site. Verifique a versão do Bricks, a API WordPress Abilities ou BRICKS_DISABLE_MCP.",
+  "settings.bricksAgentDraftsLabel": "Salvar alterações do agente como rascunhos do Bricks",
+  "settings.bricksAgentDraftsDescription": "Abre ou cria automaticamente um rascunho do Bricks quando o agente salva. Você pode revisar e publicar o rascunho no Bricks.",
+  "settings.bricksAgentDraftsUnavailable": "Requer Bricks 2.5 ou mais recente com os rascunhos ativados em Bricks → Configurações → Construtor.",
   'avatar.siteSleeping': "Site em repouso",
   'avatar.siteWakeHint': "Suas escolhas estão salvas. Enviar uma solicitação reconecta automaticamente.",
 

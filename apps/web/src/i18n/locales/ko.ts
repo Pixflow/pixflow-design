@@ -3535,6 +3535,9 @@ export const ko: Dict = {
   'settings.bricksAbilitiesLabel': "Bricks 기본 기능",
   'settings.bricksAbilitiesDescription': "Pixflow Design의 Bricks 수정 및 복구 도구를 Bricks 기본 «Enable Bricks abilities» 설정에 맞춥니다. Bricks 2.4 beta 이상에서 사용할 수 있습니다.",
   'settings.bricksAbilitiesUnavailable': "이 사이트에서는 Bricks 기본 기능을 사용할 수 없습니다. Bricks 버전, WordPress Abilities API 또는 BRICKS_DISABLE_MCP를 확인하세요.",
+  "settings.bricksAgentDraftsLabel": "에이전트 변경 사항을 Bricks 초안으로 저장",
+  "settings.bricksAgentDraftsDescription": "에이전트가 저장하면 Bricks 초안을 자동으로 열거나 만듭니다. Bricks에서 검토하고 게시할 수 있습니다.",
+  "settings.bricksAgentDraftsUnavailable": "Bricks 2.5 이상이 필요하며 Bricks → 설정 → 빌더에서 초안을 활성화해야 합니다.",
   'avatar.siteSleeping': "사이트 절전 중",
   'avatar.siteWakeHint': "선택 사항이 저장되었습니다. 요청을 보내면 자동으로 다시 연결됩니다.",
 

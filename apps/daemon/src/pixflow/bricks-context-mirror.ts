@@ -37,7 +37,7 @@ export async function startBricksContextMirror(workspace: string, session: Pixfl
     }
     lastState = signature;
   };
-  if (snapshot) knownRevision = `${snapshot.documentId}:${snapshot.revision}`;
+  if (snapshot && !snapshot.partial) knownRevision = `${snapshot.documentId}:${snapshot.revision}`;
   await write('awaiting connection confirmation');
   const poll = async () => {
     try {

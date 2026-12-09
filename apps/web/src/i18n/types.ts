@@ -3648,6 +3648,9 @@ export interface Dict {
   'settings.bricksAbilitiesLabel': string;
   'settings.bricksAbilitiesDescription': string;
   'settings.bricksAbilitiesUnavailable': string;
+  "settings.bricksAgentDraftsLabel": string;
+  "settings.bricksAgentDraftsDescription": string;
+  "settings.bricksAgentDraftsUnavailable": string;
   'settings.rescan': string;
   'settings.rescanTitle': string;
   'settings.rescanRunning': string;

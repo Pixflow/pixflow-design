@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Opt in to automatic Bricks 2.5 draft saves in Pixflow Settings → Bricks after enabling Drafts in Bricks.
+
+### Fixed
+
+- Review saved Bricks drafts at their exact revision and start agent runs on sites with large style catalogues.
+
 ## [2.4.0]
 
 ### Added

@@ -1,5 +1,6 @@
 import { effectiveAgentModelChoice, namedAgentModels } from './agentModelSelection';
 import { agentReasoningOptions } from '../utils/agentReasoning';
+import { BricksAgentDraftSetting } from './BricksAgentDraftSetting';
 import { LanguageUpdateDot } from './LanguageUpdateDot';
 import { ClaudeSignIn } from './ClaudeSignIn';
 import { CodexUsage } from './CodexUsage';
@@ -4927,7 +4928,10 @@ export function SettingsDialog({
           ) : null}
 
           {activeSection === 'bricksExtensions' ? (
-            <BuilderSettingsContribution kind="extensions" cfg={cfg} setCfg={setCfg} />
+            <>
+              {bricksIntegrationActive && <BricksAgentDraftSetting />}
+              <BuilderSettingsContribution kind="extensions" cfg={cfg} setCfg={setCfg} />
+            </>
           ) : null}
 
           {activeSection === 'about' ? (

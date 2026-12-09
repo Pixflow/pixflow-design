@@ -3535,6 +3535,9 @@ export const esES: Dict = {
   'settings.bricksAbilitiesLabel': "Capacidades nativas de Bricks",
   'settings.bricksAbilitiesDescription': "Mantiene las herramientas de modificación y reparación de Bricks de Pixflow Design sincronizadas con el ajuste nativo de activación de capacidades de Bricks. Disponible en Bricks 2.4 beta o posterior.",
   'settings.bricksAbilitiesUnavailable': "Las capacidades nativas de Bricks no están disponibles en este sitio. Comprueba la versión de Bricks, la API WordPress Abilities o BRICKS_DISABLE_MCP.",
+  "settings.bricksAgentDraftsLabel": "Guardar los cambios del agente como borradores de Bricks",
+  "settings.bricksAgentDraftsDescription": "Abre o crea automáticamente un borrador de Bricks cuando el agente guarda cambios. Puedes revisarlo y publicarlo en Bricks.",
+  "settings.bricksAgentDraftsUnavailable": "Requiere Bricks 2.5 o posterior con los borradores activados en Bricks → Ajustes → Constructor.",
   'avatar.siteSleeping': "Sitio en reposo",
   'avatar.siteWakeHint': "Tus opciones están guardadas. Al enviar una solicitud, se reconecta automáticamente.",
 

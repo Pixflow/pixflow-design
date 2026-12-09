@@ -2,9 +2,31 @@ import { afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { bricksStartupContext } from '@open-design/contracts';
 import { startBricksContextMirror } from '../../src/pixflow/bricks-context-mirror.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+it('loads full records for the same revision after a large catalogue uses a compact startup snapshot', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'context-startup-'));
+  const identity = { schemaVersion: 1, documentId: 'doc', revision: 1, postId: 12, status: 'ready', updatedAt: 'now', markdown: '' };
+  const elements = [{ id: 'hero', name: 'heading', settings: { text: 'Welcome' } }];
+  const small = { ...identity, sections: { elements } };
+  const full = { ...identity, sections: { elements, classes: [{ id: 'global', settings: { _cssCustom: 'x'.repeat(140_000) } }] } };
+  expect(bricksStartupContext(small)).toBe(small);
+  const startup = bricksStartupContext(full);
+  expect(startup).toMatchObject({ partial: true, sections: { elements, elementCount: 1 } });
+  expect(JSON.stringify(startup)).not.toContain('_cssCustom');
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ context: full, revision: 'doc:1', connected: true, postId: 12 }));
+  vi.stubGlobal('fetch', fetcher);
+  const stop = await startBricksContextMirror(dir, { endpoint: 'https://site.invalid/tools', token: 'test', expiresAt: 9999999999, writable: false }, 'tab', startup);
+  try {
+    expect(JSON.parse(fetcher.mock.calls[0]![1].body).arguments.revision).toBe('');
+    await vi.waitFor(async () => expect(await fs.readFile(path.join(dir, 'BRICKS-CLASSES.jsonl'), 'utf8')).toContain('_cssCustom'));
+  } finally {
+    await stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 it('exposes searchable native records and clears them when the document is lost', async () => {
   vi.useFakeTimers();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'context-records-'));

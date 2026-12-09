@@ -1,5 +1,11 @@
 # Pixflow Design Bridge changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Use the saved Bricks 2.5 draft revision for preview guidance and let large Bricks style catalogues load separately from the initial agent request.
+
 ## [2.4.0]
 
 ### Fixed

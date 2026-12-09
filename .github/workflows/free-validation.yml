@@ -69,6 +69,8 @@ jobs:
           pnpm --filter @open-design/web test tests/components/MediaUpscaler.test.tsx tests/media/upscale-adjustments.test.ts tests/media/upscale-queue.test.tsx tests/components/MediaFolders.test.tsx tests/components/MediaUploads.test.tsx tests/components/useMediaUploads.test.ts tests/pixflow/runtime-fetch.test.ts
           php wordpress/tests/media-folders.test.php
           pnpm --filter @open-design/web test tests/components/MediaView.test.tsx
+      - name: Bricks draft preview and large editor context regression
+        run: pnpm --filter @open-design/daemon test tests/pixflow/direct-site-run.test.ts tests/pixflow/bricks-context-mirror.test.ts
       - name: Translation consistency
         run: pnpm i18n:check
       - name: Directory packaging regression
