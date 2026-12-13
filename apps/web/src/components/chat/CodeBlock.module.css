@@ -12,3 +12,15 @@
 .root[data-size=sm] .content { padding:12px; }
 .root[data-size=sm]:has(.header) .content { padding-top:6px; }
 .content:focus-visible { outline:3px solid color-mix(in srgb,var(--accent) 30%,transparent); outline-offset:-3px; }
+
+/* Host editors style pre and code separately. Let the block own its surface. */
+.root pre.content,
+.root pre.content > code,
+.root .content > pre,
+.root .content > pre > code {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  box-shadow: none;
+}
+.root pre.content > code { padding: 0; }

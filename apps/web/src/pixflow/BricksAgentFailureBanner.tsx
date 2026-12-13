@@ -198,6 +198,9 @@ export function normalizePixflowBricksAgentFailureNotice(
     );
   }
 
+  if (/^(?:The editor connection|Builder response) timed out\b/iu.test(message)) {
+    return fallbackNotice('timeout', 'Editor connection unavailable', message, 'retry', 'Retry', agentId, 'EDITOR_TIMEOUT');
+  }
   if (/\b(?:timed out|timeout|stream idle)\b/iu.test(message)) {
     return fallbackNotice(
       'timeout',

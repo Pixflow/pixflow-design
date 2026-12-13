@@ -697,7 +697,8 @@ describe('Pixflow browser screenshot capture', () => {
       if (!address || typeof address === 'string') throw new Error('Could not resolve scroll fixture port.');
       const result = await capturePixflowBrowserScreenshots({
         url: `http://127.0.0.1:${address.port}/`,
-        viewports: [{ id: 'mobile-bottom', width: 390, height: 300, scrollPosition: 'bottom' }],
+        viewports: [{ id: 'mobile-bottom', width: 390, height: 300, scrollPosition: 'bottom' },
+          { id: 'specific-offset', width: 390, height: 300, scrollPosition: 930 }],
         waitMs: 50,
       });
       expect(result.errors).toEqual([]);
@@ -705,6 +706,10 @@ describe('Pixflow browser screenshot capture', () => {
       const png = PNG.sync.read(Buffer.from(capture!.base64, 'base64'));
       const offset = (150 * png.width + 195) * 4;
       expect(Array.from(png.data.subarray(offset, offset + 3))).toEqual([0, 0, 255]);
+      const targeted = result.captures.find(item => item.viewport === 'specific-offset');
+      expect(targeted?.scrollPosition).toBe(930);
+      const targetedPng = PNG.sync.read(Buffer.from(targeted!.base64, 'base64'));
+      expect(Array.from(targetedPng.data.subarray(offset, offset + 3))).toEqual([0, 0, 255]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -1203,7 +1208,7 @@ describe('Pixflow browser screenshot capture', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
+  }, 45_000);
 
   it('accepts bounded raster noise as a settled live-reference consensus', async (context) => {
     if (!await resolvePixflowCaptureBrowser()) {

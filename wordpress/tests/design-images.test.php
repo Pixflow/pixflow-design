@@ -26,7 +26,14 @@ foreach ($catalog['items'] as $item) {
 $GLOBALS['permitted']=true;
 $GLOBALS['file']=dirname(__DIR__).'/assets/design-placeholders/placeholder-1-1.webp';
 $result=DesignImages::inspect(1);
-check($result['width']===800 && base64_decode($result['content'],true)===file_get_contents($GLOBALS['file']), 'Visual bytes must match selected image');
+function check_preview(array $result, string $original): void {
+    $bytes = base64_decode($result['content'], true);
+    if (function_exists('imagecreatefromwebp') && function_exists('imagepng')) {
+        $size = getimagesizefromstring($bytes);
+        check($result['mimeType']==='image/png' && $size['mime']==='image/png' && $size[0]===768 && $size[1]===768 && $result['width']===768 && $result['height']===768,'Native thumbnail must be a decodable proportional PNG');
+    } else check($bytes===file_get_contents($original), 'Preserve original inspection bytes without GD');
+}
+check_preview($result,$GLOBALS['file']);
 $GLOBALS['permitted']=false;
 check(DesignImages::inspect(1)->code==='media_permission', 'Permission check required');
 $GLOBALS['permitted']=true;
@@ -46,7 +53,7 @@ try {
     $GLOBALS['metadata']=['sizes'=>['large'=>['file'=>'preview.webp']]];
     $preview=DesignImages::inspect(1);
     check(is_array($preview) && $preview['preview']===true && $preview['attachmentId']===1, 'Oversized original must use its safe local preview');
-    check(base64_decode($preview['content'],true)===file_get_contents($source), 'Preview bytes must match the derivative');
+    check_preview($preview,$source);
     $GLOBALS['metadata']=['sizes'=>['large'=>['file'=>'../preview.webp']]];
     check(DesignImages::inspect(1)->code==='media_inspection_limit', 'Reject traversal in derivative metadata');
     copy(dirname(__DIR__).'/assets/design-placeholders/placeholder-16-9.webp',$temp.'/crop.webp');

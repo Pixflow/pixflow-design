@@ -10,6 +10,9 @@ namespace {
     function wp_kses_post(string $text): string { return strip_tags($text, '<p><strong><em><a>'); }
     function sanitize_text_field(string $text): string { return strip_tags($text); }
 }
+namespace PixflowDesign\WordPress\Media {
+    final class DesignImages { public static function inspect(int $id): array { return ['attachmentId'=>$id]; } }
+}
 namespace PixflowDesign\WordPress\Admin {
     final class WpAdminWordPressCapabilityService {
         public function list_posts(array $args): array { return ['posts'=>$args]; }
@@ -55,6 +58,12 @@ namespace {
     foreach ([['postType'=>'php_snippet'],['postType'=>'wpcode'],['postType'=>'custom_css']] as $args) check(error_is($service->call('wordpress.posts.create',$args+['title'=>'Unsafe'],true),'post_type_not_allowed'),'Executable/custom types require dedicated integrations');
     check(error_is($service->call('wordpress.posts.update',['postId'=>99,'fields'=>['title'=>'Unsafe'],'expectedModifiedGmt'=>'now'],true),'post_type_not_allowed'),'Indirect writes to code snippet CPT rejected');
     foreach (['<?php evil();','<script>alert(1)</script>','<img src=x onerror="evil()">','<a href="javascript:evil()">x</a>'] as $content) check(error_is($service->call('wordpress.posts.create',['title'=>'Unsafe','content'=>$content],true),'executable_content_not_allowed'),'Executable content rejected');
+    check($service->call('wordpress.media.inspect', ['id'=>'125'], false) === ['attachmentId'=>125], 'Inspect accepts the id returned by media listing');
+    check($service->call('wordpress.media.inspect', ['attachmentId'=>125], false) === ['attachmentId'=>125], 'Canonical inspection argument still works');
+    check(error_is($service->call('wordpress.media.inspect', ['id'=>[125]], false),'invalid_arguments'), 'Alias uses the same ID validation');
+    check(error_is($service->call('wordpress.media.inspect', ['id'=>125,'attachmentId'=>126], false),'argument_not_allowlisted'), 'Conflicting identifiers cannot select a different image');
+    $badInspection = $service->call('wordpress.media.inspect', ['ids'=>[12,13]], true);
+    check(error_is($badInspection,'argument_not_allowlisted') && str_contains($badInspection->message,'attachmentId'),'Inspection error names the supported argument');
     check(error_is($service->call('wordpress.posts.create',['title'=>'Draft','meta_input'=>['danger'=>'php']],true),'argument_not_allowlisted'),'Generic metadata payload rejected');
     check(error_is($service->call('wordpress.posts.update',['postId'=>12,'expectedModifiedGmt'=>'now','fields'=>['post_author'=>1]],true),'field_not_allowlisted'),'Generic post mutation fields rejected');
     check(error_is($service->call('wordpress.posts.update',['postId'=>12],true),'invalid_arguments'),'Missing update fields rejected');

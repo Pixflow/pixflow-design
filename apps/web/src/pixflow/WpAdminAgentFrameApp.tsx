@@ -4747,7 +4747,7 @@ export function WpAdminAgentFrameApp({ initialConfig }: { initialConfig?: AppCon
       surface="wp_admin"
       className="pixflow-bricks-agent-react pixflow-design-token-scope app"
     >
-      <ConversationTransitionStatus active={!durableHistory.error && ((continuing && durableHistory.loading) || (navigationReconnecting && !siteAccess.error))} />
+      <ConversationTransitionStatus active={(durableHistory.ready || visibleMessages.length > 0) && !durableHistory.error && ((continuing && durableHistory.loading) || (navigationReconnecting && !siteAccess.error))} />
       <SharedMessageStream
         scrollSessionKey={sessionKey}
         logRef={logRef as MutableRefObject<HTMLDivElement | null>}
@@ -4786,7 +4786,6 @@ export function WpAdminAgentFrameApp({ initialConfig }: { initialConfig?: AppCon
         )}
         scrollToLatestLabel={t('chat.scrollToLatest')}
         jumpToLatestLabel={t('chat.jumpToLatest')}
-        loadingLabel="Thinking..."
         guidanceNode={bridgeUpdateState.required ? (
           <PixflowBridgeUpdateNotice compact className="pixflow-bricks-agent-react__bridge-update-chat-blocker" />
         ) : null}

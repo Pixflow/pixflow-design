@@ -1,3 +1,4 @@
+import { codexPersonalSkillSettings } from './provider-skill-policy.js';
 import { createAgentInvocation } from '../runtimes/invocation.js';
 import { assertCodexReasoningSupported, clampCodexReasoning } from '../runtimes/defs/shared.js';
 import { spawn } from 'node:child_process';
@@ -46,6 +47,7 @@ export function voiceProgress(method: string, params: Event): Event | null {
 /** One authenticated site run owns one native voice process and its lifetime. */
 export async function runCodexVoice(options: {
   executable: string; env: NodeJS.ProcessEnv; cwd: string; sdp: string; instructions: string;
+  personalSkills?: string[];
   mcpServers?: CodexMcpServers | undefined;
   model?: string | undefined; reasoning?: string | undefined; fastMode?: boolean | undefined; writable: boolean; signal: AbortSignal; expiresAt: number;
   onChild: (child: ReturnType<typeof spawn>) => void; onEvent: (event: Event) => void;
@@ -121,7 +123,7 @@ export async function runCodexVoice(options: {
       if (message.id !== undefined) {
         const request = pending.get(message.id); if (!request) continue;
         clearTimeout(request.timer); pending.delete(message.id);
-        message.error ? request.reject(new Error(message.error.message || 'Codex voice request failed.')) : request.resolve(message.result);
+        message.error ? request.reject(Object.assign(new Error(message.error.message || 'Codex voice request failed.'), {rpcCode:message.error.code})) : request.resolve(message.result);
         continue;
       }
       const params = message.params ?? {};
@@ -145,12 +147,13 @@ export async function runCodexVoice(options: {
   try {
     await call('initialize', { clientInfo: { name: 'pixflow_voice', title: 'Pixflow Design', version: '2.0.1' }, capabilities: { experimentalApi: true, requestAttestation: false } });
     write({ method: 'initialized' });
+    const skillConfig = await codexPersonalSkillSettings(call, options.cwd, options.personalSkills);
     const result = await call('thread/start', {
       model: options.model, cwd: options.cwd, ephemeral: true, approvalPolicy: 'never',
       // Match typed Direct execution. The renewed WordPress session owns site
       // write authority; local workspace tools must still reach its HTTP helper.
       sandbox: codexNeedsDangerFullAccessSandbox(process.platform, options.env) ? 'danger-full-access' : 'workspace-write',
-      config: { model_reasoning_effort: clampCodexReasoning(options.model, options.reasoning && options.reasoning !== 'default' ? options.reasoning : 'medium'), default_permissions: ':workspace', 'sandbox_workspace_write.network_access': true, ...(options.mcpServers ? { mcp_servers: options.mcpServers } : {}) },
+      config: { ...skillConfig, model_reasoning_effort: clampCodexReasoning(options.model, options.reasoning && options.reasoning !== 'default' ? options.reasoning : 'medium'), default_permissions: ':workspace', 'sandbox_workspace_write.network_access': true, ...(options.mcpServers ? { mcp_servers: options.mcpServers } : {}) },
       ...(options.fastMode ? { serviceTier: 'fast' } : {}), developerInstructions: `${options.instructions}\n\n${VOICE_WORK_CONTROL_RULE}`,
       dynamicTools: [{ type: 'function', name: 'cancel_current_work', description: 'Cancel the current voice conversation’s active Codex work when the user requests it. Retains completed changes and leaves voice connected.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }],
     });

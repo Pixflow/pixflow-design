@@ -48,7 +48,15 @@ async function fixture(scope:'site'|'workspace'='workspace', skillContent?: stri
      res.end(JSON.stringify({ ok: true, references: [{ path: 'design.md', content: skillContent }] }));
      return;
    }
-   if(body.tool==='fixture.large'){res.end(JSON.stringify({ok:true,result:{revision:'document-revision',content:'x'.repeat(14000)}}));return;}
+   if (body.tool === 'wordpress.media.list') {
+     res.end(JSON.stringify({items: [{attachmentId: 23, title: 'Mobile fitting van', filename: 'van.webp', url: 'https://site.test/van.webp', width: 1200, height: 800, description: 'x'.repeat(14000)}]}));
+     return;
+   }
+   if(body.tool==='wordpress.media.inspect' && body.arguments?.attachmentId===24){
+     res.end(JSON.stringify({mimeType:'image/png',content:Buffer.from('89504e470d0a1a0a','hex').toString('base64')}));return;
+   }
+   if(body.tool==='wordpress.media.inspect'){res.end(JSON.stringify({mimeType:'image/webp',content:Buffer.from('RIFF0000WEBPfixture').toString('base64')}));return;}
+   if(body.tool==='fixture.large' || body.tool==='bricks.read'){res.end(JSON.stringify({ok:true,result:{revision:'document-revision',content:'x'.repeat(14000)}}));return;}
    if(body.tool==='fixture.image'){res.end(JSON.stringify({ok:true,images:[{mimeType:'image/webp',data:Buffer.from('RIFF0000WEBPfixture').toString('base64')},{mimeType:'image/svg+xml',data:'unsafe'},{mimeType:'image/webp',data:'invalid'}]}));return;}
    res.end(JSON.stringify({
      ok: true, tool: body.tool, handoff: { id: 'receipt' },
@@ -58,7 +66,9 @@ async function fixture(scope:'site'|'workspace'='workspace', skillContent?: stri
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));cleanup.push(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
  const session={endpoint:`http://127.0.0.1:${(server.address() as any).port}/tools`,token:'pfdirect_'+'a'.repeat(64),expiresAt:9999999999,writable:true};
  let helper:string,connection:string;
- if(scope==='workspace'){const staged=await stageWorkspaceBuilderHelper(root,session);helper=JSON.parse(staged.discovery).helper.replace(/\.cmd$/,'.mjs');connection=path.join(path.dirname(helper),'connection.json');}
+ if(scope==='workspace'){const staged=await stageWorkspaceBuilderHelper(root,session,true);
+ expect(staged.prompt).toContain('pixflow_builder_handoff_status');expect(staged.prompt).not.toContain('TOOL \'@arguments.json\'');
+ helper=JSON.parse(staged.discovery).helper.replace(/\.cmd$/,'.mjs');connection=path.join(path.dirname(helper),'connection.json');}
  else {helper=path.join(root,'site-tool.mjs');connection=path.join(root,'site-connection.json');await writeFile(helper,DIRECT_SITE_TOOL_SOURCE);await writeFile(connection,JSON.stringify({...session,runId:'first'}));await writeFile(path.join(root,'visual-capture.mjs'),'export const captureAgentPage=()=>({ok:true});');}
  if(capture){
   const folder=path.join(root,'capture-fixture');await mkdir(folder);
@@ -76,14 +86,45 @@ it('delivers bounded hosted reference images without repeating base64 in text',a
  expect(response.result.content[1]).toEqual({type:'image',mimeType:'image/webp',data:Buffer.from('RIFF0000WEBPfixture').toString('base64')});
  expect(f.calls).toHaveLength(1);
 });
+it('shows inspected WebP media directly to MCP clients without a shell image decoder',async()=>{
+ const f=await fixture('site');
+ const response=await f.rpc.request('tools/call',{name:'pixflow_call',arguments:{tool:'wordpress.media.inspect',arguments:{attachmentId:23}}}).promise;
+ expect(response.result.content[1]).toEqual({type:'image',mimeType:'image/webp',data:Buffer.from('RIFF0000WEBPfixture').toString('base64')});
+ expect(payload(response).localImage).toBe('media-inspection-23.webp');
+ expect(payload(response).instruction).toContain('attached image');
+});
+it('exposes a native PNG thumbnail both inline and as a run-local image',async()=>{
+ const f=await fixture('site');
+ const response=await f.rpc.request('tools/call',{name:'pixflow_call',arguments:{tool:'wordpress.media.inspect',arguments:{attachmentId:24}}}).promise;
+ expect(response.result.content[1]).toMatchObject({type:'image',mimeType:'image/png'});
+ expect(payload(response).localImage).toBe('media-inspection-24.png');
+});
+it('includes an actionable media shortlist alongside a retained large result', async () => {
+ const f=await fixture('site');
+ const receipt=payload(await f.rpc.request('tools/call',{name:'pixflow_call',arguments:{tool:'wordpress.media.list'}}).promise);
+ expect(receipt.items).toEqual([{attachmentId:23,title:'Mobile fitting van',filename:'van.webp',url:'https://site.test/van.webp',width:1200,height:800}]);
+ expect(receipt.resultId).toBeTruthy();
+ expect(f.calls).toHaveLength(1);
+});
+it('includes the live write revision in an oversized Bricks read receipt',async()=>{
+ const f=await fixture('site');
+ const receipt=payload(await f.rpc.request('tools/call',{name:'pixflow_call',arguments:{tool:'bricks.read'}}).promise);
+ expect(receipt.resultId).toBeTruthy();
+ expect(receipt.expectedRevision).toBe('document-revision');
+ expect(f.calls).toHaveLength(1);
+});
 it('pages oversized results through MCP without repeating site calls and rejects another run receipt',async()=>{
  const f=await fixture('site');
  const receipt=payload(await f.rpc.request('tools/call',{name:'pixflow_call',arguments:{tool:'fixture.large'}}).promise);
- expect(receipt.resultId).toMatch(/^result-/);expect(receipt.ok).toBe(true);expect(receipt.read).toContain('pixflow_result_read');
+ expect(receipt.nextCall).toEqual({tool:'pixflow_result_read',arguments:{resultId:receipt.resultId}});expect(receipt.resultId).toMatch(/^result-/);expect(receipt.ok).toBe(true);expect(receipt.read).toContain('pixflow_result_read');
  const revision=payload(await f.rpc.request('tools/call',{name:'pixflow_result_read',arguments:{resultId:receipt.resultId,path:['result','revision']}}).promise);
  expect(revision.text).toBe('"document-revision"');
  const first=payload(await f.rpc.request('tools/call',{name:'pixflow_call',arguments:{tool:'result.read',arguments:{resultId:receipt.resultId,path:['result','content']}}}).promise);
  expect(first.nextOffset).toBe(6000);expect(f.calls).toHaveLength(1);
+ expect(first.nextCall).toEqual({tool:'pixflow_result_read',arguments:{resultId:receipt.resultId,path:['result','content'],offset:6000}});
+ const second=payload(await f.rpc.request('tools/call',{name:first.nextCall.tool,arguments:first.nextCall.arguments}).promise);
+ expect(second.offset).toBe(6000);expect(second.text.length).toBeGreaterThan(0);
+ expect(revision.nextCall).toBeUndefined();expect(f.calls).toHaveLength(1);
  const other=await fixture('site');
  const unavailable=await other.rpc.request('tools/call',{name:'pixflow_result_read',arguments:{resultId:receipt.resultId}}).promise;
  expect(unavailable.result.isError).toBe(true);expect(other.calls).toHaveLength(0);
@@ -180,6 +221,10 @@ it('returns several focused schemas from one catalogue read and identifies missi
   const call = (args: Record<string, unknown>) => f.rpc.request('tools/call', {
     name: 'pixflow_tools', arguments: args,
   }).promise;
+  const index=payload(await call({}));
+  expect(index.tools).toContain('bricks.read');
+  expect(Array.isArray(index.tools)).toBe(true);
+  f.calls.length=0;
   expect(payload(await call({ tools: ['bricks.read', 'bricks.unknown'] }))).toEqual({
     ok: true, tools: { 'bricks.read': { description: 'Read canvas' } }, unavailable: ['bricks.unknown'],
   });
@@ -270,4 +315,16 @@ it('normalizes a script filename supplied with the native tool arguments', async
 it.skipIf(process.platform !== 'darwin' && process.platform !== 'win32')('retains host certificate trust when a provider filters the MCP child environment', async () => {
   const f = await fixture('site');
   expect(f.staged.server.args[0]).toBe('--use-system-ca');
+});
+
+it('returns small batch items inline and points directly to a retained large item', async () => {
+ const f = await fixture('site');
+ const receipt = payload(await f.rpc.request('tools/call', {name:'pixflow_call',arguments:{tool:'batch',arguments:{
+  calls:[{tool:'fixture.small'},{tool:'fixture.large'}],
+ }}}).promise);
+ expect(receipt.items[0].value).toBeDefined();
+ expect(receipt.nextCall.arguments.path).toEqual(['results',1,'result']);
+ const read = payload(await f.rpc.request('tools/call',{name:receipt.nextCall.tool,arguments:receipt.nextCall.arguments}).promise);
+ expect(read.text).toContain('document-revision');
+ expect(f.calls).toHaveLength(2);
 });

@@ -52,7 +52,7 @@ final class WordPressAdminOperations
             'wordpress.terms.create' => ['taxonomy'=>'Registered editable taxonomy', 'name'=>'Required name', 'slug'=>'Optional slug', 'description'=>'Optional plain text', 'parent'=>'Optional existing parent term ID'],
             'wordpress.terms.update' => ['taxonomy'=>'Registered editable taxonomy', 'termId'=>'Exact term ID', 'expectedFingerprint'=>'Fresh fingerprint from wordpress.terms.get', 'fields'=>'Nonempty object of name, slug, description, parent only'],
             'wordpress.terms.delete' => ['taxonomy'=>'Registered editable taxonomy', 'termId'=>'Exact term ID', 'expectedFingerprint'=>'Fresh fingerprint; uses native term deletion and reassignment rules'],
-            'wordpress.media.list' => ['search'=>'Optional search', 'mimeType'=>'image, audio, video or all', 'page'=>'1..1000', 'perPage'=>'1..50'],
+            'wordpress.media.list' => ['search'=>'Optional search', 'mimeType'=>'image, audio, video or all. Inspect a returned image with wordpress.media.inspect({attachmentId: id}).', 'page'=>'1..1000', 'perPage'=>'1..50'],
             'wordpress.media.get' => ['attachmentId'=>'Exact attachment ID; returns metadata and fingerprint'],
             'wordpress.media.inspect' => ['attachmentId'=>'Existing local image attachment ID; returns bounded image bytes for visual inspection, not a suitability verdict'],
             'wordpress.media.folders.list' => ['provider'=>'pixflow or happyfiles; returns virtual folders'],
@@ -70,6 +70,11 @@ final class WordPressAdminOperations
         if (!self::handles($tool)) return $this->error('unknown_wordpress_operation', 'Unknown native WordPress operation.', 400);
         if (!current_user_can('edit_posts')) return $this->error('target_permission_denied', 'WordPress operations require an authenticated editing account.', 403);
         if (!$writable && !in_array($tool, self::READS, true)) return $this->error('read_only_session', 'This session is read-only. Start a writable session before changing the site.', 403);
+        // Media search results name the attachment identifier "id".
+        if ($tool === 'wordpress.media.inspect' && array_key_exists('id', $arguments) && !array_key_exists('attachmentId', $arguments)) {
+            $arguments['attachmentId'] = $arguments['id'];
+            unset($arguments['id']);
+        }
         // Provider wrappers sometimes encode IDs as strings. Accept only a
         // lossless canonical decimal representation; all normal validation and
         // target permission checks still run before dispatch.
@@ -122,7 +127,7 @@ final class WordPressAdminOperations
 
     private function validate(string $tool, array $args): ?\WP_Error
     {
-        if (array_diff(array_keys($args), self::ARGUMENTS[$tool])) return $this->error('argument_not_allowlisted', 'This operation accepts only its documented arguments.', 400);
+        if (array_diff(array_keys($args), self::ARGUMENTS[$tool])) return $this->error('argument_not_allowlisted', 'Accepted arguments: ' . (implode(', ', self::ARGUMENTS[$tool]) ?: 'none') . '.', 400);
         if ($tool === 'wordpress.media.folders.change') return null; // Shared folder service validates the full request for UI and CLI.
         foreach ($args as $key => $value) {
             if (in_array($key, ['fields','settings','terms'], true)) {

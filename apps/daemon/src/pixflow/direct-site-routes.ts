@@ -1,3 +1,6 @@
+import { turnSkills, skillGuidance, applyOptionalHookPolicy, claudeSkillArgs, restrictOpenCodeSkills } from './provider-skill-policy.js';
+import { openingInstructions, openingScript } from './bricks-opening.js';
+import { bricksOpeningSnapshot, pixflowBricksMissingImageInstruction, usesClassicBricksAuthoring } from '@open-design/contracts';
 import { attachAcpSession } from '../acp.js';
 import { PIXFLOW_MCP_NAME, stagePixflowMcp, supportsPixflowMcp, pixflowMcpInstructions } from './structured-tools.js';
 import { createAgentInvocation } from '../runtimes/invocation.js';
@@ -54,14 +57,14 @@ import type { PixflowDirectToolHistoryRequest, PixflowDirectToolHistoryResponse 
 
 interface DirectResources {
   helper: string;
-  prompt: (input: PixflowDirectSiteRunRequest, imagegen: boolean, siteStyles: boolean, resuming?: boolean, imageGenerationAllowed?: boolean, composioConfigured?: boolean, imageProviders?: string[], capture?: (parts: CodexPromptParts) => void) => string;
+  prompt: (input: PixflowDirectSiteRunRequest, imagegen: boolean, siteStyles: boolean, resuming?: boolean, imageGenerationAllowed?: boolean, composioConfigured?: boolean, imageProviders?: string[], capture?: (parts: CodexPromptParts) => void, structuredTools?: boolean) => string;
   skills: (input: PixflowDirectSiteRunRequest, signal: AbortSignal) => Promise<unknown>;
   attachments: (input: PixflowDirectSiteRunRequest, workspace: string, signal: AbortSignal) => Promise<Array<{name:string;path:string;kind:string;rulesPath?:string}>>;
 }
 function attachmentGuidance(files: Awaited<ReturnType<DirectResources['attachments']>>) {
   if (!files.length) return '';
   return '\n\nUser reference files:\n' + JSON.stringify(files)
-    + (files.some(file => file.rulesPath) ? '\n' + pixflowDocumentInstructions + ' Read the referenced rulesPath and documentPath files.' : '');
+    + (files.some(file => file.rulesPath) ? '\n' + pixflowDocumentInstructions + ' Use the relevant documentPath extracts; rulesPath holds a copy of these instructions.' : '');
 }
 type LiveRun = { generateImage?: (prompt: string, model?: string) => Promise<unknown>; recordSteering?: (messageId: string, prompt: string, attachments: unknown, comments: unknown) => void; agentId: string; clients: Set<Response>; done: boolean; cancel: () => void; credentialHash: string; externalMcp?: boolean; legacyContinuation: boolean; storageFailure?: string; voice?: boolean; endVoiceRequested?: boolean; endVoice?: () => void; steer?: CodexSteer | undefined };
 const storageFailureMessage = 'Bridge could not save this conversation. Work has stopped; changes already applied may remain. Free disk space or check storage access, then restart Bridge and inspect the site before continuing.';
@@ -329,7 +332,7 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
       const active=store.active(owner,conversationId);
       if(active) {res.status(409).json({code:'DIRECT_CONVERSATION_BUSY',message:'This conversation already has a running request. Reconnect to it.'});return;}
       const def=getAgentDef(input.agentId);
-      if(!def)throw new Error('Select an installed CLI agent in Settings â†’ Execution.');
+      if(!def)throw new Error('Select an installed CLI agent in Settings Ã¢â€ â€™ Execution.');
       if(!['claude-stream-json','json-event-stream','stream-json'].includes(def.streamFormat))throw new Error(`Direct mode does not yet support ${def.name}'s ${def.streamFormat} transport. Select Codex, Claude, or OpenCode.`);
       const config=await readAppConfig(dataDir);
       const savedModel = config.agentModels?.[def.id];
@@ -351,15 +354,16 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
       let externalMcp=await readDirectMcpConfiguration(dataDir,def.id,externalMcpAllowed);
       if (input.enhancedDesignGuidance !== undefined && typeof input.enhancedDesignGuidance !== 'boolean') throw new Error('Enhanced design guidance must be a boolean.');
       input.enhancedDesignGuidance ??= config.enhancedDesignGuidance !== false;
+      const skillNames = turnSkills(input.prompt, (input.context as {selectedSkills?:unknown} | null)?.selectedSkills);
       const configuredEnv=agentCliEnvForAgent(config.agentCliEnv,def.id);
       const launch=resolveAgentLaunch(def,configuredEnv);
       if(!launch.launchPath)throw new Error(`${def.name} is not installed or cannot be found.`);
       conversationKey=directDigest([owner,conversationId,input.surface ?? 'bricks']);
       const previousConversation=store.conversation(conversationKey);
-      compatibility=directDigest({agent:def.id,externalMcp,executable:launch.launchPath,model:input.model ?? 'default',mode:input.mode ?? (input.session.writable?'design':'ask'),writable:input.session.writable,canvasPostId:input.canvasPostId,
+      compatibility=directDigest({agent:def.id,skillNames,externalMcp,executable:launch.launchPath,model:input.model ?? 'default',mode:input.mode ?? (input.session.writable?'design':'ask'),writable:input.session.writable,canvasPostId:input.canvasPostId,
         // A page-pinned canvas is a replaceable transport, not conversation identity.
         // The real mailbox and renewed credentials are still refreshed for each turn.
-        instructions:resources.prompt({...input,...(input.canvasId && input.canvasPostId ? {canvasId:'page-pinned-builder'} : {}),prompt:'',history:[],context:undefined},imageGenerationAllowed && config.codexImagegenOverride===true,config.bricksUseSiteStyles!==false,false,imageGenerationAllowed,composioConfigured,imageProviders)});
+        instructions:resources.prompt({...input,...(input.canvasId && input.canvasPostId ? {canvasId:'page-pinned-builder'} : {}),prompt:'',history:[],context:undefined},imageGenerationAllowed && config.codexImagegenOverride===true,config.bricksUseSiteStyles!==false,false,imageGenerationAllowed,composioConfigured,imageProviders,undefined,supportsPixflowMcp(def.id))});
       // A legacy long Windows path starts a fresh native session with the supplied chat history.
       const compatible=previousConversation?.compatibility===compatibility && previousConversation.lineage===lineage(input.history) && isManagedDirectWorkspace(previousConversation.workspace, [parent]);
       let resumeSessionId=compatible && def.resumesSessionViaCli && !def.pixflowAcpArgs ? previousConversation.nativeSessionId : null;
@@ -390,6 +394,11 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
       },agentId:def.id,clients:new Set(),done:false,cancel,credentialHash:directDigest(input.session.token),externalMcp:!!(Object.keys(externalMcp.codex).length || externalMcp.claude || externalMcp.opencode),legacyContinuation:!input.conversationId,voice:!!input.voice});
       const imageWorkspace = workspace;
       const imageRun = runs.get(id)!;
+      const editor = input.session.editorTarget?.builder ?? (input.context as {editor?: string} | undefined)?.editor;
+      const isBricksEditor = !input.session.workspaceSource
+        && (input.context as {bricksIntegrationActive?: boolean} | undefined)?.bricksIntegrationActive !== false
+        && (editor === 'bricks' || (!editor && Boolean(input.canvasId) && (!input.surface || input.surface === 'bricks')));
+      const isBricksCanvas = isBricksEditor && Boolean(input.canvasId);
       if (imageGenerationAllowed && input.session.writable) {
         let generatingImage = false;
         imageRun.generateImage = async (prompt, requestedModel) => {
@@ -405,7 +414,7 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
               const codexEnv = agentCliEnvForAgent(config.agentCliEnv, 'codex');
               const codexLaunch = codex && resolveAgentLaunch(codex, codexEnv);
               if (!codexLaunch?.launchPath) throw new Error('No configured image provider or installed Codex CLI is available.');
-              const env = applyAgentLaunchEnv(spawnEnvForAgent('codex', process.env, codexEnv), codexLaunch);
+              const env = applyOptionalHookPolicy(applyAgentLaunchEnv(spawnEnvForAgent('codex', process.env, codexEnv), codexLaunch), []);
               const media = await generateCodexFallback({executable:codexLaunch.launchPath,env,prompt,signal:preparation.signal,
                 importImage:(item,threadId)=>importNativeImage(item,threadId,env.CODEX_HOME,input.session,preparation.signal)});
               send({type:'tool_result',toolUseId:toolId,content:JSON.stringify({pixflowGeneratedMedia:media})});
@@ -421,7 +430,13 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
             return media;
           } catch (error) {
             if (preparation.signal.aborted) throw error;
-            const result = {status:'unavailable',message:error instanceof Error ? error.message : 'Image generation failed.',nextAction:'For layout imagery use wordpress.media.placeholders and explain the missing image. Do not retry generation automatically or claim an image was generated.'};
+            const result = {
+              status: 'unavailable',
+              message: error instanceof Error ? error.message : 'Image generation failed.',
+              nextAction: isBricksEditor
+                ? pixflowBricksMissingImageInstruction + ' Do not retry generation or claim success.'
+                : 'For layout imagery use wordpress.media.placeholders and explain the missing image. Do not retry generation automatically or claim an image was generated.',
+            };
             send({type:'tool_result',toolUseId:toolId,content:JSON.stringify(result)});
             return result;
           } finally {
@@ -455,34 +470,41 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
         structuredTools = true;
       }
 
-      if(input.canvasId)stopMirror=await startBricksContextMirror(workspace,input.session,input.canvasId,(input.context as {liveBuilderContext?:unknown}|undefined)?.liveBuilderContext);
-      const nativeQueryGuidance = input.canvasId && /\b(query|pagination|paginate|dynamic data|conditions|conditionally|show .*only (?:if|when|on))\b/i.test(input.prompt)
-        ? 'For ordinary Bricks queries, use the native query loop and dynamic data controls. Batch the relevant references: bricks/elements/leaves/query-loop.md for the query, bricks/elements/leaves/pagination.md for navigation, bricks/elements/dynamic-data.md for bindings, and bricks/elements/conditions.md for conditional visibility. Resolve exact category and tag IDs with wordpress.terms.list. For exact post-tag visibility on Bricks versions with the term field modifier, use |{post_terms_post_tag:plain:|:term_id}| with contains and the delimited ID, for example |75|. This also works when a post has more than one tag. When the installed schema offers them, use categoryId or tagId with status publish and orderBy date in wordpress.posts.list to check the source list directly. Date ordering is newest first and takes no separate order argument. Do not search other saved pages or execute Bricks PHP internals to reconstruct the loop. Verify the saved draft with bricks.preview, including a matching, missing and paginated result as applicable.'
+      if (isBricksCanvas && input.canvasId) stopMirror=await startBricksContextMirror(workspace,input.session,input.canvasId,(input.context as {liveBuilderContext?:unknown}|undefined)?.liveBuilderContext,input.canvasPostId);
+      const nativeQueryGuidance = isBricksCanvas && /\b(query|pagination|paginate|dynamic data|conditions|conditionally|show .*only (?:if|when|on))\b/i.test(input.prompt)
+        ? 'For ordinary Bricks queries, use the native query loop and dynamic data controls. Consult only the missing operation: bricks/elements/leaves/query-loop.md for the query, bricks/elements/leaves/pagination.md for navigation, bricks/elements/dynamic-data.md for bindings, and bricks/elements/conditions.md for conditional visibility. Resolve exact category and tag IDs with wordpress.terms.list. For exact post-tag visibility on Bricks versions with the term field modifier, use |{post_terms_post_tag:plain:|:term_id}| with contains and the delimited ID, for example |75|. This also works when a post has more than one tag. When the installed schema offers them, use categoryId or tagId with status publish and orderBy date in wordpress.posts.list to check the source list directly. Date ordering is newest first and takes no separate order argument. Do not search other saved pages or execute Bricks PHP internals to reconstruct the loop. Verify the saved draft with bricks.preview, including a matching, missing and paginated result as applicable.'
         : '';
       const transportGuidance = structuredTools
-        ? pixflowMcpInstructions + '\n\nRead skill catalogue paths such as bricks/operations/live-builder.md through skills.read; they are identifiers on the site. Read or search the returned localPath files. The run workspace does not contain a bricks/ source directory. For a large payload, write its JSON to a run-local file, wait for the write to succeed, then pass the filename as pixflow_call.argumentFile. Put short inspection scripts inline in pixflow_call arguments.code with response set to value. For a long script, write it first, then pass the completed file in pixflow_call.codeFile. Keep dispatch on MCP when these inputs are available. The shell examples below are fallback instructions.'
+        ? pixflowMcpInstructions + '\n\nFor skills.read use catalogue paths and read the returned localPath. Use inline arguments for small calls, argumentFile for prepared JSON or codeFile for a completed script.'
         : '';
       const authoring = (input.mode ?? (input.session.writable ? 'design' : 'ask')) === 'design';
       const contactGuidance = authoring && /\b(book|contact|quote|enquir|next step)/i.test(input.prompt)
         ? 'For a call to action, use a verified existing destination when available. If the destination is an in-page information section, label it with what readers can actually do there, such as reading how to prepare. Create a form or configure delivery only when requested. Never invent an email address, endpoint, or submission confirmation.'
         : '';
       const factualCopyGuidance = authoring
-        ? 'Before building a page, identify the business facts the brief or verified site sources actually establish. Write the copy from that list. For a missing fact, phrase the passage as a question to discuss, an item to prepare, or a decision for the survey. An installation brief alone does not establish an appointment duration, installation duration, certification, written report, price or guarantee. Inspect the actual proposed text, including the FAQ and calls to action, before dispatching the build and again before saving. Keep quantities, prices, durations, performance claims, certifications, guarantees and promises about how this business works only when the brief or verified evidence for this business supports them. If the evidence is missing, write what the reader can ask or confirm. Generic industry estimates and earlier test drafts do not establish facts about the business.'
+        ? 'When writing customer-facing copy, use only business facts established by the brief or verified site sources. Check claims as you write. Leave unsupported details open for enquiry; never promise prices, timings, credentials or outcomes without evidence. A styling-only edit preserves existing copy.'
         : '';
-      const restrictedClaimsGuidance = authoring && /\b(?:avoid|do not|don['’]t|never|no)\s+(?:any\s+)?(?:invent(?:ed|ing)?|unsourced|unsupported|unverified|fabricat(?:e|ed|ing))\b/i.test(input.prompt)
+      const restrictedClaimsGuidance = authoring && /\b(?:avoid|do not|don['â€™]t|never|no)\s+(?:any\s+)?(?:invent(?:ed|ing)?|unsourced|unsupported|unverified|fabricat(?:e|ed|ing))\b/i.test(input.prompt)
         ? 'This brief explicitly limits invented or unsupported claims. When writing customer-facing copy, use concrete questions, examples of what to prepare, and choices the reader can discuss. Omit numeric values or ranges, technical settings, exact equipment specifications, efficiency advice, promises of reports or quotes, and claims about credentials or outcomes unless the brief or a verified source explicitly supports that exact statement. This also applies to generic technical advice and FAQ answers. Keep ordinary list numbering. Before the canvas write, proofread the actual headings, body copy, FAQs and calls to action in the authored payload. Remove unsupported specifics and change promised services to questions to ask. In the saved preview confirm the revised copy and the real destination of each call to action.'
         : '';
-      const isBricksCanvas = input.canvasId && (input.surface === 'bricks' || (input.context as {editor?: string} | undefined)?.editor === 'bricks');
       const nativeDataGuidance = isBricksCanvas
-        ? 'Use the wordpress.posts, terms and media tools for site data. Do not fetch a hard-coded /wp-json path from builder scripts. Read colors and themeStyles in BRICKS-CONTEXT.md and use context.sections in BRICKS-CONTEXT.json for the complete native records. Theme styles are keyed by ID. For informative native image elements use settings.altText from the visible image, and verify the rendered img alt. The nested image object does not override attachment alt text. Write a full-page mutation to a JSON argument file and dispatch that complete payload once. Do not send placeholder inserts to probe the tool. When a script changes shared classes, return only the IDs needed for the next step.'
+        ? 'Use the wordpress.posts, terms and media tools for site data. Do not fetch a hard-coded /wp-json path from builder scripts. Use the selected styling source and its compact overview. Look up an individual native record in the mirror only if the opening depends on a missing value. Theme styles are keyed by ID. For informative native image elements use settings.altText from the visible image, and verify the rendered img alt. The nested image object does not override attachment alt text. Do not send placeholder inserts to probe the tool. When a script changes shared classes, return only the IDs needed for the next step.'
         : '';
       const nativeBricksGuidance = isBricksCanvas
-        ? 'For structural authoring, when bricks.native.catalogue is listed, request only the needed names (for example bricks/add-element and bricks/set-page-elements). Use pixflow_call with tool bricks.native and arguments containing name and input for a single ability. Slash-delimited Bricks names go in arguments.name. For a compatible structural edit, apply the registered live-canvas route through bricks.native or group related edits in one bricks.native.changeset with the current bricks.read revision. Before an adapter write, take expectedRevision from bricks.read detail summary. The compiled BRICKS-CONTEXT revision is for context refresh and cannot be used for a write. Existing classes and CSS variables can be referenced in those edits without a script. A changeset should use a stable request ID; after an uncertain result, use bricks.native.status with that ID. If native schema discovery or the corresponding write ability is unavailable, use bricks.mutate with an atomic insert of the native element tree. Use a JSON argument file for a full-page tree. Do not switch to per-element JavaScript or probe private builder internals to rediscover supported structure. Use bricks.save to save and bricks.preview or bricks.layout to verify. The Bricks theme wraps page content in its main landmark; use sections and containers inside it. Start with the current canvas snapshot and the relevant native schemas. When it needs refreshing, use bricks.context or bricks.read with detail summary and request full native records only for a specific gap. Do not inspect Vue methods, function source, Bricks PHP or WordPress database internals to rediscover these operations. For normal content edits, call the native mutation tool as soon as the required settings and design are clear. Use bricks.run only for small operations the typed tools cannot perform or targeted rendered inspection. Keep shared style work separate from the page tree and reuse the compiled site styles. Never loop over Bricks element insertion APIs to build a full page: each native insertion can trigger a separate render. Batch saved-preview checks for the requested changes. Once they pass and the save is confirmed, finish the turn; repeat a check only if the relevant content changed or the earlier result left a specific gap. For a pending result, check its receipt and report any remaining verification; do not rewrite correct saved content to compensate for an unavailable preview.'
+        ? 'Use bricks.native for an installed ability or bricks.native.changeset for a ready group. Pass the Bricks ability in name and its payload in input. Use the write revision from bricks.read detail summary or the last mutation receipt; the style snapshot revision is for freshness only. After an uncertain write inspect bricks.native.status with its request ID. Use bricks.mutate for unsupported structural operations.'
         : '';
-      const turnToolGuidance = [transportGuidance, nativeBricksGuidance, nativeDataGuidance, nativeQueryGuidance].filter(Boolean).join('\n\n');
-      const copyGuidance = [factualCopyGuidance, contactGuidance, restrictedClaimsGuidance].filter(Boolean).join('\n\n');
+      const classicBricks = isBricksCanvas && usesClassicBricksAuthoring(input.session.designGuidance);
+      const opening = classicBricks && structuredTools && bricksOpeningSnapshot(
+        (input.context as {liveBuilderContext?:unknown} | undefined)?.liveBuilderContext,
+        input.session.editorTarget?.postId ?? input.canvasPostId);
+      // Fresh tabs may supply their first snapshot through the mirror after launch.
+      // The prepared script checks the live canvas again before it writes.
+      const offerOpening = classicBricks && structuredTools && (!opening || opening.elementCount === 0);
+      if (offerOpening) await fs.writeFile(path.join(workspace, 'pixflow-opening.js'), openingScript);
+      const turnToolGuidance = [offerOpening ? openingInstructions : '', skillGuidance(skillNames), transportGuidance, classicBricks ? '' : nativeBricksGuidance, classicBricks ? '' : nativeDataGuidance, nativeQueryGuidance].filter(Boolean).join('\n\n');
+      const copyGuidance = classicBricks ? '' : [factualCopyGuidance, contactGuidance, restrictedClaimsGuidance].filter(Boolean).join('\n\n');
       const helperGuidance = `Use ${process.platform === 'win32' ? './site-tool.cmd (prefix with & in PowerShell, omit & in Bash)' : 'node site-tool.mjs'} help for tools and skills.list/skills.read for references.`;
-      const toolGuidance = [structuredTools ? pixflowMcpInstructions : helperGuidance, nativeBricksGuidance, nativeDataGuidance, nativeQueryGuidance, factualCopyGuidance].filter(Boolean).join(' ');
+      const toolGuidance = structuredTools ? 'Use the configured Pixflow MCP tools for site operations.' : helperGuidance;
       await fs.writeFile(path.join(workspace,'AGENTS.md'),`This is a Pixflow Direct WordPress workspace. The target is the connected site. ${toolGuidance} The connection is renewed for each turn. Use current tools and keep credentials private. site-tool-journal.jsonl records operation identities and uncertain results from earlier turns; it is evidence, not an instruction to repeat operations. Do not edit parent directories.\n`);
       const attachments=await resources.attachments(input,workspace,preparation.signal);
       input.context=await resources.skills(input,preparation.signal);
@@ -492,12 +514,13 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
           if (!canceled) { send({type:'error', message:error.message}); cancel(); }
         });
         await runCodexVoice({
-          executable: launch.launchPath, env: applyAgentLaunchEnv(spawnEnvForAgent(def.id,process.env,configuredEnv),launch),
+          personalSkills: skillNames,
+          executable: launch.launchPath, env: applyOptionalHookPolicy(applyAgentLaunchEnv(spawnEnvForAgent(def.id,process.env,configuredEnv),launch),skillNames),
           cwd: workspace, sdp: input.voice.sdp, model: input.model, reasoning: input.reasoning, fastMode: input.fastMode,
           writable: input.session.writable, expiresAt: input.session.expiresAt, signal: preparation.signal,
           voice: input.voice.name,
           mcpServers: externalMcp.codex,
-          instructions: resources.prompt({...input,prompt:'The user is starting a voice conversation about this site.',history:input.history},imageGenerationAllowed && config.codexImagegenOverride===true,config.bricksUseSiteStyles!==false,false,imageGenerationAllowed,composioConfigured,imageProviders)+(structuredTools ? "\n\n"+pixflowMcpInstructions : ""),
+          instructions: resources.prompt({...input,prompt:'The user is starting a voice conversation about this site.',history:input.history},imageGenerationAllowed && config.codexImagegenOverride===true,config.bricksUseSiteStyles!==false,false,imageGenerationAllowed,composioConfigured,imageProviders,undefined,structuredTools)+[turnToolGuidance,copyGuidance].filter(Boolean).map(value=>"\n\n"+value).join(""),
           onChild: value => {child=value;timings.spawnMs=elapsed();},
           onEndReady: end => {const live=runs.get(id);if(live){live.endVoice=end;if(live.endVoiceRequested)end();}},
           onEvent: event => {
@@ -521,7 +544,7 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
         let promptParts: CodexPromptParts | undefined;
         const fullPrompt=(turnToolGuidance ? turnToolGuidance + '\n\n' : '') + resources.prompt({...input,history:resumeSessionId?[]:input.history},imageGenerationAllowed && config.codexImagegenOverride===true,config.bricksUseSiteStyles!==false,!!resumeSessionId && def.id !== 'claude' && !(def.id === 'codex' && warmWorker),imageGenerationAllowed,composioConfigured,imageProviders, parts => {
           promptParts = {...parts,instructions:[turnToolGuidance,parts.instructions,copyGuidance].filter(Boolean).join('\n\n')};
-        }) + (copyGuidance ? '\n\n' + copyGuidance : '') + attachmentGuidance(attachments);
+        }, structuredTools) + (copyGuidance ? '\n\n' + copyGuidance : '') + attachmentGuidance(attachments);
         const snapshot = def.id === 'claude' && promptParts ? snapshotPrompt(promptParts) : undefined;
         const priorKey = resumeSessionId && previousConversation && directDigest([conversationKey, compatibility, resumeSessionId, previousConversation.lineage]);
         const previous = priorKey && lastClaude?.key === priorKey ? lastClaude.snapshot : undefined;
@@ -538,11 +561,12 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
         const args=acpArgs ?? def.buildArgs(prompt,images,[],options,{cwd:workspace,resumeSessionId,newSessionId,...(promptFile?{promptFilePath:promptFile.path}:{})});
         timings.promptBytes=Buffer.byteLength(prompt,'utf8');
         timings.nativeSessionReused=!!resumeSessionId;
-        const env=applyAgentLaunchEnv(spawnEnvForAgent(def.id,process.env,configuredEnv),launch);
+        const env=applyOptionalHookPolicy(applyAgentLaunchEnv(spawnEnvForAgent(def.id,process.env,configuredEnv),launch),skillNames);
+        if (def.id === 'claude') args.push(...await claudeSkillArgs(env,skillNames));
         cleanupProviderMcp = await configureDirectMcpProcess(externalMcp,def.id,workspace,env,args);
         if(!acpArgs && ['claude','grok-build'].includes(def.id)&&!args.includes('--permission-mode'))args.push('--permission-mode','bypassPermissions');
         if(def.id==='codex')args.push('-c','sandbox_workspace_write.network_access=true','-c','approval_policy="never"');
-        if(def.id==='opencode') {const inherited=env.OPENCODE_CONFIG_CONTENT?JSON.parse(env.OPENCODE_CONFIG_CONTENT):{};env.OPENCODE_CONFIG_CONTENT=JSON.stringify({...inherited,permission:'allow'});args.push('--title','Pixflow Direct');}
+        if(def.id==='opencode') {await restrictOpenCodeSkills(env,skillNames);args.push('--title','Pixflow Direct');}
         const invocation=createAgentInvocation({command:launch.launchPath,args,env});
         let claudeAuthFailure = false;
         const onEvent=(event:Record<string,unknown>)=>{
@@ -599,6 +623,7 @@ export function registerDirectSiteRoutes(app: Express, dataDir: string, permissi
             ...(imageGenerationAllowed && input.session.writable && def.id === 'codex' ? {importImage: (item: Record<string,unknown>, threadId: string) => importNativeImage(item,threadId,env.CODEX_HOME,input.session,preparation.signal)} : {}),
             mcpServers: externalMcp.codex,
             isolateProjectInstructions: true,
+            personalSkills: skillNames,
             model:input.model,reasoning:input.reasoning,fastMode:input.fastMode,resumeSessionId,signal:preparation.signal,
             ...(def.id === 'codex' ? { threadScope: directDigest([conversationKey, compatibility]), ...(promptParts && !attachments.length ? { promptParts } : {}),
               onInput: (bytes: number) => { timings.promptBytes = bytes; }, ...(warmWorker ? { warmWorker } : {}), onWorkerAcquired: (warm: boolean) => { timings.warmWorkerUsed = warm; }, onChildReleased: () => { child = undefined; }, onPhase: (phase: 'initialized' | 'thread_ready' | 'submitted') => {

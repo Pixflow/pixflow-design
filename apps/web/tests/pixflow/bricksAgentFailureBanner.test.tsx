@@ -113,3 +113,10 @@ it('does not turn a Bridge timeout into a CLI retry instruction', () => {
   const message='The Pixflow Design Bridge request timed out. Check Bridge status and rescan Local CLI.';
   expect(normalizePixflowBricksAgentFailureNotice(null,message)).toMatchObject({message,action:'rescan'});
 });
+
+it('identifies a canvas timeout before provider dispatch', () => {
+  const message = 'The editor connection timed out. Reconnecting without repeating edits.';
+  expect(normalizePixflowBricksAgentFailureNotice(null, message, 'claude')).toMatchObject({
+    code: 'EDITOR_TIMEOUT', title: 'Editor connection unavailable', message, action: 'retry',
+  });
+});

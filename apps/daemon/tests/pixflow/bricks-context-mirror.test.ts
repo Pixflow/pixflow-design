@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { bricksStartupContext } from '@open-design/contracts';
-import { startBricksContextMirror } from '../../src/pixflow/bricks-context-mirror.js';
+import { bricksStyleOverview, startBricksContextMirror } from '../../src/pixflow/bricks-context-mirror.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 it('loads full records for the same revision after a large catalogue uses a compact startup snapshot', async () => {
@@ -45,6 +45,7 @@ it('exposes searchable native records and clears them when the document is lost'
     const matches=(await fs.readFile(path.join(dir,'BRICKS-ELEMENTS.jsonl'),'utf8')).split('\n').filter(line=>line.includes('Studio'));
     expect(matches).toHaveLength(1);expect(JSON.parse(matches[0]!)).toEqual(elements[0]);
     expect(await fs.readFile(path.join(dir,'BRICKS-CONTEXT.md'),'utf8')).toContain('context.sections.elements');
+    expect(await fs.readFile(path.join(dir,'BRICKS-CONTEXT.md'),'utf8')).toContain('rg -F -e "literal" BRICKS-ELEMENTS.jsonl BRICKS-CLASSES.jsonl');
     expect(await fs.readFile(path.join(dir,'BRICKS-CONTEXT.md'),'utf8')).toContain('not a catalogue of available element types');
     resolve(Response.json({context:null,revision:'',connected:true,postId:12}));
     await vi.waitFor(async()=>expect(await fs.readFile(path.join(dir,'BRICKS-ELEMENTS.jsonl'),'utf8')).not.toContain('Studio'));
@@ -90,4 +91,23 @@ it('mirrors revisions, marks transport failure stale, and stops on run completio
     await vi.advanceTimersByTimeAsync(60000);
     expect(fetcher).toHaveBeenCalledTimes(2);
   } finally { await stop(); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+it('only maps unambiguous document colours from the active canvas', () => {
+  const session = { endpoint: 'https://site.invalid', expiresAt: 99, token: 'fixture', writable: true,
+    editorTarget: { builder: 'bricks' as const, postId: 12, canvasId: 'tab' },
+    designGuidance: { revision: 1, product: '', instructions: '', source: 'custom' as const, design: '#ABC and #123456' } };
+  const snapshot = { schemaVersion: 1, documentId: 'doc', revision: 1, postId: 12, status: 'ready', markdown: '',
+    sections: { elements: [], variables: [{name:'brand',value:'#abc'}, {name:'one',value:'#123456'}, {name:'two',value:'#123456'}] } };
+  expect(bricksStyleOverview(snapshot, session)?.documentColours).toEqual([{colour:'#abc',variable:'brand'},{colour:'#123456'}]);
+  expect(bricksStyleOverview({...snapshot,postId:13}, session)).toBeUndefined();
+  const profile = [{name:'ink',value:'#abc',category:'site'}, {name:'body',value:'#abc',category:'site'}, {name:'brand',value:'#123456',category:'site'}];
+  const other = {name:'historical',value:'#abc',category:'other'};
+  const fromProfiles = (variables: typeof profile) => bricksStyleOverview({...snapshot,sections:{variables}}, session)?.documentColours;
+  expect(fromProfiles([...profile,other])?.[0]).toEqual({colour:'#abc',matchingRoles:['ink','body']});
+  expect(fromProfiles([...profile,other,{...other,value:'#123456'}])?.[0]).toEqual({colour:'#abc'});
+  const {editorTarget, ...legacySession} = session;
+  expect(bricksStyleOverview(snapshot, legacySession, editorTarget.postId + 1)).toBeUndefined();
+  expect(bricksStyleOverview(snapshot, {...session,designGuidance:{...session.designGuidance,workflowOwnsStyling:true}})).toBeUndefined();
+  expect(bricksStyleOverview(snapshot, {...session,designGuidance:{...session.designGuidance,design:''}})?.source).toBe('Existing builder styles');
 });

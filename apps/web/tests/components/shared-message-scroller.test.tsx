@@ -41,6 +41,10 @@ it('uses one upstream controller and keeps persisted rows while loading earlier 
 
 it('initialises saved history only when it has arrived, with no legacy spacer', () => {
   const view = render(<Transcript historyLoading />);
+  const spinner = view.getByRole('status', { name: 'common.loading' });
+  expect(spinner.getAttribute('data-slot')).toBe('spinner');
+  expect(spinner.closest('.chat-log-wrap')).not.toBeNull();
+  expect(view.container.textContent).toBe('');
   expect(view.container.querySelector('[data-slot="message-scroller-viewport"]')).toBeNull();
   view.rerender(<Transcript />);
   expect(view.container.querySelector('[data-slot="message-scroller-viewport"]')).not.toBeNull();

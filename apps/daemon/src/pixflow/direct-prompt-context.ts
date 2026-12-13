@@ -5,7 +5,7 @@ export function snapshotPrompt(parts: CodexPromptParts) {
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   return {
     instructions: digest(parts.instructions),
-    context: Object.fromEntries(Object.entries(parts.browser).map(([key, value]) => [key, digest(JSON.stringify(value))])),
+    context: Object.fromEntries(Object.entries(parts.browser).filter(([, value]) => value !== undefined).map(([key, value]) => [key, digest(JSON.stringify(value))])),
   };
 }
 

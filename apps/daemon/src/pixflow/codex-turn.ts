@@ -1,3 +1,4 @@
+import { codexPersonalSkillSettings } from './provider-skill-policy.js';
 import { createAgentInvocation } from '../runtimes/invocation.js';
 import { assertCodexReasoningSupported, clampCodexReasoning } from '../runtimes/defs/shared.js';
 import { changedPrompt, snapshotPrompt } from './direct-prompt-context.js';
@@ -22,6 +23,7 @@ export async function runCodexTurn(options: {
   executable: string; env: NodeJS.ProcessEnv; cwd: string; prompt: string; images: string[];
   mcpServers?: CodexMcpServers | undefined;
   configArgs?: string[];
+  personalSkills?: string[];
   /** Direct-site scratch workspaces own AGENTS.md; ancestor repository guidance is unrelated. */
   isolateProjectInstructions?: boolean;
   runtimeWorkspaceRoots?: string[];
@@ -182,7 +184,12 @@ export async function runCodexTurn(options: {
       sandbox: codexNeedsDangerFullAccessSandbox(process.platform, options.env) ? 'danger-full-access' : 'workspace-write',
       config: { model_reasoning_effort: clampCodexReasoning(options.model, options.reasoning && options.reasoning !== 'default' ? options.reasoning : 'medium'), 'sandbox_workspace_write.network_access': true, ...(options.mcpServers ? { mcp_servers: options.mcpServers } : {}) },
     };
-    const settingsKey = createHash('sha256').update(JSON.stringify(settings)).digest('hex');
+    // An attached thread already has its effective skills. Only opening or restoring
+    // a native thread needs discovery; warm follow-ups go straight to turn/start.
+    const openSettings = async () => ({
+      ...settings, config: {...settings.config, ...await codexPersonalSkillSettings(call,options.cwd,options.personalSkills)},
+    });
+    const settingsKey = createHash('sha256').update(JSON.stringify([settings,options.personalSkills])).digest('hex');
     const prior = lease?.worker.attached;
     const attached = !!prior && prior.settings === settingsKey;
     if (prior && !attached) {
@@ -190,7 +197,7 @@ export async function runCodexTurn(options: {
       if (detached?.status !== 'unsubscribed') throw new Error('Could not reset the previous Codex thread settings.');
     }
     const thread = attached ? { thread: { id: prior.id } } : await call(options.resumeSessionId ? 'thread/resume' : 'thread/start', {
-      ...settings, ...(options.resumeSessionId ? { threadId: options.resumeSessionId, excludeTurns: true } : {}),
+      ...await openSettings(), ...(options.resumeSessionId ? { threadId: options.resumeSessionId, excludeTurns: true } : {}),
     }).catch((error: Error & {rejected?:boolean;rpcCode?:unknown}) => {
       // This boundary precedes turn/start, so no user work can have been accepted.
       if (options.resumeSessionId && error.rejected && (['thread_not_found','session_not_found'].includes(String(error.rpcCode))
@@ -217,7 +224,7 @@ export async function runCodexTurn(options: {
       // pre-admission rejection, never a transport error or a timed-out turn.
       if (!attached || !error.rejected || !(/^(?:thread not (?:loaded|found)|no rollout found for thread)\b/i.test(error.message)
         || ['thread_not_loaded', 'thread_not_found'].includes(error.rpcCode))) throw error;
-      const resumed = await call('thread/resume', { ...settings, threadId, excludeTurns: true });
+      const resumed = await call('thread/resume', { ...await openSettings(), threadId, excludeTurns: true });
       if (resumed.thread?.id !== threadId) throw new Error('Codex resumed an unexpected thread.');
       options.signal.throwIfAborted();
       options.onInput?.(Buffer.byteLength(options.prompt, 'utf8'), false);

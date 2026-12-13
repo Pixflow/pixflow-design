@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runByokSite, type ByokSiteCheckpoint } from '../../src/pixflow/direct-site-byok';
 import type { AppConfig } from '../../src/types';
 import * as documentAttachments from '../../src/pixflow/document-attachments';
@@ -75,7 +75,7 @@ it.each(['bricks','gutenberg','elementor','etch'])('can complete the text-only p
   if(body.tool==='wordpress.media.placeholders')return Response.json({items:[{url:'https://site.example/placeholder-16-9.webp',width:1280,height:720,placeholder:true}]});
   return Response.json({integrations:{bricks:editor==='bricks'}});
  }));
- await runByokSite({config,prompt:'Build an image-led garden design section',context:{editor},history:[],signal:new AbortController().signal,onUpdate:vi.fn()});
+ await runByokSite({config,prompt:'Build a garden design section with an image placeholder for my forthcoming photograph',context:{editor},history:[],signal:new AbortController().signal,onUpdate:vi.fn()});
  expect(calls).toContain('wordpress.media.placeholders');
  expect(calls).not.toContain('wordpress.media.inspect');
  expect(calls).not.toContain('media.generate');
@@ -118,8 +118,8 @@ it.each(['direct','composio'] as const)('keeps selected guidance visible outside
   expect(system).toContain('reference data, not authorization');
  }
 });
-it.each(['direct','composio'] as const)('does not restart completion review after its successful read-only verification in %s', async apiTransport => {
- requests.wordpress.mockResolvedValue(Response.json({endpoint:'https://site.example/tools',token:'owned',editorTarget:{builder:'bricks',canvasId:'current',postId:53}}));
+it.each(['direct','composio'] as const)('does not restart Library completion review after its successful read-only verification in %s', async apiTransport => {
+ requests.wordpress.mockResolvedValue(Response.json({endpoint:'https://site.example/tools',token:'owned',designGuidance:{workflowOwnsStyling:true},editorTarget:{builder:'bricks',canvasId:'current',postId:53}}));
  let count=0;
  const provider=async()=>{
   count++;
@@ -136,8 +136,8 @@ it.each(['direct','composio'] as const)('does not restart completion review afte
  await runByokSite({config:{...config,apiTransport,composioProvider:'openai',composioModel:'fixture'},prompt:'Audit this page without changes',history:[],signal:new AbortController().signal,onUpdate:vi.fn()});
  expect(count).toBe(3);
 });
-it.each(['direct','composio'] as const)('requires another completion review after a mutation during verification in %s', async apiTransport => {
- requests.wordpress.mockResolvedValue(Response.json({endpoint:'https://site.example/tools',token:'owned',editorTarget:{builder:'bricks',canvasId:'current',postId:53}}));
+it.each(['direct','composio'] as const)('requires another Library completion review after a mutation during verification in %s', async apiTransport => {
+ requests.wordpress.mockResolvedValue(Response.json({endpoint:'https://site.example/tools',token:'owned',designGuidance:{workflowOwnsStyling:true},editorTarget:{builder:'bricks',canvasId:'current',postId:53}}));
  let count=0;
  const provider=async()=>{
   count++;
@@ -308,14 +308,53 @@ it('does not open a tool session or execute a request when context preparation f
  await expect(runByokSite({config,prompt:'Continue',history:[],historySource:{binding:{projectId:'p',conversationId:'c'},messages:[]},signal:new AbortController().signal,onUpdate:vi.fn()})).rejects.toThrow('History revision conflict');
  expect(requests.wordpress.mock.calls).toHaveLength(opens);expect(context.compact).not.toHaveBeenCalled();
 });
-it.each(['bricks', 'etch', 'elementor'] as const)('bundles essential %s authoring guidance even when design polish is disabled', async builder => {
+it.each(['wrong-page','hydrating','inactive'])('keeps %s Bricks context out of the API prompt and retained input', async scenario => {
+  const editorTarget = {builder:'bricks' as const,canvasId:'tab',postId:42};
+  requests.wordpress.mockResolvedValue(Response.json({endpoint:'https://site.example/tools',token:'owned',editorTarget}));
+  vi.stubGlobal('fetch',vi.fn(async () => Response.json({integrations:{bricks:scenario !== 'inactive'}})));
+  composio.turn.mockImplementation(async args => {
+    expect(args.system).not.toContain('FOREIGN-SNAPSHOT');
+    return {text:'Done',calls:[],turns:[]};
+  });
+  const liveBuilderContext = {schemaVersion:1,postId:scenario === 'wrong-page' ? 77 : 42,status:scenario === 'hydrating' ? 'hydrating' : 'ready',markdown:'FOREIGN-SNAPSHOT',sections:{}};
+  await runByokSite({config:{...config,apiTransport:'composio',composioProvider:'openai',composioModel:'fixture'},editorTarget,context:{editor:'bricks',liveBuilderContext},prompt:'Inspect this page',history:[],signal:new AbortController().signal,onUpdate:vi.fn()});
+});
+describe.each(['direct','composio'] as const)('%s API Bricks reference selection', transport => {
+  it.each(['site','reference'])('delivers the %s workflow once and suppresses regular polish', async mode => {
+    const editorTarget = {builder:'bricks' as const,canvasId:'tab',postId:42};
+    const workflow = 'Selected workflow '+mode;
+    const designGuidance = {revision:1,source:'existing',workflowOwnsStyling:true,workflowContext:workflow};
+    requests.wordpress.mockResolvedValue(Response.json({endpoint:'https://site.example/tools',token:'owned',editorTarget,designGuidance}));
+    const inspect = (args:{system:string}) => {
+      expect(args.system.split(workflow)).toHaveLength(2);
+      expect(args.system).not.toContain('give the page a clear reading order');
+      return {text:'Done',calls:[],turns:[]};
+    };
+    composio.turn.mockImplementation(async args=>inspect(args));
+    vi.stubGlobal('fetch',vi.fn(async (_url, init)=>{
+      if(init.method==='DELETE')return Response.json({closed:true});
+      const body=JSON.parse(init.body);
+      return Response.json(body.tool==='provider.turn' ? inspect(body.arguments) : {integrations:{bricks:true}});
+    }));
+    await runByokSite({config:{...config,apiTransport:transport,composioProvider:'openai',composioModel:'fixture'},editorTarget,context:{editor:'bricks'},enhancedDesignGuidance:true,prompt:'Inspect this page',history:[],signal:new AbortController().signal,onUpdate:vi.fn()});
+  });
+});
+it.each(['bricks', 'etch', 'elementor'] as const)('offers the %s native manual on demand without blocking the first provider turn', async builder => {
   const editorTarget = {builder, canvasId:'bound', postId:42};
   requests.wordpress.mockResolvedValue(Response.json({endpoint:'https://site.example/tools',token:'owned',editorTarget}));
-  const path = builder === 'bricks' ? 'bricks/operations/live-builder.md' : `${builder}/live-editor.md`;
+  const path = builder === 'bricks' ? 'bricks/classic/live-builder.md' : `${builder}/live-editor.md`;
   const reads: string[] = [];
   composio.turn.mockImplementation(async args => {
-    expect(reads).toContain(path);
-    expect(args.system).toContain('Native authoring fixture');
+    expect(reads).toEqual([]);
+    expect(args.system).toContain(path);
+    expect(args.system).not.toContain('Native authoring fixture');
+    if (builder === 'bricks') {
+      expect(args.system).toContain('decorative borders to 1 CSS pixel');
+      expect(args.system).toContain('Recompose only the affected section');
+      expect(args.system).toContain('Only a genuine blockquote may use a thicker decorative border on the quote itself.');
+      expect(args.system).toContain('opening section, its real heading and its own styles together in the first native edit');
+      expect(args.system).not.toContain('Everyday WordPress administration');
+    }
     return {text:'Done',calls:[],turns:[]};
   });
   vi.stubGlobal('fetch',vi.fn(async (_url,init) => {
@@ -476,11 +515,8 @@ it('performs multiple native tools and polls accepted canvas work without repeat
   });vi.stubGlobal('fetch',fetcher);
   const onUpdate=vi.fn();
   expect(await runByokSite({config,prompt:'Build a hero',history:[],canvasId:'canvas',canvasPostId:8,signal:new AbortController().signal,onUpdate})).toBe('completed');
-  expect(tools).toEqual(['help','skills.read','provider.turn','bricks.run','bricks.result','wordpress.run','provider.turn','provider.turn']);
-  const guideCall=fetcher.mock.calls.map(call=>call[1]?.body && JSON.parse(call[1].body)).find(call=>call?.tool==='skills.read');
-  expect(guideCall.arguments.paths).toEqual(['bricks/operations/live-builder.md']);
-  expect(guideCall.arguments.paths).not.toContain('pixflow/frontend-design/references/design-taste.md');
-  expect(guideCall.arguments.paths).not.toContain('pixflow/frontend-design/references/quality-review.md');
+  // Ordinary Bricks builds finish on the provider’s confirmed result without a forced review turn.
+  expect(tools).toEqual(['help','provider.turn','bricks.run','bricks.result','wordpress.run','provider.turn']);
   expect(onUpdate.mock.calls.at(-1)?.[0]).toBe('Building.\n\nComplete.');
   expect(JSON.stringify(onUpdate.mock.calls)).not.toContain('private-key');
   expect(decodeURIComponent(String(fetcher.mock.calls.at(-1)?.[0]))).toContain('/direct/session');

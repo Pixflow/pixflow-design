@@ -111,10 +111,11 @@ describe('direct site agent connection', () => {
     const {stdout}=await promisify(execFile)(process.execPath,argv,{cwd:dir});
     const receipt=JSON.parse(stdout);
     expect(receipt.skillFiles).toHaveLength(2);
+    expect(receipt.hint).toContain("rg -n -g 'skill-reference-*.md' -e 'pattern' .");
     for(const [i,file] of receipt.skillFiles.entries()) {
       // macOS exposes /var through /private/var; compare filesystem identity.
       expect(await fs.realpath(path.dirname(file.localPath))).toBe(await fs.realpath(dir));
-      expect(path.basename(file.localPath)).toMatch(/^skill-reference-[a-f0-9-]+\.md$/);
+      expect(path.basename(file.localPath)).toBe('skill-reference-' + (i + 1) + '.md');
       expect(await fs.readFile(file.localPath,'utf8')).toBe(refs[i]!.content);
       expect(file.path).toBe(refs[i]!.path);
     }
@@ -212,7 +213,8 @@ describe('direct site agent connection', () => {
       expect(prompt).toContain('wordpress.media.inspect');
       expect(prompt).toContain('Without vision, skip autonomous library selection');
       expect(prompt).toContain('wordpress.media.placeholders');
-      expect(prompt).toContain('must not remove imagery');
+      if (builder === 'bricks') expect(prompt).toContain('Recompose only the affected section');
+      else expect(prompt).toContain('must not remove imagery');
       expect(prompt).toContain('Explicit placeholder requests override generation');
       expect(prompt).toContain('WordPress file paths belong to the connected server, not the local agent computer');
       expect(prompt).toContain('Claude Write requires file_path and content');
@@ -273,15 +275,6 @@ describe('direct site agent connection', () => {
     expect(prompt).toContain('Gutenberg native operations use argument files');
     expect(prompt).toContain('Local helper scripts that themselves use require belong in .cjs');
   });
-  it('directs Bricks agents to the versioned draft preview', () => {
-    const session = { endpoint: 'http://localhost/tools', token: 'fixture', writable: true, expiresAt: 0 };
-    const prompt = directSitePrompt({ agentId: 'codex', prompt: 'Change the heading', history: [], context: { editor: 'bricks' }, canvasId: 'tab', session });
-    expect(prompt).toContain('use bricks.preview or bricks.layout with the exact previewUrl returned by bricks.save');
-    expect(prompt).toContain('including its brx_version');
-    expect(prompt).not.toContain('Use browser.preview for actual screenshots');
-    const other = directSitePrompt({ agentId: 'codex', prompt: 'Change the heading', history: [], context: { editor: 'gutenberg' }, canvasId: 'tab', session });
-    expect(other).toContain('use browser.preview for the saved connected WordPress page or post');
-  });
   it('gives CLI agents a normal Pro availability result with the explanation link', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-pro-boundary-')); dirs.push(dir);
     const app = express(); app.use(express.json());
@@ -299,6 +292,24 @@ describe('direct site agent connection', () => {
     expect(prompt).toContain('treat it as a normal availability result');
     expect(prompt).toContain('learnMore label and URL as a Markdown link');
     expect(prompt).toContain('Never bypass an unavailable Pro tool');
+  });
+  it('keeps helper recovery recipes out of structured MCP prompts', () => {
+    const request = { agentId: 'codex', prompt: 'Rebuild Services', history: [], session: { endpoint: 'http://localhost/tools', token: 'fixture', writable: true, expiresAt: 0 } };
+    const fallback = directSitePrompt(request);
+    const structured = directSitePrompt(request, false, true, false, true, false, undefined, undefined, true);
+    expect(fallback).toContain('To read skills without shell JSON quoting');
+    expect(structured).not.toContain('To read skills without shell JSON quoting');
+    expect(structured).not.toContain('The examples below use PowerShell syntax');
+    expect(structured).toContain('site-connection.json private');
+    expect(structured).toContain('browser.preview');
+    expect(structured).toContain('media.generate');
+  });
+  it.each([false, true])('directs Bricks agents to the versioned preview in structured mode %s', (structured) => {
+    const request = { agentId: 'codex', prompt: 'Change the heading', history: [], context: { editor: 'bricks' }, canvasId: 'tab', session: { endpoint: 'http://localhost/tools', token: 'fixture', writable: true, expiresAt: 0 } };
+    const prompt = directSitePrompt(request, false, true, false, true, false, undefined, undefined, structured);
+    expect(prompt).toContain('use bricks.preview or bricks.layout with the exact previewUrl returned by bricks.save, including its brx_version');
+    expect(prompt).not.toContain('use browser.preview for the saved connected');
+    expect(prompt).not.toContain('use browser.preview with postId');
   });
   async function fixture(writable=false) {
     runner.writable=writable;
@@ -431,6 +442,8 @@ describe('direct site agent connection', () => {
     const output=await(await post('run-stream',{...request,agentId:'antigravity',prompt:'A complete request — café 日本語 '+ 'context '.repeat(5000)})).text();
     const events=output.trim().split('\n').map(line=>JSON.parse(line));
     const delivered=JSON.parse(events.filter(event=>event.type==='text_delta').map(event=>event.delta).join(''));
+    // The fixture CLI has no MCP registration and must retain its helper instructions.
+    expect(delivered.prompt).toContain('To read skills without shell JSON quoting');
     expect(delivered).toEqual({prompt:runner.prompts[0],stdin:''});
     expect(output).toContain(exit === 0 ? '"outcome":"answered"' : '"outcome":"failed"');
     const file=String(runner.contexts[0]?.promptFilePath);
@@ -455,11 +468,11 @@ describe('direct site agent connection', () => {
     await (await post('run-stream',{...request,mode:undefined,prompt:brief})).text();
     const prompt=runner.prompts[0] ?? '';
     if (writable) {
-      expect(prompt).toContain(brief+'\n\nBefore building a page, identify the business facts');
+      expect(prompt).toContain(brief+'\n\nWhen writing customer-facing copy, use only business facts');
       expect(prompt).toContain('label it with what readers can actually do there');
       expect(prompt).not.toContain('This brief explicitly limits invented or unsupported claims.');
     } else {
-      expect(prompt).not.toContain('Before building a page, identify the business facts');
+      expect(prompt).not.toContain('When writing customer-facing copy, use only business facts');
     }
   });
 
@@ -515,11 +528,20 @@ describe('direct site agent connection', () => {
     expect(output).toContain('generated.png');
     expect(imageFallback).toHaveBeenCalledWith(expect.objectContaining({prompt:'A jellyfish'}));
   });
-  it('returns an honest placeholder fallback when generation cannot complete', async()=>{
+  it.each(['bricks', 'gutenberg'])('returns the active %s media policy when generation cannot complete', async editor => {
     runner.imageGeneration=true;imageFallback.mockRejectedValueOnce(new Error('No native imagegen available.'));
     runner.script=`for await(const chunk of process.stdin) {};const fs=await import('node:fs/promises');const c=JSON.parse(await fs.readFile('site-connection.json','utf8'));const r=await fetch(c.imageEndpoint,{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body:JSON.stringify({prompt:'A jellyfish'})});console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(await r.json())}}));`;
-    const {request,post}=await fixture(true);const output=await(await post('run-stream',request)).text();
-    expect(output).toContain('wordpress.media.placeholders');expect(output).toContain('No native imagegen available.');
+    const {request, post} = await fixture(true);
+    const response = await post('run-stream', {...request, context: {editor}});
+    const output = await response.text();
+    expect(output).toContain('No native imagegen available.');
+    if (editor === 'bricks') {
+      expect(output).toContain('Recompose only the affected section');
+      expect(output).toContain('Only use wordpress.media.placeholders for an explicitly requested placeholder');
+      expect(output).not.toContain('For layout imagery use wordpress.media.placeholders');
+    } else {
+      expect(output).toContain('For layout imagery use wordpress.media.placeholders');
+    }
     expect(output).not.toContain('pixflowGeneratedMedia');
   });
 
@@ -544,8 +566,11 @@ describe('direct site agent connection', () => {
     const {request}=await fixture(true);
     const prompt=directSitePrompt({...request,surface:'bricks',canvasId:'canvas',prompt:'Build a studio hero'});
     expect(prompt).not.toContain('save when requested');
-    expect(prompt).toContain('A build or edit request includes saving the completed work');
-    expect(prompt).toContain('preserve the page publication status');
+    expect(prompt).not.toContain('persist a compact plan');
+    expect(prompt).toContain('bricks.native.changeset');
+    expect(prompt).toContain('bricks.run');
+    expect(prompt).toContain('Save completed work with bricks.save unless asked to leave it unsaved');
+    expect(prompt).toContain('Keep publication status unchanged');
   });
 
   it('keeps guidance in compatible follow-ups and removes it after disabling', async () => {
@@ -868,8 +893,13 @@ describe('direct site agent connection', () => {
     await fs.writeFile(path.join(dir, 'late.json'), JSON.stringify({args:{label:'Late file'},response:'value'}));
     await run(process.execPath, ['site-tool.mjs', 'bricks.run', '--code-file', 'build.js', '@late.json', '--output', 'late-result.json'], {cwd:dir});
     expect(calls.at(-1)).toEqual({tool:'bricks.run',arguments:{args:{label:'Late file'},response:'value',code,canvasId:'canvas',expectedPostId:12}});
+    await fs.writeFile(path.join(dir, 'build-args.json'), JSON.stringify({response:'value'}));
+    await run(process.execPath, ['site-tool.mjs','bricks.run','build-args.json','--code-file','build.js'], {cwd:dir});
+    expect(calls.at(-1)).toEqual({tool:'bricks.run',arguments:{code,response:'value',canvasId:'canvas',expectedPostId:12}});
     const sent=calls.length;
     for(const flags of [
+      ['site-connection.json','--code-file','build.js'],
+      ['build-args.json','--code-file','build.js','@late.json'],
       ['@late.json','--code-file','build.js','@late.json'],
       ['--code-file','build.js','@late.json','--response','full'],
       ['--code-file','build.js','--response','full','@late.json'],
@@ -942,7 +972,7 @@ describe('direct site agent connection', () => {
     const context = await directSkillContext(input,new AbortController().signal);
     const prompt = directSitePrompt({...input,context});
     expect(prompt).toContain('bricks/elements/leaves/query-loop.md');
-    expect(prompt).toContain('You may use other skills and online research whenever useful');
+    expect(prompt).toContain('Use other installed Pixflow skills and online research when relevant');
     expect(await directSkillContext({...input,session:{...input.session,endpoint:url+'/missing'}},new AbortController().signal)).toEqual(input.context);
   });
   it('replays a continued run after its browser reloads without spawning it again', async () => {
@@ -1003,6 +1033,15 @@ describe('direct site agent connection', () => {
     }
     expect(directSitePrompt(input, true, true, false, true)).toContain(process.platform === 'win32' ? 'site-tool.cmd media.generate' : 'site-tool.mjs media.generate');
   });
+  it.each(['codex', 'claude'])('supplies the decorative border limit to %s in both Bricks styling modes', agentId => {
+    const input = { agentId, canvasId: 'canvas', prompt: 'Build a page', history: [], session: { endpoint: 'https://example.test', token: 'test', writable: true, expiresAt: 0 } };
+    for (const bricksUseSiteStyles of [true, false]) {
+      const prompt = directSitePrompt({ ...input, bricksUseSiteStyles }, false, true, false, true, false, [], undefined, true);
+      expect(prompt).toContain('decorative borders to 1 CSS pixel');
+      expect(prompt).toContain('Only a genuine blockquote may use a thicker decorative border on the quote itself.');
+      expect(prompt).toContain('focus outlines');
+    }
+  });
   it('keeps classes in both styling modes and applies explicit choices over saved defaults', () => {
     const input = { agentId: 'codex', canvasId: 'canvas', prompt: 'Build a section', history: [], session: { endpoint: 'https://example.test', token: 'test', expiresAt: 9999999999, writable: true } };
     expect(directSitePrompt(input)).toContain('Design styling: Use site styles');
@@ -1018,6 +1057,28 @@ describe('direct site agent connection', () => {
     expect(custom).toContain('not element IDs');
     expect(custom).toContain('Design styling: Custom styling');
     expect(directSitePrompt({ ...input, bricksUseSiteStyles: true }, false, false)).toContain('Design styling: Use site styles');
+  });
+  it.each([false,true])('keeps the Bricks helper examples in the selected workflow (Library %s)', library => {
+    const designGuidance = {revision:1,source:'existing' as const,product:'',instructions:'',workflowOwnsStyling:library};
+    const input = {agentId:'codex',canvasId:'tab',prompt:'Build here',history:[],session:{endpoint:'https://site.example',token:'fixture',expiresAt:0,writable:true,designGuidance}};
+    const prompt = directSitePrompt(input);
+    expect(prompt).not.toContain('send it via the configured MCP tool');
+    expect(prompt).not.toContain(library ? 'bricks/classic/live-builder.md' : 'bricks/operations/live-builder.md');
+  });
+  it.each(['regular','site','reference'])('preserves %s workflow ownership across transports and follow-ups', mode => {
+    const workflow = mode === 'regular' ? '' : 'Pinned Library selection: '+mode;
+    const input = {agentId:'codex',canvasId:'tab',prompt:'Build here',history:[],session:{
+      endpoint:'https://site.example',token:'fixture',expiresAt:0,writable:true,
+      designGuidance:{revision:1,source:'existing' as const,product:'',instructions:'',workflowOwnsStyling:!!workflow,workflowContext:workflow},
+    }};
+    for (const mcp of [false,true]) for (const resume of [false,true]) for (const generation of [false,true]) {
+      const prompt=directSitePrompt(input,false,true,resume,generation,false,[],undefined,mcp);
+      if(workflow) expect(prompt.split(workflow)).toHaveLength(2);
+      else expect(prompt).not.toContain('Pinned Library');
+      if(!generation) expect(prompt).not.toContain('then authorised media.generate');
+      if(!mcp) expect(prompt).not.toContain('send it via the configured MCP tool');
+      if(mcp) expect(prompt).not.toContain('Work through site-tool.mjs');
+    }
   });
   it('binds the CLI helper to its canvas and waits for acknowledgment without replaying edits', async () => {
     const calls: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
@@ -1040,6 +1101,16 @@ describe('direct site agent connection', () => {
     expect(await response.text()).toContain('"ok":true');
     expect(calls).toEqual([{ tool: 'bricks.context', arguments: { canvasId: 'tab-1', revision: '' } }, { tool: 'bricks.mutate', arguments: { canvasId: 'tab-1' } }, { tool: 'bricks.result', arguments: { commandId: 'cmd' } }]);
   });
+  it('does not poll Bricks or teach its query workflow on an Elementor canvas', async () => {
+    const {request, post} = await fixture(true);
+    runner.script = answerScript;
+    const response = await post('run-stream', {...request, context:{editor:'elementor'}, canvasId:'elementor-target', prompt:'Change the query'});
+    expect(await response.text()).toContain('"ok":true');
+    expect(runner.prompts[0]).toContain('live Elementor editor');
+    expect(runner.prompts[0]).not.toContain('For ordinary Bricks queries');
+    const cwd = String(runner.contexts[0]?.cwd);
+    expect(await fs.readdir(cwd)).not.toContain('BRICKS-CONTEXT.md');
+  });
   it('omits Bricks construction guidance for an inactive integration, including resumed turns', () => {
     const input = { agentId: 'codex', prompt: 'Review my WordPress site', history: [], enhancedDesignGuidance: true,
       context: { bricksIntegrationActive: false }, session: { endpoint: 'https://example.test/tools', token: 'unused', writable: true, expiresAt: 0 } };
@@ -1052,11 +1123,31 @@ describe('direct site agent connection', () => {
   });
   it.each(['bricks', 'etch', 'elementor'])('routes design polish to the active %s editor, including follow-ups', editor => {
     const input = { agentId: 'codex', prompt: 'Improve this page', history: [], enhancedDesignGuidance: true, canvasId: 'legacy', context: { editor, bricksIntegrationActive: true, etchIntegrationActive: true, elementorIntegrationActive: true }, session: { endpoint: 'https://example.test/tools', token: 'unused', writable: true, expiresAt: 0 } };
-    const path = editor === 'bricks' ? 'bricks/workflows/enhanced-design.md' : `${editor}/design-polish.md`;
-    Object.assign(input.session, {designGuidance:{revision:0,source:'existing',product:'',instructions:'',extension:{instructions:path,commands:{}}}});
+    const path = editor === 'bricks' ? 'give the page a clear reading order' : `${editor}/design-polish.md`;
+    Object.assign(input.session, {designGuidance:{revision:0,source:'existing',product:'',instructions:'',extension:{instructions:editor === 'bricks' ? 'Generic design extension' : path,commands:{}}}});
     expect(directSitePrompt(input)).toContain(path);
     expect(directSitePrompt(input, false, true, true)).toContain(path);
     expect(directSitePrompt({ ...input, enhancedDesignGuidance: false })).not.toContain(path);
+  });
+  it.each(['codex', 'claude'])('keeps one section fallback for %s across Bricks transports and resumed chats', agentId => {
+    const input = { agentId, canvasId: 'canvas', prompt: 'Build a visitor page', history: [], context: {editor: 'bricks'}, session: {endpoint:'https://site.example/tools',token:'fixture',writable:true,expiresAt:0} };
+    for (const structured of [true, false]) for (const resumed of [true, false]) {
+      const prompt = directSitePrompt(input, false, true, resumed, true, false, [], undefined, structured);
+      expect(prompt.split('Recompose only the affected section')).toHaveLength(2);
+      expect(prompt).toContain('Only use wordpress.media.placeholders for an explicitly requested placeholder');
+      expect(prompt).not.toMatch(/then wordpress\.media\.placeholders|status:unavailable, use wordpress\.media\.placeholders/);
+    }
+  });
+  it('keeps the section fallback on a Free Bricks site without offering image generation', () => {
+    const input = {
+      agentId: 'claude', prompt: 'Build a visitor page', history: [],
+      context: {editor: 'bricks'},
+      session: {endpoint: 'https://site.example/tools', token: 'fixture', writable: true, expiresAt: 0},
+    };
+    const prompt = directSitePrompt(input, false, true, false, false);
+    expect(prompt).toContain('Recompose only the affected section');
+    expect(prompt).toContain('Pixflow image generation requires Pro');
+    expect(prompt).not.toContain('try authorised media.generate');
   });
   it.each(['codex','claude','grok','cursor'])('exposes the shared generation fallback for %s', agentId => {
     const input = {agentId,prompt:'Build an image-led page',history:[],session:{endpoint:'https://site.example/tools',token:'',writable:true,expiresAt:0}};

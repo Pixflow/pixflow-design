@@ -1,5 +1,6 @@
 // @ts-nocheck
-import { PIXFLOW_MCP_NAME, stagePixflowMcp, supportsPixflowMcp, pixflowMcpInstructions } from './pixflow/structured-tools.js';
+import { turnSkills, skillGuidance, applyOptionalHookPolicy, claudeSkillArgs, restrictOpenCodeSkills } from './pixflow/provider-skill-policy.js';
+import { PIXFLOW_MCP_NAME, stagePixflowMcp, supportsPixflowMcp } from './pixflow/structured-tools.js';
 import { directMcpConfiguration, configureDirectMcpProcess, withPixflowTools } from './pixflow/direct-site-mcp.js';
 import { createAgentInvocation } from './runtimes/invocation.js';
 import { resolveRuntimeReasoning } from './runtimes/claude-models.js';
@@ -7651,7 +7652,7 @@ export async function startServer({
     if (!def) return directWarmWorker.select();
     const configured = agentCliEnvForAgent(prefs.agentCliEnv, def.id);
     const launch = resolveAgentLaunch(def, configured);
-    directWarmWorker.select(launch.launchPath ? { executable:launch.launchPath, env:applyAgentLaunchEnv(spawnEnvForAgent(def.id,process.env,configured),launch) } : undefined);
+    directWarmWorker.select(launch.launchPath ? { executable:launch.launchPath, env:applyOptionalHookPolicy(applyAgentLaunchEnv(spawnEnvForAgent(def.id,process.env,configured),launch),[]) } : undefined);
   };
   selectWarmWorker(readAppConfigSync(RUNTIME_DATA_DIR));
   const stopDirectHistoryRetention = registerDirectSiteRunRoutes(app, RUNTIME_DATA_DIR, requireLocalDaemonRequest, db, PROJECT_ROOT, directWarmWorker);
@@ -16485,17 +16486,17 @@ export async function startServer({
     let workspaceStructuredTools;
     let workspaceToolsDirectory;
     if (run.workspaceBuilderSession) {
-      const staged = await stageWorkspaceBuilderHelper(RUNTIME_DATA_DIR, run.workspaceBuilderSession);
+      const structured = supportsPixflowMcp(def.id, def.streamFormat);
+      const staged = await stageWorkspaceBuilderHelper(RUNTIME_DATA_DIR, run.workspaceBuilderSession, structured);
       if (run.cancelRequested || ['succeeded', 'failed', 'canceled'].includes(run.status)) { await staged.cleanup(); throw new Error('Workspace run was cancelled before handoff tools were ready.'); }
       const previousFinalize = run.onFinalize;
       run.onFinalize = () => { previousFinalize?.(); void staged.cleanup().catch(() => undefined); };
       workspaceBuilderPrompt = staged.prompt;
       workspaceDiscovery = staged.discovery;
-      if (supportsPixflowMcp(def.id, def.streamFormat)) {
+      if (structured) {
         const helper = JSON.parse(staged.discovery).helper.replace(/\.cmd$/, '.mjs');
         workspaceStructuredTools = await stagePixflowMcp(helper,'workspace');
         workspaceToolsDirectory = path.dirname(helper);
-        workspaceBuilderPrompt += '\n\n' + pixflowMcpInstructions;
       }
 
     }
@@ -16787,7 +16788,9 @@ export async function startServer({
       safeImages,
       amrStagedImages,
     );
+    const personalSkills = turnSkills(currentPrompt ?? message, [...(Array.isArray(skillIds) ? skillIds : []),skillId]);
     const composed = [
+      skillGuidance(personalSkills) + '\n\n',
       instructionPrompt
         ? `# Instructions (read first)\n\n${formOverride}${instructionPrompt}${cwdHint}${linkedDirsHint}${ECHO_GUARD}\n\n---\n`
         : cwdHint
@@ -17559,6 +17562,7 @@ export async function startServer({
           newSessionId: agentResumeCtx.newSessionId,
         },
       );
+      if (def.id === 'claude') args.push(...await claudeSkillArgs({...process.env,...configuredAgentEnv}, personalSkills));
     } catch (err) {
       cleanupPromptFile();
       throw err;
@@ -17866,7 +17870,7 @@ export async function startServer({
       return design.runs.finish(run, 'failed', 1, null);
     }
     const configuredAgentSpawnEnv = createDaemonDataDirConfiguredAgentEnv(configuredAgentEnv);
-    const agentSpawnEnv = spawnEnvForAgent(
+    const agentSpawnEnv = applyOptionalHookPolicy(spawnEnvForAgent(
       def.id,
       {
         ...createAgentRuntimeEnv(process.env, daemonUrl, toolTokenGrant),
@@ -17875,7 +17879,7 @@ export async function startServer({
       configuredAgentSpawnEnv,
       undefined,
       { resolvedBin: agentLaunch.selectedPath },
-    );
+    ), personalSkills);
     if (workspaceDiscovery) agentSpawnEnv.PIXFLOW_WORKSPACE_DISCOVERY = workspaceDiscovery;
     else delete agentSpawnEnv.PIXFLOW_WORKSPACE_DISCOVERY;
     if (def.id === 'amr') {
@@ -17971,6 +17975,7 @@ export async function startServer({
           : {}),
       }, agentLaunch);
       spawnedAgentEnv = env;
+      if (def.id === 'opencode') await restrictOpenCodeSkills(env,personalSkills);
       const workspaceMcp = workspaceStructuredTools
         ? withPixflowTools(directMcpConfiguration(def.id, enabledExternalMcp, oauthTokensForSpawn), workspaceStructuredTools.server) : undefined;
       if (workspaceMcp) {
@@ -17993,6 +17998,7 @@ export async function startServer({
       if (def.id === 'codex' && run.workspaceBuilderSession) {
         const nativeController = new AbortController();
         nativeWorkspaceRun = startWorkspaceCodex({
+          personalSkills,
           executable: agentLaunch.launchPath, env, cwd: effectiveCwd, prompt: composed, images: agentImagePaths,
           ...(workspaceMcp ? {mcpServers:workspaceMcp.codex} : {}),
           configArgs: codexAppServerConfigArgs(args), model: safeModel ?? undefined, reasoning: safeReasoning ?? undefined,

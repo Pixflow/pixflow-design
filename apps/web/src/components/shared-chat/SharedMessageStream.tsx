@@ -3,6 +3,8 @@ import type {
   MutableRefObject,
   ReactNode,
 } from 'react';
+import { LoaderIcon } from 'lucide-react';
+import styles from '../WorkspaceLoading.module.css';
 import { Icon } from '../Icon';
 import type { Dict } from '../../i18n/types';
 
@@ -23,7 +25,6 @@ export function SharedMessageStream({
   guidanceNode,
   scrollToLatestLabel,
   jumpToLatestLabel,
-  loadingLabel,
   t,
 }: {
   scrollSessionKey?: string | null;
@@ -37,10 +38,9 @@ export function SharedMessageStream({
   guidanceNode?: ReactNode;
   scrollToLatestLabel: string;
   jumpToLatestLabel: string;
-  loadingLabel?: string;
   t: TranslateFn;
 }) {
-  if (historyLoading) return <SharedChatConversationLoading t={t} label={loadingLabel} />;
+  if (historyLoading) return <div className="chat-log-wrap"><SharedChatConversationLoading t={t}/></div>;
   return (
     <MessageScrollerProvider key={scrollSessionKey} autoScroll defaultScrollPosition="end">
       <MessageScroller className="chat-log-wrap">
@@ -49,7 +49,7 @@ export function SharedMessageStream({
           aria-busy={loading} aria-label={jumpToLatestLabel}>
           <MessageScrollerContent>
             {emptyState && <ChatTranscriptItem messageId="empty">{emptyState}</ChatTranscriptItem>}{rows}
-            {loading ? <ChatTranscriptItem messageId="preparing"><SharedChatConversationLoading t={t} label={loadingLabel} /></ChatTranscriptItem> : null}
+            {loading ? <ChatTranscriptItem messageId="preparing"><SharedChatConversationLoading t={t} /></ChatTranscriptItem> : null}
             {errorNode && <ChatTranscriptItem messageId="error">{errorNode}</ChatTranscriptItem>}
             {guidanceNode && <ChatTranscriptItem messageId="guidance">{guidanceNode}</ChatTranscriptItem>}
           </MessageScrollerContent>
@@ -64,20 +64,9 @@ export function SharedMessageStream({
   );
 }
 
-export function SharedChatConversationLoading({ t, label }: { t: TranslateFn; label?: string }) {
-  return (
-    <div className="chat-loading-state" role="status" aria-live="polite">
-      <span className="chat-loading-mark" aria-hidden>
-        <span />
-        <span />
-        <span />
-      </span>
-      <span className="chat-loading-copy">{label || t('common.loading')}</span>
-      <span className="chat-loading-lines" aria-hidden>
-        <span />
-        <span />
-        <span />
-      </span>
-    </div>
-  );
+function SharedChatConversationLoading({ t }: { t: TranslateFn }) {
+  return <div className="chat-loading-state">
+    <LoaderIcon data-slot="spinner" role="status" aria-label={t('common.loading')}
+      className={styles.spinner} size={20}/>
+  </div>;
 }

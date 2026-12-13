@@ -28,6 +28,20 @@ describe('shared Codex image fallback',()=>{
     await expect(generateCodexFallback({executable:'codex',env:{},prompt:'Image',signal:controller.signal,importImage:vi.fn()},run)).rejects.toThrow();
     expect(run).not.toHaveBeenCalled();
   });
+  it('distinguishes the image deadline from the user stopping the parent run', async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    try {
+      await expect(generateCodexFallback({
+        executable: 'codex', env: {}, prompt: 'Image', signal: new AbortController().signal, importImage: vi.fn(),
+      }, async () => {
+        deadline.abort(new DOMException('The operation timed out', 'TimeoutError'));
+        throw new Error('Stopped.');
+      })).rejects.toThrow('timed out after 4 minutes');
+    } finally {
+      timeout.mockRestore();
+    }
+  });
   it('cancels an active image child with its parent and cleans up',async()=>{
     const controller=new AbortController();let cwd='';
     const imported=vi.fn();

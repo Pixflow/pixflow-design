@@ -137,6 +137,13 @@ final class DirectSkillCatalog
             if (!$paths && SkillAccess::entry($originalId) !== null && !SkillAccess::skill_allowed(['id' => $originalId])) $mention['error'] = SkillAccess::unavailable_message($originalId);
             $mentions[] = $mention;
         }
+        if (!empty($args['ids'])) {
+            $matchedPaths = [];
+            foreach ($mentions as $mention) {
+                foreach ($mention['paths'] as $path) $matchedPaths[$path] = true;
+            }
+            $entries = array_values(array_filter($entries, static fn(array $entry): bool => isset($matchedPaths[$entry['path']])));
+        }
         $query = trim((string) ($args['query'] ?? ''));
         if ($query !== '') {
             // Search words independently: skill IDs and paths use separators,

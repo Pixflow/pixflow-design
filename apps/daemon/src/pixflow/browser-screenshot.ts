@@ -242,7 +242,7 @@ function normalizeViewport(viewport: PixflowVisualCaptureViewport): PixflowVisua
   const id = String(viewport.id || '').trim().replace(/[^a-z0-9_-]+/gi, '-').slice(0, 48);
   const width = Math.round(Number(viewport.width));
   const height = Math.round(Number(viewport.height));
-  const scrollPosition = viewport.scrollPosition || 'top';
+  const scrollPosition = viewport.scrollPosition ?? 'top';
   if (!id) throw new Error('Every visual capture viewport needs an id.');
   if (!Number.isFinite(width) || width < MIN_VIEWPORT_EDGE || width > MAX_VIEWPORT_EDGE) {
     throw new Error(`Viewport ${id} width must be between ${MIN_VIEWPORT_EDGE} and ${MAX_VIEWPORT_EDGE}px.`);
@@ -250,8 +250,10 @@ function normalizeViewport(viewport: PixflowVisualCaptureViewport): PixflowVisua
   if (!Number.isFinite(height) || height < MIN_VIEWPORT_EDGE || height > MAX_VIEWPORT_EDGE) {
     throw new Error(`Viewport ${id} height must be between ${MIN_VIEWPORT_EDGE} and ${MAX_VIEWPORT_EDGE}px.`);
   }
-  if (!['top', 'middle', 'bottom'].includes(scrollPosition)) {
-    throw new Error(`Viewport ${id} scrollPosition must be top, middle, or bottom.`);
+  if (typeof scrollPosition === 'number'
+    ? !Number.isSafeInteger(scrollPosition) || scrollPosition < 0
+    : !['top', 'middle', 'bottom'].includes(scrollPosition)) {
+    throw new Error(`Viewport ${id} scrollPosition must be top, middle, bottom, or a nonnegative pixel offset.`);
   }
   return { id, width, height, scrollPosition, ...(viewport.actions ? { actions: viewport.actions } : {}) };
 }
@@ -378,7 +380,7 @@ async function runExactViewportCapture(
       await waitForPixflowReferenceTransientUi(page);
     }
     await stabilizePixflowCaptureVideos(page);
-    await positionPixflowCapturePage(page, viewport.scrollPosition || 'top', waitMs);
+    await positionPixflowCapturePage(page, viewport.scrollPosition ?? 'top', waitMs);
     if (reducedMotion === 'no-preference') {
       // Scroll before settling the authored runtimes: Webflow IX2, GSAP
       // ScrollTrigger, and Lottie commonly start only after their section
@@ -830,11 +832,11 @@ async function positionPixflowCapturePage(
   scrollPosition: NonNullable<PixflowVisualCaptureViewport['scrollPosition']>,
   waitMs: number,
 ): Promise<void> {
-  const fraction = scrollPosition === 'bottom' ? 1 : scrollPosition === 'middle' ? 0.5 : 0;
-  await page.evaluate(
-    `window.scrollTo(0, Math.round(Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight) * ${fraction}))`,
-  );
-  const settleMs = fraction > 0
+  const maximum = 'Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)';
+  const position = typeof scrollPosition === 'number' ? `Math.min(${scrollPosition}, ${maximum})`
+    : scrollPosition === 'bottom' ? maximum : scrollPosition === 'middle' ? `Math.round(${maximum} / 2)` : '0';
+  await page.evaluate(`window.scrollTo(0, ${position})`);
+  const settleMs = scrollPosition !== 'top' && scrollPosition !== 0
     ? Math.max(SCROLLED_VIEWPORT_SETTLE_MINIMUM_MS, Math.min(waitMs, SCROLLED_VIEWPORT_SETTLE_MAXIMUM_MS))
     : 100;
   // Scrolling is itself the load boundary for Bricks lazy images and entrance
@@ -1416,7 +1418,7 @@ export async function capturePixflowBrowserScreenshots(
           viewport: viewport.id,
           width: viewport.width,
           height: viewport.height,
-          scrollPosition: viewport.scrollPosition || 'top',
+          scrollPosition: viewport.scrollPosition ?? 'top',
           mimeType: 'image/png',
           base64: bytes.toString('base64'),
           sha256: createHash('sha256').update(bytes).digest('hex'),

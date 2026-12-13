@@ -44,6 +44,40 @@ final class DesignImages
             }
         }
         if (!$size || !in_array($mime, ['image/jpeg','image/png','image/webp','image/gif'], true) || $size[0]*$size[1]>32000000 || filesize($file)>8000000) return new \WP_Error('media_inspection_limit', 'This image exceeds the inspection limits or has an unsupported format. Use a smaller library image or a placeholder.', ['status'=>422]);
+        // A PNG inspection copy opens in native viewers on Windows even without a WebP codec.
+        // Prefer WordPress's proportional derivative to decoding a large original into PHP memory.
+        if ($mime === 'image/webp' && function_exists('imagecreatefromwebp') && function_exists('imagepng')) {
+            $source = $file;
+            $metadata = wp_get_attachment_metadata($id);
+            $name = $metadata['sizes']['medium_large']['file'] ?? null;
+            if (is_string($name) && basename($name) === $name && !str_contains($name, chr(92))) {
+                $candidate = realpath(dirname($file).'/'.$name);
+                if ($candidate && is_file($candidate) && is_readable($candidate) && str_starts_with(wp_normalize_path($candidate), rtrim(wp_normalize_path($root), '/').'/')) {
+                    $dims = wp_getimagesize($candidate);
+                    if ($dims && $dims[0] > 0 && $dims[1] > 0 && abs(($dims[0]/$dims[1])/($size[0]/$size[1])-1) <= 0.02 && wp_get_image_mime($candidate) === 'image/webp') $source = $candidate;
+                }
+            }
+            $dims = wp_getimagesize($source);
+            if ($dims && max($dims[0], $dims[1]) <= 2048 && filesize($source) <= 8000000) {
+                $image = @imagecreatefromwebp($source);
+                if ($image !== false) {
+                    $scale = min(1, 768 / max($dims[0], $dims[1]));
+                    $width = max(1, (int) round($dims[0] * $scale));
+                    $height = max(1, (int) round($dims[1] * $scale));
+                    $canvas = imagecreatetruecolor($width, $height);
+                    imagealphablending($canvas, false);
+                    imagesavealpha($canvas, true);
+                    if (imagecopyresampled($canvas, $image, 0, 0, 0, 0, $width, $height, $dims[0], $dims[1])) {
+                        ob_start();
+                        try {
+                            $ok = imagepng($canvas);
+                            $png = ob_get_contents();
+                        } finally { ob_end_clean(); }
+                        if ($ok && is_string($png) && $png !== '') return ['attachmentId'=>$id, 'url'=>wp_get_attachment_url($id), 'width'=>$width, 'height'=>$height, 'mimeType'=>'image/png', 'preview'=>true, 'content'=>base64_encode($png)];
+                    }
+                }
+            }
+        }
         $bytes = file_get_contents($file, false, null, 0, 8000001);
         if ($bytes === false || $bytes === '' || strlen($bytes)>8000000) return new \WP_Error('media_unavailable', 'The image could not be read within the inspection limit.', ['status'=>422]);
         return ['attachmentId'=>$id, 'url'=>wp_get_attachment_url($id), 'width'=>$size[0], 'height'=>$size[1], 'mimeType'=>$mime, 'preview'=>$preview, 'content'=>base64_encode($bytes)];

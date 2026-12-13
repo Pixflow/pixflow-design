@@ -34,6 +34,10 @@ foreach ($policy['skills'] as $entry) {
         foreach ($mentions as $mention) check(count($mention['paths']) > 0, 'Old mention resolves');
     }
 }
+$missing = $catalog->call('skills.list', ['ids'=>['unknown-bricks-form']]);
+check($missing['paths'] === [] && $missing['skills'] === [] && $missing['mentions'][0]['paths'] === [], 'Unknown mention returns a small miss instead of the entire catalogue');
+$scoped = $catalog->call('skills.list', ['ids'=>['agent-browser']]);
+check($scoped['paths'] !== [] && $scoped['paths'] === $scoped['mentions'][0]['paths'], 'Explicit mention only returns matching entries');
 $list = $catalog->call('skills.list', []);
 $search = $catalog->call('skills.list', ['query'=>'gutenberg wordpress']);
 check(in_array('wp-admin/gutenberg/SKILL.md', $search['paths'], true), 'Multi-word skill search matches terms across path and title');

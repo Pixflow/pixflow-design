@@ -24,7 +24,13 @@ export async function importNativeImage(item: Record<string, unknown>, threadId:
     headers:{Authorization:'Bearer '+session.token,'Content-Type':'application/json',Origin:new URL(session.endpoint).origin},
     body:JSON.stringify({tool:'media.import',arguments:{contentBase64:encoded,mimeType:'image/'+format,
       filename:'generated-image.'+format,title:'Generated image',source:'generated'}})});
-  if (!response.ok) throw new Error('WordPress declined the generated image (HTTP '+response.status+').');
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null);
+    if (failure && typeof failure === 'object' && 'code' in failure && failure.code === 'pixflow_media_compression_failed') {
+      throw new Error('WordPress could not compress the generated image. Enable a WebP-capable WordPress image editor (GD or Imagick), then import the existing image without generating it again.');
+    }
+    throw new Error('WordPress declined the generated image (HTTP '+response.status+').');
+  }
   const value: unknown = await response.json();
   if (!value || typeof value !== 'object') throw new Error('Invalid WordPress Media receipt.');
   const media = value as Record<string, unknown>;

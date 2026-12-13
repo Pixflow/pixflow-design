@@ -15,7 +15,7 @@ export function PlanCard({ input, runStreaming, onDismiss }: {
   const steps = parseTodoWriteInput(input);
   const [expanded, setExpanded] = useState<boolean | null>(null);
   if (!steps.length) return null;
-  const plan = input && typeof input === 'object' ? input as {title?: unknown; summary?: unknown} : {};
+  const plan = input && typeof input === 'object' ? input as {title?: unknown} : {};
   const completed = steps.filter(step => step.status === 'completed').length;
   const running = runStreaming && steps.some(step => step.status === 'in_progress');
   return <Trace className={styles.plan} data-trace-kind="plan">
@@ -32,7 +32,6 @@ export function PlanCard({ input, runStreaming, onDismiss }: {
           ? <Button variant="subtle" onClick={onDismiss} title={t('tool.todosDismiss')}>{t('tool.todosDone')}</Button> : null}
       </div>
       <TraceCollapsibleContent keepMounted>
-        {typeof plan.summary === 'string' && plan.summary ? <p className={styles.summary}>{plan.summary}</p> : null}
         <Trace role="list" className={styles.steps}>
           {steps.map((step, index) => {
             const active = step.status === 'in_progress' && runStreaming;

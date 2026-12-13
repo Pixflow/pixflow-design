@@ -55,14 +55,16 @@ it('reuses only the matching attached thread and sends changed and removed conte
       if (msg.method === 'turn/start') {
         emit({ id: msg.id, result: { turn: { id: 'turn' } } });
         emit({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'completed' } } });
-      } else emit({ id: msg.id, result: { thread: { id: 'thread' } } });
+      } else if (msg.method === 'skills/list') emit({ id: msg.id, result: {data:[{skills:[]}]} });
+      else if (msg.method === 'config/read') emit({ id: msg.id, result: {config:{}} });
+      else emit({ id: msg.id, result: { thread: { id: 'thread' } } });
     });
   });
   pool.select(launch);
   try {
     const run = (resumeSessionId: string | null, browser: Record<string, unknown>) => runCodexTurn({
       ...launch, warmWorker: pool, isolateProjectInstructions: true, threadScope: 'site-user-chat',
-      cwd: 'test', images: [], resumeSessionId, prompt: 'full request',
+      cwd: 'test', images: [], personalSkills:[], resumeSessionId, prompt: 'full request',
       promptParts: { instructions: 'fixed guidance', browser, request: 'follow-up' },
       signal: new AbortController().signal, onChild: vi.fn(), onEvent: vi.fn(), onSteerReady: vi.fn(),
     });
@@ -70,6 +72,8 @@ it('reuses only the matching attached thread and sends changed and removed conte
     await run('thread', { title: 'B', locale: 'en' });
     await run('thread', { title: 'B', locale: 'en' });
     expect(requests.filter(r => r.method.startsWith('thread/')).map(r => r.method)).toEqual(['thread/start']);
+    expect(requests.filter(r => r.method === 'skills/list')).toHaveLength(1);
+    expect(requests.filter(r => r.method === 'config/read')).toHaveLength(1);
     const inputs = requests.filter(r => r.method === 'turn/start').map(r => r.params.input[0].text);
     expect(inputs).toEqual(['full request', 'Current browser context changes: {"changes":{"title":"B"},"removed":["selection"]}\n\nfollow-up', 'follow-up']);
   } finally { pool.select(); }

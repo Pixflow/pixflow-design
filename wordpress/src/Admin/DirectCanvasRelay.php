@@ -30,6 +30,35 @@ final class DirectCanvasRelay
         wp_cache_delete('notoptions', 'options');
     }
 
+    private function removeOwnedSlot(string $key, mixed $value): bool
+    {
+        global $wpdb;
+        $removed = $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $key, maybe_serialize($value)));
+        if ($removed !== 1) return false;
+        $this->forgetCachedSlot($key);
+        return true;
+    }
+
+    /** A native save can write site-wide styles even when two tabs edit different pages. */
+    private function sharedSaveSlot(array $command): ?string
+    {
+        if (empty($command['tool'])) return null;
+        return $command['tool'] === \PixflowDesign\WordPress\Modules\BuilderIntegrations::get($this->builder, 'sharedSaveCommand')
+            ? $this->prefix() . 'shared_save' : null;
+    }
+
+    private function reserveSharedSave(string $key, array $command): bool
+    {
+        $held = $this->readSlot($key);
+        if ($held !== false) {
+            if (!is_array($held) || ($held['expiresAt'] ?? 0) >= time()) return false;
+            if (!$this->removeOwnedSlot($key, $held)) return false;
+        }
+        // Leave time for an already delivered native save to acknowledge,
+        // including when the tab disappears just before the command expires.
+        return $this->reserve($key, ['id' => $command['id'], 'expiresAt' => time() + 65]);
+    }
+
     /** Mailbox coordination must observe SQL reservations, never a stale option cache.
      * A concurrent absent get_option() may repopulate notoptions after reserve()
      * invalidates it. Positive cache entries can likewise outlive CAS completion.
@@ -85,7 +114,7 @@ final class DirectCanvasRelay
             delete_option($this->key($resumeId) . '_context');
             $command = $this->readSlot($this->key($resumeId) . '_command');
             if (!$hasCompletion && is_array($command) && ($this->readSlot($this->claimedKey($resumeId, $command['id'])) || $this->readSlot($this->key($resumeId) . '_command_claimed') === $command['id'])) {
-                $this->complete($resumeId, $command['id'], ['ok' => false, 'error' => 'The builder reloaded before delivering the result. Inspect the current state before retrying; the operation may have happened.']);
+                $this->complete($resumeId, $command['id'], ['ok' => false, 'error' => 'The builder reloaded before delivering the result. Inspect the current state before retrying; the operation may have happened.'], false);
             }
             return ['canvasId' => $resumeId, 'postId' => $postId];
         }
@@ -202,7 +231,7 @@ final class DirectCanvasRelay
         $command = $this->readSlot($key);
         if (!is_array($command)) return ['command' => null] + $metadata;
         if (!get_transient($command['sessionKey']) || $command['expiresAt'] < time()) {
-            $this->complete($id, $command['id'], ['ok' => false, 'error' => 'The live command expired or its session ended; inspect the canvas before retrying.']);
+            $this->complete($id, $command['id'], ['ok' => false, 'error' => 'The live command expired or its session ended; inspect the canvas before retrying.'], false);
             return ['command' => null] + $metadata;
         }
         // Already dispatched work retains its real outcome if access expires mid-flight.
@@ -222,6 +251,12 @@ final class DirectCanvasRelay
         // A lost poll response never replays a mutation. The caller will see a
         // timeout with an explicit uncertain outcome instead of a duplicate edit.
         if ($this->readSlot($key . '_claimed') === $command['id'] || !$this->reserve($this->claimedKey($id, $command['id']), $command['id'])) return ['command' => null] + $metadata;
+        $sharedSave = $this->sharedSaveSlot($command);
+        if ($sharedSave !== null && !$this->reserveSharedSave($sharedSave, $command)) {
+            // Nothing was delivered. A later normal poll can claim this command.
+            $this->removeOwnedSlot($this->claimedKey($id, $command['id']), $command['id']);
+            return ['command' => null] + $metadata;
+        }
         $enrich = \PixflowDesign\WordPress\Modules\BuilderIntegrations::get($this->builder, 'prepareCommand');
         if ($enrich) $command = $enrich($command);
         $scope = hash('sha256', $command['sessionKey']);
@@ -245,17 +280,19 @@ final class DirectCanvasRelay
             'revision' => $revision, 'connected' => $connected, 'postId' => $canvas['postId']];
     }
 
-    public function complete(string $id, string $commandId, array $result): array
+    public function complete(string $id, string $commandId, array $result, bool $browserAcknowledged = true): array
     {
         $this->canvas($id);
         $key = $this->key($id) . '_command';
         $command = $this->readSlot($key);
         if (!is_array($command) || !hash_equals($command['id'], $commandId)) return ['accepted' => false];
         // A delayed duplicate completion must never remove a newer command.
-        global $wpdb;
-        $removed = $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $key, maybe_serialize($command)));
-        if ($removed !== 1) return ['accepted' => false];
-        $this->forgetCachedSlot($key);
+        if (!$this->removeOwnedSlot($key, $command)) return ['accepted' => false];
+        $sharedSave = $this->sharedSaveSlot($command);
+        if ($browserAcknowledged && $sharedSave !== null) {
+            $held = $this->readSlot($sharedSave);
+            if (is_array($held) && $held['id'] === $commandId) $this->removeOwnedSlot($sharedSave, $held);
+        }
         set_transient('pixflow_canvas_result_' . $commandId, ['sessionKey' => $command['sessionKey'],
             'userId' => get_current_user_id(), 'blogId' => get_current_blog_id(), 'value' => $result], 3600);
         // Retain the per-command claim until this canvas closes. A poll that
@@ -337,7 +374,7 @@ final class DirectCanvasRelay
     {
         $this->canvas($id);
         $command = $this->readSlot($this->key($id) . '_command');
-        if (is_array($command)) $this->complete($id, $command['id'], ['ok' => false, 'error' => 'The builder disconnected. Inspect the canvas before retrying.']);
+        if (is_array($command)) $this->complete($id, $command['id'], ['ok' => false, 'error' => 'The builder disconnected. Inspect the canvas before retrying.'], false);
         delete_option($this->key($id));
         delete_option($this->key($id) . '_context');
         delete_option($this->key($id) . '_departed');

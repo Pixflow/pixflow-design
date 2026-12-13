@@ -2,7 +2,7 @@
   id: string;
   width: number;
   height: number;
-  scrollPosition?: 'top' | 'middle' | 'bottom';
+  scrollPosition?: 'top' | 'middle' | 'bottom' | number;
   /** Agent-selected interaction states, applied in order before the screenshot. */
   actions?: PixflowVisualCaptureAction[];
 };
@@ -210,7 +210,7 @@ export type PixflowVisualCaptureResult = {
   viewport: string;
   width: number;
   height: number;
-  scrollPosition?: 'top' | 'middle' | 'bottom';
+  scrollPosition?: 'top' | 'middle' | 'bottom' | number;
   mimeType: 'image/png';
   base64: string;
   sha256: string;

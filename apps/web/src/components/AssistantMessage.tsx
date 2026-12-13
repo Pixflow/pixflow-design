@@ -3,6 +3,7 @@ import { CodeBlock, CodeBlockHeader, CodeBlockTitle, CodeBlockContent } from './
 import { getPixflowWordPressConfig } from '../pixflow/wordpress-context';
 import { ChatMediaAttachment } from './chat/ChatMediaAttachment';
 import { Message, MessageContent, MessageHeader, MessageFooter } from './chat/Message';
+import { PlanCard } from './chat/Plan';
 import { Sources } from './chat/Sources';
 import { citationSource } from './chat/InlineCitation';
 import { Trace, TraceLine, TraceIcon, TraceTitle, TraceDescription, TraceCollapsible, TraceCollapsibleTrigger, TraceCollapsibleContent } from './chat/Trace';
@@ -256,6 +257,7 @@ interface Props {
   // ChatPane renders the canonical conversation-level TodoWrite card as its
   // own row, while this message strips TodoWrite tool groups to avoid a
   // duplicate per-message card.
+  savedPlanInput?: unknown;
   showConversationTodoCard?: boolean;
   conversationTodoInput?: unknown | null;
   conversationUnfinishedTodos?: TodoItem[] | null;
@@ -328,6 +330,7 @@ interface Props {
 const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'message',
   'streaming',
+  'savedPlanInput',
   'showConversationTodoCard',
   'conversationTodoInput',
   'conversationUnfinishedTodos',
@@ -387,6 +390,7 @@ function AssistantMessageImpl({
   message,
   streaming,
   liveToolInput,
+  savedPlanInput,
   showConversationTodoCard = false,
   conversationTodoInput = null,
   conversationUnfinishedTodos = null,
@@ -848,6 +852,7 @@ function AssistantMessageImpl({
             onRequestOpenFile={onRequestOpenFile}
           />
         ) : null}
+        {savedPlanInput != null && <PlanCard input={savedPlanInput} runStreaming={streaming} runSucceeded={message.runStatus === 'succeeded'} />}
         {showCompletionRow ? (
           <MessageFooter className="assistant-completion-row">
             {showFeedback ? (

@@ -9,7 +9,7 @@ import type { Dict } from '../../src/i18n/types';
 import type { ChatMessage } from '../../src/types';
 
 vi.mock('../../src/components/AssistantMessage', () => ({
-  AssistantMessage: ({ message, projectId, streaming, nextUserContent, footerAction, conversationUnfinishedTodos }: { projectId?: string; message: ChatMessage; streaming: boolean; nextUserContent?: string; footerAction?: ReactNode; conversationUnfinishedTodos?: unknown[] | null }) => (
+  AssistantMessage: ({ message, projectId, streaming, nextUserContent, footerAction, savedPlanInput, conversationUnfinishedTodos }: { savedPlanInput?: unknown; projectId?: string; message: ChatMessage; streaming: boolean; nextUserContent?: string; footerAction?: ReactNode; conversationUnfinishedTodos?: unknown[] | null }) => (
     <article
       className="msg assistant"
       data-testid={`assistant-${message.id}`}
@@ -21,6 +21,7 @@ vi.mock('../../src/components/AssistantMessage', () => ({
       data-unfinished={JSON.stringify(conversationUnfinishedTodos ?? [])}
     >
       {message.content}
+      {savedPlanInput ? <span data-testid="plan-before-footer" /> : null}
       {footerAction}
     </article>
   ),
@@ -39,11 +40,24 @@ const translations: Partial<Record<keyof Dict, string>> = {
 const t = (key: keyof Dict) => translations[key] ?? key;
 
 describe('SharedChatRows', () => {
+  it('shows a host preview when its receipt arrives during a running reply', () => {
+    const reply: ChatMessage = { id: 'build', role: 'assistant', content: 'Building', runStatus: 'running' };
+    const preview = (message: ChatMessage) => message.events?.some(event => event.kind === 'tool_result')
+      ? <aside>Responsive target</aside>
+      : null;
+    const view = render(<SharedChatRows t={t} paneStreaming messages={[reply]} afterAssistantMessage={preview} />);
+    expect(screen.queryByText('Responsive target')).toBeNull();
+    const receipt: ChatMessage = { ...reply, events: [{ kind: 'tool_result', toolUseId: 'target', content: 'ready', isError: false }] };
+    view.rerender(<SharedChatRows t={t} paneStreaming messages={[receipt]} afterAssistantMessage={preview} />);
+    expect(screen.getByText('Responsive target')).toBeTruthy();
+    expect(screen.getByTestId('assistant-build').getAttribute('data-streaming')).toBe('true');
+  });
   it('keeps the actual reply active when a durable plan follows it', () => {
     render(<SharedChatRows t={t} paneStreaming messages={[
       {id:'reply',role:'assistant',content:'Planning',runStatus:'running'},
       {id:'pixflow-saved-plan',role:'assistant',content:'',events:[{kind:'tool_use',id:'plan',name:'TodoWrite',input:{savedPlanRevision:1,todos:[{content:'Build after approval',status:'pending'}]}}]},
     ]} />);
+    expect(screen.getByTestId('assistant-reply').contains(screen.getByTestId('plan-before-footer'))).toBe(true);
     expect(screen.getByTestId('assistant-reply').getAttribute('data-streaming')).toBe('true');
     expect(screen.getByTestId('assistant-reply').getAttribute('data-unfinished')).toBe('[]');
   });
@@ -56,7 +70,7 @@ describe('SharedChatRows', () => {
     expect(view.container.querySelector('.op-todo, .todo-list, .todo-item')).toBeNull();
     expect(screen.getAllByRole('listitem')).toHaveLength(3);
     expect(screen.getByText('Build service page')).toBeTruthy();
-    expect(screen.getByText('Approved service outline')).toBeTruthy();
+    expect(screen.queryByText('Approved service outline')).toBeNull();
     expect(screen.getByText('1/3')).toBeTruthy();
     expect(screen.queryByTestId('assistant-pixflow-saved-plan')).toBeNull();
   });

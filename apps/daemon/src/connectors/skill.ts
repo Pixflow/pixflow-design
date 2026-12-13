@@ -39,8 +39,8 @@ function renderComposioSkill(remoteReferences: boolean, wordpress: boolean): str
       wordpress ? '## Composio guidance (enabled on the WordPress site)' : '## Composio guidance (enabled on the connected Pixflow Bridge)',
       'Pixflow already uses Composio Platform. ' + (wordpress ? 'WordPress owns the project key, account selections and permissions; the Bridge does not manage Composio. ' : 'Its project key is saved privately in the Bridge. ') + 'This is not first-time setup: do not install a second CLI, provision projects, request or read credentials, change identity, or add an MCP server to bypass the existing connection.',
       'Use only connector tools actually exposed to this run and their live schemas. A configured project key does not mean any app is connected or that this run has connector execution access. If no connector tool is available, explain that limitation; do not claim to have read account data or call Composio directly with stored credentials. Connect apps through Pixflow Settings → Connectors when the user requests it. Sending messages, modifying remote data or granting access requires the user’s authorization.',
-      `Official upstream skill, revision ${COMPOSIO_SKILL_REVISION}. Load the linked references only when relevant.`,
-      body,
+      `Official upstream skill, revision ${COMPOSIO_SKILL_REVISION}. Consult detailed guidance only for a connector task.`,
+      remoteReferences ? body : `For a connector-specific question, consult ${path.join(skillRoot, 'composio', 'SKILL.md').replaceAll('\\', '/')} as needed.`,
     ].join('\n\n');
   } catch { return ''; }
 }

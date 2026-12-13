@@ -79,6 +79,7 @@ export function SharedChatRows({
   onContinueRemainingTasks,
   onOpenQuestions,
   footerActionForMessage,
+  afterAssistantMessage,
   assistantPropsForMessage,
   t,
 }: {
@@ -97,6 +98,7 @@ export function SharedChatRows({
   onContinueRemainingTasks?: (message: SharedChatInputMessage, todos: TodoItem[]) => void;
   onOpenQuestions?: (request?: QuestionFormOpenRequest) => void;
   footerActionForMessage?: (message: SharedChatInputMessage) => ReactNode;
+  afterAssistantMessage?: (message: ChatMessage) => ReactNode;
   assistantPropsForMessage?: (message: ChatMessage) => Partial<ComponentProps<typeof AssistantMessage>>;
   t: TranslateFn;
 }) {
@@ -202,7 +204,7 @@ export function SharedChatRows({
         }
 
         const semanticPreflightPending = semanticPreflightPendingIds.has(message.id) && streaming;
-        if (message.id === 'pixflow-saved-plan') return (
+        if (message.id === 'pixflow-saved-plan') return lastAssistantId ? null : (
           <ChatTranscriptItem key={message.id} messageId={message.id}>
             <PlanCard input={conversationTodoInput} runStreaming={paneStreaming} runSucceeded={false} />
           </ChatTranscriptItem>
@@ -220,6 +222,7 @@ export function SharedChatRows({
               projectFileNames={projectFileNames}
               isLast={renderedMessage.id === lastAssistantId}
               liveToolInput={streaming ? liveToolInput : undefined}
+              savedPlanInput={isLastAssistant && todoOwnerAssistantId === 'pixflow-saved-plan' ? conversationTodoInput : undefined}
               showConversationTodoCard={renderedMessage.id === todoOwnerAssistantId}
               conversationTodoInput={renderedMessage.id === todoOwnerAssistantId ? conversationTodoInput : null}
               conversationUnfinishedTodos={renderedMessage.id === lastAssistantId ? conversationUnfinishedTodos : null}
@@ -231,6 +234,7 @@ export function SharedChatRows({
               {...assistantPropsForMessage?.(renderedMessage)}
               projectId={renderedMessage.historyOrigin?.projectId ?? projectId}
             />
+            {afterAssistantMessage?.(renderedMessage)}
           </ChatTranscriptItem>
         );
       })}

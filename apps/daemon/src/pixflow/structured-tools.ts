@@ -9,7 +9,7 @@ export const supportsPixflowMcp = (agent: string, streamFormat?: string) =>
   streamFormat === 'acp-json-rpc' ||
   ['codex', 'claude', 'opencode', 'mimo', 'grok-build', 'antigravity', 'cursor-agent', 'qwen', 'qoder', 'copilot'].includes(agent);
 export type PixflowMcpCommand = { command: string; args: string[] };
-export const pixflowMcpInstructions = 'Use the connected pixflow_builtin MCP server for Pixflow operations. Its site tools are pixflow_tools (pass up to 12 exact schema names in tools) and pixflow_call (dispatch by tool name and arguments). Resolve slash-delimited names with pixflow_tools before invoking them as native WordPress abilities. In Workspace use the dedicated builder destinations, handoff and handoff status tools. Reuse tool schemas and skill references already read in this run. Oversized results include resultId and readPaths: use pixflow_result_read with exact paths instead of shell-parsing provider transcripts or rerunning the original operation. Result IDs belong to this run; after reconnecting, obtain current state rather than guessing an old ID. Native command helpers remain a compatibility fallback if structured tools are unavailable before dispatch. Never replay a failed or interrupted write through another transport; inspect the operation receipt, builder result or handoff status first. A tool session-ended error means use the current run tools, not saved credentials.';
+export const pixflowMcpInstructions = 'Use the connected pixflow_builtin MCP server for Pixflow operations. Its site tools are pixflow_tools (pass up to 12 exact schema names in tools) and pixflow_call (dispatch by tool name and arguments). Resolve slash-delimited names with pixflow_tools before invoking them as native WordPress abilities. Reuse tool schemas and skill references already read in this run. Oversized results include resultId and readPaths: use pixflow_result_read with exact paths instead of shell-parsing provider transcripts or rerunning the original operation. Result IDs belong to this run; after reconnecting, obtain current state rather than guessing an old ID. Native command helpers remain a compatibility fallback if structured tools are unavailable before dispatch. Never replay a failed or interrupted write through another transport; inspect the operation receipt, builder result or handoff status first. A tool session-ended error means use the current run tools, not saved credentials.';
 
 /** Run-local stdio compatibility output. Tool implementation stays in the helper
  * module; importing it performs no operation and exposes no credentials. */
@@ -35,7 +35,7 @@ const tools = workspace ? [
  {name:'pixflow_tools',description:'Discover the connected site tools. Use tools to get several named schemas in one request, or tool for just one. Discovery never executes a named tool.',inputSchema:schema({tool:{type:'string'},tools:{type:'array',items:{type:'string'},minItems:1,maxItems:12}})},
  {name:'pixflow_call',description:'Call an existing Pixflow site tool. For large inputs write a run-local JSON argument file or, for a script tool, a run-local code file. Current WordPress permissions apply. Inspect uncertain results before retrying writes.',inputSchema:{...schema({tool:{type:'string'},arguments:{type:'object'},argumentFile:{type:'string',description:'JSON filename or absolute path inside this run instead of inline arguments'},codeFile:{type:'string',description:'JS or PHP filename or absolute path inside this run for a script tool'}}),required:['tool']}}
 ];
-if(!workspace)tools.push({name:'pixflow_result_read',description:'Read a complete stored tool result without shell commands. Use the returned resultId, path array of exact keys/indexes and optional nextOffset. Reads never repeat the original site operation.',inputSchema:{...schema({resultId:{type:'string'},path:{type:'array',items:{anyOf:[{type:'string'},{type:'integer'}]}},offset:{type:'integer',minimum:0}}),required:['resultId']}});
+if(!workspace)tools.push({name:'pixflow_result_read',description:'Read a stored result by ID and optional path of exact keys or indexes. Use nextCall to continue the same value at the next offset. Reads never repeat the original site operation.',inputSchema:{...schema({resultId:{type:'string'},path:{type:'array',items:{anyOf:[{type:'string'},{type:'integer'}]}},offset:{type:'integer',minimum:0}}),required:['resultId']}});
 tools.push(
  {name:'pixflow_plan_read',description:'Read the durable plan bound to this chat. Use after reload, recovery or handoff.',inputSchema:schema({})},
  {name:'pixflow_plan_update',description:'Save a full plan and verified progress. Read first and retain stable step IDs. Revision conflicts require rereading.',inputSchema:{...schema({id:{type:'string'},title:{type:'string'},summary:{type:'string'},revision:{type:'integer',minimum:0},steps:{type:'array',minItems:1,maxItems:40,items:{type:'object',properties:{id:{type:'string'},content:{type:'string'},status:{type:'string',enum:['pending','in_progress','completed','stopped']}},required:['id','content','status'],additionalProperties:false}}}),required:['id','title','summary','revision','steps']}}
@@ -79,7 +79,8 @@ const isToolName = value => typeof value==='string' && /^[a-z][a-z0-9_.-]{0,127}
 const isAbilityName = value => typeof value==='string' && value.length<=128 && /^[a-z][a-z0-9_-]*[/][a-z][a-z0-9_-]*$/i.test(value);
 const abilityHint = 'Only invoke names returned under abilities. Use pixflow_call with tool: "ability.call" and name and input inside arguments. An unavailable name may belong to a different MCP server. For native Bricks operations and guidance use the bricks.* tools and skills.read.';
 function selectSchemas(catalogue,names,single) {
- if(!names || catalogue?.ok===false) return catalogue;
+ if(catalogue?.ok===false) return catalogue;
+ if(!names) return {ok:true,tools:Object.keys({...catalogue.tools,...catalogue.localTools}).sort(),hint:'Request exact schemas together with pixflow_tools({tools:[...]}) when needed.'};
  const schemas={...catalogue.tools,...catalogue.localTools};
  if(single && Object.hasOwn(schemas,single))return {ok:true,tool:single,arguments:schemas[single]};
  const available=names.filter(name=>Object.hasOwn(schemas,name));
@@ -126,7 +127,11 @@ async function handle(q) {
    try {
     const current=JSON.parse(await readFile(new URL('./site-connection.json',import.meta.url),'utf8'));
     if(createHash('sha256').update(JSON.stringify(current)).digest('hex')!==binding)throw new Error('This result belongs to an ended tool session. Read current state through the current run tools.');
-    return reply(q.id,{content:[{type:'text',text:JSON.stringify(results.read(args))}]});
+    const page=results.read(args);
+    if(page.nextOffset!==null) {
+     page.nextCall={tool:'pixflow_result_read',arguments:{resultId:page.resultId,path:page.path,offset:page.nextOffset}};
+    }
+    return reply(q.id,{content:[{type:'text',text:JSON.stringify(page)}]});
    }
    catch(error) { return reply(q.id,failed(error.message)); }
   }
@@ -172,7 +177,6 @@ async function handle(q) {
      const { content, ...info } = reference;
      return { ...info, localPath };
     });
-    result.hint = 'Read each localPath for the complete Markdown. The reference path is a site catalogue identifier, not a local path. Reuse these files for this run.';
    }
   }
   // Authorized site tools may return bounded reference images. Never repeat their
@@ -180,18 +184,46 @@ async function handle(q) {
   const images=[];
   if(name==='pixflow_call' && Array.isArray(result?.images)) {
    for(const image of result.images.slice(0,3)) {
-    if(image?.mimeType!=='image/webp' || typeof image.data!=='string' || image.data.length>5_400_000)continue;
+    if(!['image/webp','image/png'].includes(image?.mimeType) || typeof image.data!=='string' || image.data.length>5_400_000)continue;
     const bytes=Buffer.from(image.data,'base64');
-    if(bytes.length>4_000_000 || bytes.subarray(0,4).toString()!=='RIFF' || bytes.subarray(8,12).toString()!=='WEBP')continue;
-    images.push({type:'image',mimeType:'image/webp',data:bytes.toString('base64')});
+    const valid=image.mimeType==='image/png'
+     ? args.tool==='wordpress.media.inspect' && bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'
+     : bytes.subarray(0,4).toString()==='RIFF' && bytes.subarray(8,12).toString()==='WEBP';
+    if(bytes.length>4_000_000 || !valid)continue;
+    images.push({type:'image',mimeType:image.mimeType,data:bytes.toString('base64')});
    }
    const {images:_images,...rest}=result;
    result={...rest,imageCount:images.length};
+   if(args.tool==='wordpress.media.inspect' && images.length)result.instruction='Inspect the attached image directly or open localImage in your native image viewer. No thumbnail conversion is needed.';
   }
   let presented = !workspace && name==='pixflow_call' && !['plan.read','plan.update'].includes(args.tool) ? results.present(result) : result;
   if(presented!==result && object(presented)) {
-   presented={...Object.fromEntries(['ok','error','code','commandId','pending','accepted'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]])),...presented,
+   const resultId=presented.resultId;
+   const nextCall={tool:'pixflow_result_read',arguments:{resultId}};
+   presented={nextCall,storage:'MCP session memory. This ID is not a file or path.',...Object.fromEntries(['ok','error','code','commandId','pending','accepted'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]])),...presented,
     read:presented.read.replace('Call result.read','Call pixflow_result_read')};
+   if(args.tool==='batch' && Array.isArray(result.results)) {
+    const items=result.results.map((item,index)=>{
+     const value=item?.result;
+     const entry={tool:item?.tool ?? toolArguments?.calls?.[index]?.tool,path:['results',index,item?.error ? 'error' : 'result'],...(item?.error ? {error:item.error} : {})};
+     return value!==undefined && JSON.stringify(value).length<=640 ? {...entry,value} : entry;
+    });
+    presented={ok:result.ok,resultId,nextCall:{...nextCall,arguments:{resultId,path:items.find(item=>!Object.hasOwn(item,'value') && !item.error)?.path ?? ['results']}},storage:presented.storage,items,read:presented.read};
+   }
+   if(args.tool==='bricks.read' && result.ok===true && typeof result.result?.revision==='string') {
+    presented={...presented,expectedRevision:result.result.revision,postId:result.result.postId};
+   }
+   if(args.tool==='wordpress.media.list' && Array.isArray(result.items)) {
+    const items=result.items.slice(0,50).filter(object).map(item=>({
+     attachmentId:item.attachmentId,
+     title:typeof item.title==='string'?item.title.slice(0,100):undefined,
+     filename:typeof item.filename==='string'?item.filename.slice(0,100):undefined,
+     url:typeof item.url==='string' && item.url.length<=2048 ? item.url : undefined,
+     width:item.width,height:item.height
+    }));
+    presented={items,nextCall,storage:presented.storage,resultId:presented.resultId,read:presented.read,
+     ...(Object.hasOwn(result,'ok') ? {ok:result.ok} : {})};
+   }
   }
   const text=JSON.stringify(presented);
   const content=[{type:'text',text},...images];

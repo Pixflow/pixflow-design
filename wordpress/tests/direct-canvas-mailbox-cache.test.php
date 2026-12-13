@@ -8,6 +8,7 @@ namespace PixflowDesign\WordPress\Modules {
             return match ($key) {
                 'commands' => ['bricks.read', 'bricks.run', 'bricks.save'],
                 'legacyOptionalPostId' => true,
+                'sharedSaveCommand' => 'bricks.save',
                 default => $default,
             };
         }
@@ -100,6 +101,19 @@ namespace {
     $cached[$key . '_claimed_' . $new['commandId']] = false;
     $relay->register(12, $id);
     check(!$relay->result($new['commandId'], 'session')['ok'], 'Reload lost an uncertain claimed command behind stale cache.');
+    $other = $relay->register(13)['canvasId'];
+    $waiting = $relay->submit($other, 'bricks.save', [], $session, 'session');
+    check($relay->poll($other)['command'] === null, 'A save was delivered over another tab’s uncertain native write.');
+    $options['pixflow_canvas_shared_save']['expiresAt'] = time() - 1;
+    check($relay->poll($other)['command']['id'] === $waiting['commandId'], 'An abandoned tab blocked later saves after its lease expired.');
+    $following = $relay->submit($id, 'bricks.save', [], $session, 'session');
+    check($relay->poll($id)['command'] === null, 'Concurrent native saves can overwrite shared classes.');
+    check(!$relay->complete($id, $new['commandId'], ['ok' => true])['accepted'], 'A delayed acknowledgement settled the wrong save.');
+    check($relay->poll($id)['command'] === null, 'A stale completion released another tab’s save.');
+    $relay->complete($other, $waiting['commandId'], ['ok' => true]);
+    check($relay->poll($id)['command']['id'] === $following['commandId'], 'Queued save never received its turn.');
+    check($relay->poll($id)['command'] === null, 'The queued save was delivered twice.');
+    $relay->complete($id, $following['commandId'], ['ok' => true]);
     $wpdb->failRead = true;
     try {
         $relay->poll($id);
