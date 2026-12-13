@@ -1,5 +1,91 @@
 [
   {
+    "message": "Choose an editable Bricks page.",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Http/BricksRestController.php:1184"
+    ],
+    "key": "wp.bricksImport.editablePage"
+  },
+  {
+    "message": "Bricks global classes changed. Try the import again.",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Http/BricksRestController.php:1190"
+    ],
+    "key": "wp.bricksImport.classConflict"
+  },
+  {
+    "message": "Three.js",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:37"
+    ],
+    "key": "wp.bricksImport.threeJs"
+  },
+  {
+    "message": "Enable Three.js",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:43"
+    ],
+    "key": "wp.bricksImport.threeJsEnable"
+  },
+  {
+    "message": "Chart.js",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:46"
+    ],
+    "key": "wp.bricksImport.chartJs"
+  },
+  {
+    "message": "Enable Chart.js",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:52"
+    ],
+    "key": "wp.bricksImport.chartJsEnable"
+  },
+  {
+    "message": "Anime.js",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:55"
+    ],
+    "key": "wp.bricksImport.animeJs"
+  },
+  {
+    "message": "Enable Anime.js",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:61"
+    ],
+    "key": "wp.bricksImport.animeJsEnable"
+  },
+  {
+    "message": "Unicorn Studio",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:64"
+    ],
+    "key": "wp.bricksImport.unicornStudio"
+  },
+  {
+    "message": "Enable Unicorn Studio",
+    "domain": "pixflow-design-pro",
+    "references": [
+      "wordpress-pro/src/Assets/PageMotionAssetRegistrar.php:70"
+    ],
+    "key": "wp.bricksImport.unicornStudioEnable"
+  },
+  {
+    "message": "Could not load content.",
+    "domain": "pixflow-design",
+    "references": ["wordpress/src/Assets/AssetRegistrar.php"],
+    "key": "context.loadFailed"
+  },
+  {
     "message": "Open settings",
     "domain": "pixflow-design",
     "references": [

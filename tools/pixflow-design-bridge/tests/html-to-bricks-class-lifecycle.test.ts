@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { collectRetainedScriptClassHooks, reconcilePixflowHtmlClassRenameDependencies } from '../html-to-bricks-class-lifecycle.mjs';
 
 const temporaryDirectories: string[] = [];
 
@@ -37,6 +38,85 @@ function buildBaseline(html: string): Record<string, any> {
 }
 
 describe('Pixflow HTML class lifecycle', () => {
+  it('keeps GSAP tween targets, timeline pins and ScrollTrigger options bound to renamed classes', () => {
+    const code = `gsap.timeline()
+      .to('.opening span', { opacity: 0 })
+      .from('.panel', { opacity: 0 });
+      const timeline = gsap.timeline({ scrollTrigger: { trigger: '.panel', pin: '.opening', endTrigger: '.end' } });
+      timeline.to('.panel small', { x: 20 });
+      gsap.fromTo('.panel', { opacity: 0 }, { opacity: 1 });
+      const panels = gsap.utils.toArray('.panel, .end');
+      ScrollTrigger.batch('.panel', { onEnter: batch => batch });
+      const copy = { label: '.panel', href: '/.panel' };`;
+    const classes = ['opening', 'panel', 'end'].map(sourceName => ({
+      sourceName, publicName: `import-${sourceName}`, disposition: 'retained',
+    }));
+    const pageSettings = { customScriptsBodyFooter: code };
+    expect(collectRetainedScriptClassHooks(code)).toEqual(['opening', 'panel', 'end']);
+    reconcilePixflowHtmlClassRenameDependencies({ lifecycleReport: { classes }, pageSettings });
+    expect(pageSettings.customScriptsBodyFooter).toContain(".to(':is(.opening,.import-opening) span'");
+    expect(pageSettings.customScriptsBodyFooter).toContain("trigger: ':is(.panel,.import-panel)'");
+    expect(pageSettings.customScriptsBodyFooter).toContain("pin: ':is(.opening,.import-opening)'");
+    expect(pageSettings.customScriptsBodyFooter).toContain("endTrigger: ':is(.end,.import-end)'");
+    expect(pageSettings.customScriptsBodyFooter).toContain("timeline.to(':is(.panel,.import-panel) small'");
+    expect(pageSettings.customScriptsBodyFooter).toContain("gsap.utils.toArray(':is(.panel,.import-panel), :is(.end,.import-end)')");
+    expect(pageSettings.customScriptsBodyFooter).toContain("ScrollTrigger.batch(':is(.panel,.import-panel)'");
+    expect(pageSettings.customScriptsBodyFooter).toContain("label: '.panel', href: '/.panel'");
+  });
+
+  it('rewrites native relative selectors when imported descendant classes collide', () => {
+    const globalClasses = [{
+      id: 'parent',
+      name: 'parent',
+      selectors: [
+        { selector: '.stick > [class~="meter"]', settings: { _position: 'sticky' } },
+        { selector: '&:last-child', settings: { _margin: { bottom: '0' } } },
+      ],
+    }];
+    reconcilePixflowHtmlClassRenameDependencies({
+      globalClasses,
+      lifecycleReport: { classes: [
+        { sourceName: 'stick', publicName: 'import-stick', disposition: 'retained' },
+        { sourceName: 'meter', publicName: 'import-meter', disposition: 'retained' },
+      ] },
+    });
+    expect(globalClasses[0]?.selectors.map(item => item.selector)).toEqual([
+      '.import-stick > [class~="import-meter"]', '&:last-child',
+    ]);
+  });
+
+  it('keeps literal Tailwind class mutations working after a collision rename', () => {
+    const code = `nav.classList.add('bg-white/90');
+      link.classList.replace('hover:text-white', 'hover:text-neutral-900');
+      box.classList.toggle('w-[calc(100%-1rem)]', expanded);`;
+    const aliases = new Map([
+      ['bg-white/90', 'nav-background'], ['hover:text-white', 'link-hover-light'],
+      ['hover:text-neutral-900', 'link-hover-dark'], ['w-[calc(100%-1rem)]', 'box-width'],
+    ]);
+    const pageSettings = { customScriptsBodyFooter: code };
+    const classes = [...aliases].map(([sourceName, publicName]) => ({ sourceName, publicName, disposition: 'retained' }));
+    expect(collectRetainedScriptClassHooks(code, { classListChangesOnly: true })).toEqual([...aliases.keys()]);
+    reconcilePixflowHtmlClassRenameDependencies({ lifecycleReport: { classes }, pageSettings });
+    expect(pageSettings.customScriptsBodyFooter).toContain("add('nav-background')");
+    expect(pageSettings.customScriptsBodyFooter).toContain("replace('link-hover-light', 'link-hover-dark')");
+    expect(pageSettings.customScriptsBodyFooter).toContain("toggle('box-width', expanded)");
+  });
+
+  it('keeps a reveal selector in sync when an unrenamed escaped class precedes it', () => {
+    const inlineType = String.raw`.font-\[\'Instrument_Serif\'\] { font-family: 'Instrument Serif'; }`;
+    const pageSettings = {
+      customCss: `${inlineType}\n[data-reveal].is-in { opacity: 1; }`,
+      customScriptsBodyFooter: "item.classList.add('is-in');",
+    };
+    reconcilePixflowHtmlClassRenameDependencies({
+      lifecycleReport: { classes: [{ sourceName: 'is-in', publicName: 'site-is-in', disposition: 'retained' }] },
+      pageSettings,
+    });
+    expect(pageSettings.customCss).toContain(inlineType);
+    expect(pageSettings.customCss).toContain('[data-reveal]:is(.is-in,.site-is-in)');
+    expect(pageSettings.customScriptsBodyFooter).toContain("add('site-is-in')");
+  });
+
   it('prunes unreachable stylesheet classes and retains direct, rich-markup, and script-hook dependencies with reasons', () => {
     const html = `<!doctype html><html><head><style>
       .used { color: red; }

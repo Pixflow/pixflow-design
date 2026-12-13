@@ -17,6 +17,50 @@ function evaluateBridge(expression: string): unknown {
 }
 
 describe('HTML-to-Bricks runtime-audit fidelity', () => {
+  it('lets edits to an authored mobile font size cascade through a narrower sampled viewport', () => {
+    const measured = evaluateBridge(`[false, true].map(owned => {
+      const evidence = (size, viewport) => ({
+        tag: 'p', styles: {'font-size': size, 'line-height':'1.45'},
+        winningDeclarations:{'font-size':{value:size,computedValue:size,selector:'.intro p'},
+          'line-height':{value:'1.45',computedValue:'1.45',selector:'.intro p'}},
+        authoredProperties:['font-size','line-height'], provenance:{viewport}
+      });
+      const result = {content:[{id:'intro', name:'text-basic', settings:{tag:'p',
+        _attributes:[{name:'data-pf-source-id',value:'source-intro'}],
+        _typography:{'font-size':'19px'}, '_typography:mobile_landscape':{'font-size':'16px'}
+      }}], global_classes:[], stage_b_style_ownership_report:{declarations:owned ? [{
+        destination:'element_native_control', ownerId:'intro', control:'_typography:mobile_landscape', property:'font-size'
+      }] : []}};
+      return bridge.applyStageBMeasuredSourceEvidenceForTest({result, sourceContract:'editable-html-empty-document',
+        conversionProfile:'uploaded_html', renderedSnapshot:{available:true,inputKind:'single_document',
+        nodesBySourceId:{'source-intro':[evidence('19px','desktop'),evidence('16px','mobile')]}}
+      }).result.content[0].settings;
+    })`) as Array<Record<string, Record<string, unknown>>>;
+    expect(measured[0]['_typography:mobile_portrait']?.['font-size']).toBe('16px');
+    expect(measured[1]['_typography:mobile_portrait']?.['font-size']).toBeUndefined();
+    expect(measured[1]['_typography:mobile_landscape']['font-size']).toBe('16px');
+  });
+
+  it('keeps directly imported heading words editable and omits empty class lists from the handoff', () => {
+    const result = evaluateBridge(`(() => {
+      const result = {global_classes: [], content: [
+        {id:'parent', name:'div', settings:{_typography:{color:{raw:'#334455'}}}},
+        {id:'word', parent:'parent', name:'heading', settings:{tag:'custom',customTag:'i',text:'Marcus'}},
+        {id:'copy', parent:'parent', name:'text-basic', settings:{text:'Introduction'}},
+        {id:'tinted', parent:'parent', name:'heading', settings:{_typography:{color:{raw:'#123456'}}}}
+      ]};
+      bridge.normalizeStageBInheritedForegroundColors(result, true);
+      bridge.normalizeStageBHeadingInheritance(result, true);
+      return result;
+    })()`) as {global_classes: unknown[]; content: Array<{settings: Record<string, unknown>}>};
+    expect(result.global_classes).toEqual([]);
+    for (const node of result.content.slice(1, 3)) {
+      expect(node.settings).toMatchObject({ _typography: { color: { raw: 'inherit' } } });
+      expect(node.settings).not.toHaveProperty('_cssGlobalClasses');
+    }
+    expect(result.content[3].settings).toMatchObject({ _typography: { color: { raw: '#123456' } } });
+  });
+
   it('preserves descendant selector CSS for classes retained inside editable heading markup', () => {
     const css = evaluateBridge(`bridge.buildPixflowStageBInlineMarkupPageCssForTest({
       html: '<h2 class="heroB__title">Build.<br>Secure.<br><span class="accent">Maintain.</span></h2>',

@@ -193,6 +193,8 @@ root `pnpm tools-pr` script without a new explicit maintainer decision.
 
 ## Validation strategy
 
+For HTML to Bricks compiler changes and Pixflow Insert tests, read the [HTML to Bricks acceptance rules](docs/testing/html-to-bricks-acceptance.md) before starting. Use the run record for each case.
+
 ### Natural user prompts for Bricks testing
 
 - In all live Bricks agent tests, write prompts in natural customer language. Describe the desired content, audience, branding and visual result without coaching the agent on implementation or execution.

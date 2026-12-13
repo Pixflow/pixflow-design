@@ -161,7 +161,7 @@ describe('WordPress REST transport', () => {
 it('preserves WordPress upload authentication and waits for the server after byte progress',async()=>{
  const headers:Record<string,string>={};let request:MockXHR|undefined;
  class MockXHR {
-  upload:{onprogress?:(event:{lengthComputable:boolean;loaded:number;total:number})=>void}={};
+  upload:{onload?:()=>void;onprogress?:(event:{lengthComputable:boolean;loaded:number;total:number})=>void}={};
   onload?:()=>void;onerror?:()=>void;ontimeout?:()=>void;onabort?:()=>void;
   status=201;responseText='{"item":{"attachmentId":1}}';timeout=0;withCredentials=false;
   open=vi.fn();setRequestHeader=(key:string,value:string)=>{headers[key]=value;};getResponseHeader=()=> 'application/json';send=vi.fn();
@@ -173,7 +173,9 @@ it('preserves WordPress upload authentication and waits for the server after byt
   const progress=vi.fn(),finished=vi.fn();const result=pixflowWordPressRestFetch('/media/upload',{method:'POST',body:new FormData()},progress).then(value=>{finished();return value;});
   expect(headers['x-wp-nonce']).toBe('upload-nonce');
   request!.upload.onprogress!({lengthComputable:true,loaded:5,total:10});expect(progress).toHaveBeenLastCalledWith(50);
-  request!.upload.onprogress!({lengthComputable:true,loaded:10,total:10});expect(finished).not.toHaveBeenCalled();
+  request!.upload.onprogress!({lengthComputable:true,loaded:999,total:1000});
+  expect(progress).toHaveBeenLastCalledWith(99);
+  request!.upload.onload!();expect(progress).toHaveBeenLastCalledWith(100);expect(finished).not.toHaveBeenCalled();
   request!.onload!();expect((await result).status).toBe(201);
  }finally{vi.unstubAllGlobals();}
 });

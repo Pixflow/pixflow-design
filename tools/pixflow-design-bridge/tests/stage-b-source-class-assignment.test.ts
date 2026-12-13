@@ -85,7 +85,8 @@ describe('Stage A source-class assignment', () => {
     </style></head><body><main class="grid-2"><article class="card" data-state="open">
       <h2 class="card__title"><span class="text-white/58">Card</span></h2>
     </article></main><script>
-      document.querySelector('.card')?.classList.add('is-active');
+      const $ = (selector, root = document) => root.querySelector(selector);
+      $('.card')?.classList.add('is-active');
     </script></body></html>`);
 
     const bridgeModuleUrl = new URL('../bricks-handoff-cli.mjs', import.meta.url).href;
@@ -151,7 +152,7 @@ describe('Stage A source-class assignment', () => {
     );
 
     const scriptConsumers = String(baseline.pageSettings?.customScriptsBodyFooter || '');
-    expect(scriptConsumers).toContain(`:is(.card,.${renamedCard})`);
+    expect(scriptConsumers).toContain(`$(':is(.card,.${renamedCard})')`);
     expect(scriptConsumers).toContain(`classList.add('${renamedActive}')`);
     expect(baseline.classLifecycleReport).toMatchObject({
       ok: true,

@@ -249,7 +249,7 @@ function installResponseListener(): void {
 
 export async function requestWordPressRest<T>(
   path: string,
-  options: { method?: string; body?: Record<string, unknown>; keepalive?: boolean } = {},
+  options: { method?: string; body?: Record<string, unknown>; keepalive?: boolean; onUploadProgress?: (percent: number) => void } = {},
 ): Promise<WordPressRestResponse<T>> {
   if (typeof window === 'undefined') {
     throw new Error('Pixflow WordPress bridge is not available.');
@@ -278,7 +278,7 @@ export async function requestWordPressRest<T>(
         },
         ...(options.keepalive ? { keepalive: true } : {}),
         ...(options.method && options.method !== 'GET' ? { body: JSON.stringify(options.body ?? {}) } : {}),
-      });
+      }, options.onUploadProgress);
       const body = await response.json().catch(() => ({})) as T;
       return {
         ok: response.ok,

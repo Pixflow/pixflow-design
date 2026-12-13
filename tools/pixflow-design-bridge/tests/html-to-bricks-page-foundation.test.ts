@@ -62,6 +62,64 @@ const completeDocument = `<!doctype html><html><head><style>
 </body></html>`;
 
 describe('Pixflow HTML-to-Bricks page foundation', () => {
+  it('inherits source heading leading and keeps the list reset on an extracted footer', () => {
+    const html = '<!doctype html><html><head><style>body{font:16px/1.5 sans-serif}footer ul{list-style:none}</style></head><body><main><section><h3>Highlights</h3></section></main><footer data-od-id="site-footer"><h4>Index</h4><ul><li>Contact</li></ul></footer></body></html>';
+    const baseline = buildBaseline(html, {
+      sourceId: 'footer-defaults', conversionPolicy: { conversionProfile: 'uploaded_html', sourceContract: 'editable-html-empty-document' },
+      footerPlan: { detected: true, includeFooter: true, selectedSectionOdId: 'site-footer' },
+    });
+    const heading = baseline.footerContent.find((element: any) => element.name === 'heading');
+    const list = baseline.footerContent.find((element: any) => element.settings.tag === 'ul');
+    expect(heading.settings._typography['line-height']).toBe('inherit');
+    expect(list.settings._cssCustom).toContain('list-style: none');
+    expect(baseline.themeStylePayload.settings.css.stylesheet)
+      .toMatch(/h3:where\(\.brxe-heading, \.brxe-div, \.brxe-block\)\s*\{[^}]*line-height: inherit/);
+  });
+
+  it('keeps an editable bare name outside the span style for its neighbouring description', () => {
+    const html = '<main><section class="entry"><style>.entry .author span { display: block; font-size: 13px } .btn { display: inline-flex; gap: 14px }</style><figcaption class="author"><img src="face.jpg" alt=""><div>Photographer<span>Studio lead</span></div></figcaption><a class="btn" href="#about">Read <b>→</b></a></section></main>';
+    const baseline = buildBaseline(html, { sourceId: 'editable-caption' });
+    const name = baseline.content.find((element: any) => element.settings.text === 'Photographer');
+    expect(name.settings).toMatchObject({ tag: 'div', _display: 'inline' });
+    const buttonClass = baseline.globalClasses.find((item: any) => item.name === 'btn');
+    expect(buttonClass.settings._columnGap).toBeTruthy();
+    expect(buttonClass.settings.iconGap).toBe(buttonClass.settings._columnGap);
+  });
+
+  it('keeps a segmented heading editable with native wrappers, word controls and a real inter-word space', () => {
+    const html = '<style>.title span i { transition-delay: var(--d) }</style><main><section><h1 class="title" id="hname" aria-label="Casey River"><span><i style="--d:.05s">Casey</i></span> <span><i style="--d:.17s">River</i></span></h1><h2>Ordinary <em>emphasis</em></h2></section></main>';
+    const baseline = buildBaseline(html, { sourceId: 'split-heading' });
+    const nodes = baseline.content;
+    expect(baseline.globalClasses.find((item: any) => item.name === 'title')?.settings._cssCustom).toContain('transition-delay: var(--d)');
+    const root = nodes.find((n: any) => n.name === 'div' && n.settings.customTag === 'h1');
+    expect(root).toBeDefined();
+    const children = root.children.map((id: string) => nodes.find((n: any) => n.id === id));
+    expect(children.map((n: any) => n.settings.customTag || n.settings.html)).toEqual(['span', '&#32;', 'span']);
+    for (const [index, word, delay] of [[0, 'Casey', '.05s'], [2, 'River', '.17s']] as const) {
+      const wrapper = children[index];
+      const leaf = nodes.find((n: any) => n.id === wrapper.children[0]);
+      expect(wrapper).toMatchObject({ name: 'div', parent: root.id });
+      expect(leaf).toMatchObject({ name: 'heading', parent: wrapper.id, settings: { tag: 'custom', customTag: 'i', text: word } });
+      expect(leaf.settings._cssCustom).toBe(`%root% {\n  --d: ${delay};\n}`);
+    }
+    expect(nodes.some((n: any) => n.name === 'heading' && n.settings.tag === 'h2' && n.settings.text.includes('<em>emphasis</em>'))).toBe(true);
+  });
+
+  it('keeps document margins and the root font size off the destination when adding a section', () => {
+    const html = '<html><head><style>html { font-size: 18px } body { margin: 8px } .workshop { padding: 32px }</style></head><body><section class="workshop"><h2>Workshop</h2></section></body></html>';
+    const baseline = buildBaseline(html, {
+      sourceId: 'scoped-workshop',
+      conversionPolicy: { conversionProfile: 'uploaded_html', generationScope: 'section' },
+      sourceEvidence: { renderedSnapshot: { viewports: [{
+        id: 'desktop', documentStyles: { body: { 'margin-top': '8px', 'padding-top': '0px' } },
+      }] } },
+    });
+    const css = baseline.pageSettings.customCss || '';
+    expect(css).not.toMatch(/#brx-content\s*\{[^}]*margin(?:-top)?:\s*8px/);
+    expect(css).not.toMatch(/(?:^|\})\s*html\s*\{[^}]*font-size:/);
+    expect(baseline.content.some((element: { name: string }) => element.name === 'heading')).toBe(true);
+  });
+
   it('rejects malformed or globally unsafe page-foundation sidecars before apply', () => {
     const inspection = inspectFoundation({
       schema: 'pixflow.html_to_bricks.page_foundation.v1',

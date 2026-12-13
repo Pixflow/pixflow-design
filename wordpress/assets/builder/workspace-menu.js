@@ -46,6 +46,8 @@
       path('M13 16h6');
     } else if (name === 'media') {
       path('M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01');
+    } else if (name === 'code') {
+      path('M7 7l-5 5 5 5m10-10l5 5-5 5m-3-14l-4 18');
     } else if (name === 'seo-audit') {
       path('M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l4 4v2M13 3v4h4M7 9h3M7 13h2M7 17h3');
       path('M20 15a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm-1 2 3 3');
@@ -195,6 +197,10 @@
     addTool('Icon Sets', 'icons', 'icon-sets');
     var mediaTool = addTool('Media library', 'media', 'media');
     mediaTool.querySelector('.inline-switcher__agent-name').setAttribute('data-pixflow-i18n-text', 'entry.navMedia');
+    if (options.htmlImportAvailable) {
+      var htmlImportTool = addTool('HTML to Bricks', 'code', 'html-to-bricks');
+      htmlImportTool.querySelector('.inline-switcher__agent-name').setAttribute('data-pixflow-i18n-text', 'ui.skillDisplay.html-to-bricks.name');
+    }
     var sitemapTool = addTool('Sitemap Builder', 'sitemap', 'sitemap');
     sitemapTool.hidden = options.planningAvailable === false;
     var designSystemTool = addTool(options.designSystemLabel || 'Design Your System', 'palette', 'design-system');

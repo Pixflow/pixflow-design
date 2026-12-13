@@ -306,7 +306,7 @@ final class MediaLibraryService
         return $this->format_item((int) $attachment_id) ?? [];
     }
 
-    public function save_generated(array $input): array|\WP_Error
+    public function save_generated(array $input, bool $preserve_original = false): array|\WP_Error
     {
         $filename = sanitize_file_name((string) ($input['filename'] ?? 'pixflow-media'));
         $mime = sanitize_mime_type((string) ($input['mimeType'] ?? ''));
@@ -342,9 +342,9 @@ final class MediaLibraryService
         }
 
         if ($source_url !== '') {
-            $attachment_id = $this->sideload_url($source_url, $filename);
+            $attachment_id = $this->sideload_url($source_url, $filename, $preserve_original);
         } elseif ($content_base64 !== '' && $mime !== '') {
-            $attachment_id = $this->insert_base64($content_base64, $filename, $mime);
+            $attachment_id = $this->insert_base64($content_base64, $filename, $mime, $preserve_original);
         } else {
             return new \WP_Error('pixflow_media_missing_source', 'Provide a generated media URL or base64 payload.', ['status' => 400]);
         }
@@ -419,7 +419,7 @@ final class MediaLibraryService
         return $mime === '' || $stored_mime === sanitize_mime_type($mime) || $compressed_image ? $attachment_id : 0;
     }
 
-    private function sideload_url(string $url, string $filename): int|\WP_Error
+    private function sideload_url(string $url, string $filename, bool $preserve_original = false): int|\WP_Error
     {
         $this->load_media_includes();
         $tmp = download_url($url);
@@ -433,10 +433,16 @@ final class MediaLibraryService
             return $validation;
         }
 
-        $prepared = GeneratedImageCompression::prepare((string) $tmp, $filename);
+        $prepared = $preserve_original
+            ? ['path' => (string) $tmp, 'filename' => $filename]
+            : GeneratedImageCompression::prepare((string) $tmp, $filename);
         if (is_wp_error($prepared)) {
             @unlink((string) $tmp);
             return $prepared;
+        }
+        $keep_full_size = static fn () => false;
+        if ($preserve_original) {
+            add_filter('big_image_size_threshold', $keep_full_size, PHP_INT_MAX);
         }
         try {
             $attachment_id = media_handle_sideload([
@@ -444,6 +450,9 @@ final class MediaLibraryService
                 'tmp_name' => $prepared['path'],
             ], 0);
         } finally {
+            if ($preserve_original) {
+                remove_filter('big_image_size_threshold', $keep_full_size, PHP_INT_MAX);
+            }
             @unlink((string) $tmp);
             if ($prepared['path'] !== $tmp) @unlink($prepared['path']);
         }
@@ -513,7 +522,7 @@ final class MediaLibraryService
         return true;
     }
 
-    private function insert_base64(string $content_base64, string $filename, string $mime): int|\WP_Error
+    private function insert_base64(string $content_base64, string $filename, string $mime, bool $preserve_original): int|\WP_Error
     {
         if (!$this->is_supported_mime($mime)) {
             return new \WP_Error('pixflow_media_unsupported_type', 'Only image, video, and audio files can be saved to Pixflow Media.', ['status' => 400]);
@@ -539,12 +548,14 @@ final class MediaLibraryService
                 if ((getimagesize($temp)['mime'] ?? '') !== $mime) {
                     return new \WP_Error('pixflow_media_invalid_image', 'Generated image bytes do not match the supplied media type.', ['status'=>422]);
                 }
-                $prepared = GeneratedImageCompression::prepare($temp, $filename);
-                if (is_wp_error($prepared)) return $prepared;
-                $bytes = file_get_contents($prepared['path']);
-                if (!is_string($bytes) || $bytes === '') return new \WP_Error('pixflow_media_invalid_image', 'Could not read the compressed image.', ['status'=>500]);
-                $filename = $prepared['filename'];
-                $mime = $prepared['mime'];
+                if (!$preserve_original) {
+                    $prepared = GeneratedImageCompression::prepare($temp, $filename);
+                    if (is_wp_error($prepared)) return $prepared;
+                    $bytes = file_get_contents($prepared['path']);
+                    if (!is_string($bytes) || $bytes === '') return new \WP_Error('pixflow_media_invalid_image', 'Could not read the compressed image.', ['status'=>500]);
+                    $filename = $prepared['filename'];
+                    $mime = $prepared['mime'];
+                }
             } finally {
                 @unlink($temp);
                 if (is_array($prepared) && $prepared['path'] !== $temp) @unlink($prepared['path']);
@@ -613,7 +624,16 @@ final class MediaLibraryService
 
     private function sanitize_svg(string $svg): string|\WP_Error
     {
-        if (strlen($svg) > 8 * 1024 * 1024 || preg_match('/<!DOCTYPE|<!ENTITY/i', $svg)) {
+        if (strlen($svg) > 8 * 1024 * 1024) {
+            return new \WP_Error('pixflow_media_unsafe_svg', 'The SVG contains a disallowed document declaration.', ['status' => 400]);
+        }
+        // Older drawing tools emit this exact SVG 1.1 declaration. Discard
+        // it before parsing so the document never resolves the external DTD.
+        $standard_doctype = <<<'REGEX'
+~\A((?:\xEF\xBB\xBF)?\s*(?:<\?xml\s+[^?]*\?>\s*)?)<!DOCTYPE\s+svg\s+PUBLIC\s+(['"])-//W3C//DTD SVG 1\.1//EN\2\s+(['"])https?://www\.w3\.org/Graphics/SVG/1\.1/DTD/svg11\.dtd\3\s*>~
+REGEX;
+        $svg = preg_replace($standard_doctype, '$1', $svg, 1) ?? $svg;
+        if (preg_match('/<!DOCTYPE|<!ENTITY/i', $svg)) {
             return new \WP_Error('pixflow_media_unsafe_svg', 'The SVG contains a disallowed document declaration.', ['status' => 400]);
         }
 

@@ -80,3 +80,5 @@ After acceptance, WordPress.org must supply Free's stable distribution and updat
 Licensed under [Apache 2.0](LICENSE). Third-party components retain their respective licences, copyrights and attributions; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and the notices alongside their source.
 
 [Pixflow](https://pixflow.dev) · [Documentation](https://docs.pixflow.dev) · [Free and Pro](https://pixflow.dev/free-pro)
+
+See the [HTML to Bricks acceptance rules](docs/testing/html-to-bricks-acceptance.md) for compiler changes and Pixflow Insert testing.

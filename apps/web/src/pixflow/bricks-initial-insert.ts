@@ -158,6 +158,7 @@ export type PixflowInitialHtmlInsertResult = {
   };
   sidecars?: Record<string, unknown>;
   summary?: PixflowInitialHtmlInsertSummary;
+  mediaImport?: { imported?: number; reused?: number; warnings?: string[] };
   // Execution status and post-conversion QA are intentionally separate. A
   // structurally valid conversion can be applied successfully while QA still
   // reports an honest failed/warning assessment for follow-up work.
@@ -2947,7 +2948,7 @@ async function buildHandoffOwnership(
   };
 }
 
-async function hashHandoffBundle(artifactBundle: Record<string, unknown>): Promise<string> {
+export async function hashHandoffBundle(artifactBundle: Record<string, unknown>): Promise<string> {
   // Pixflow-owned: WordPress decodes JSON objects with sequential numeric keys
   // as PHP arrays before verifying the hash. Normalize the browser-side bundle
   // to the same shape so valid Bricks handoffs do not fail ownership checks.

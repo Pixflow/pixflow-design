@@ -39,6 +39,7 @@ export * from './api/pixflow-framework-design-system.js';
 export * from './api/pixflow-bricks-compatibility.js';
 export * from './api/pixflow-html-to-bricks-run.js';
 export * from './api/pixflow-html-source-manifest.js';
+export * from './api/pixflow-html-source-script.js';
 export * from './api/pixflow-website-clone-source.js';
 export * from './api/pixflow-html-framework-context.js';
 export * from './api/pixflow-design-value-provenance.js';

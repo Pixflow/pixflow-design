@@ -33,6 +33,14 @@ function assert_media(bool $condition, string $message): void
 }
 
 $service = new MediaLibraryService();
+$sanitize_svg = (new ReflectionClass(MediaLibraryService::class))->getMethod('sanitize_svg');
+$svg = '<svg xmlns="http://www.w3.org/2000/svg" width="85" height="85"><circle cx="42" cy="42" r="40"/></svg>';
+$standard_doctype = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">';
+$normalized = $sanitize_svg->invoke($service, '<?xml version="1.0" encoding="utf-8"?>' . "\n" . $standard_doctype . "\n" . $svg);
+assert_media(is_string($normalized) && $normalized === $sanitize_svg->invoke($service, $svg), 'A standard SVG 1.1 declaration should be discarded without changing the artwork.');
+$unsupported = $sanitize_svg->invoke($service, '<!DOCTYPE svg>' . $svg);
+assert_media($unsupported instanceof WP_Error && $unsupported->code === 'pixflow_media_unsafe_svg', 'Unrecognized XML declarations must still be rejected.');
+
 $method = (new ReflectionClass(MediaLibraryService::class))->getMethod('validate_sideload_file');
 $method->setAccessible(true);
 $temp_dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pixflow-media-validation-' . bin2hex(random_bytes(4));

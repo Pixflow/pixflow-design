@@ -13,7 +13,7 @@ import type {
   PixflowHtmlRuntimeBehavior,
   PixflowHtmlRuntimeScriptAudit,
 } from '@open-design/contracts';
-import { PIXFLOW_HTML_SOURCE_MANIFEST_SCHEMA } from '@open-design/contracts';
+import { classifyPixflowHtmlScript, PIXFLOW_HTML_SOURCE_MANIFEST_SCHEMA, runtimeVisualReasonCodes } from '@open-design/contracts';
 import { resolvePixflowCaptureBrowser } from './browser-screenshot.js';
 
 const VIEWPORTS = [
@@ -52,7 +52,6 @@ const STYLE_PROPERTIES = [
 ] as const;
 
 const STATIC_REPLAY_MAX_DIFFERENCE_RATIO = 0.01;
-const MAX_RETAINED_VISUAL_SCRIPT_BYTES = 128 * 1024;
 const LAYOUT_SETTLE_MINIMUM_MS = 900;
 const LAYOUT_SETTLE_TIMEOUT_MS = 5_000;
 const LAYOUT_SETTLE_SAMPLE_MS = 125;
@@ -161,8 +160,9 @@ export async function prepareHtmlToBricksSourceSnapshot(input: {
     resourceBase: input.resourceBase,
     resources: input.resources || [],
   });
+  const styledHtml = markAuthoredSourceNodes(await materializeDefaultTailwindPlayStyles(input.html));
   const runtimeHtml = materializeRuntimeCaptureHtml(
-    input.html,
+    styledHtml,
     scriptAudit,
     resources,
     input.resourceBase,
@@ -181,15 +181,10 @@ export async function prepareHtmlToBricksSourceSnapshot(input: {
       }
     }
   });
-  let sourceNodeIndex = 0;
-  $('body *').each((_index, element) => {
-    $(element).attr('data-pf-source-id', `pf-source-${String(++sourceNodeIndex).padStart(5, '0')}`);
-  });
-
   // The compiler keeps authored syntax and local asset references so WordPress
   // can import them. The sandbox copy below is separately serialized and
   // inlines bytes only for deterministic, network-denied capture.
-  const staticCompilerHtml = materializeCompilerHtml(input.html, resources, input.resourceBase, input.canonicalPath);
+  const staticCompilerHtml = materializeCompilerHtml(styledHtml, resources, input.resourceBase, input.canonicalPath);
   $('form')
     .removeAttr('action')
     .removeAttr('method')
@@ -287,7 +282,7 @@ export async function prepareHtmlToBricksSourceSnapshot(input: {
         restoreHydratedAssetReferences(baseCapture?.frozenBodyHtml || '', assetMappings),
         visualScripts,
       )
-    : assignCompilerSourceIds(staticCompilerHtml, visualScripts);
+    : appendCompilerVisualScripts(staticCompilerHtml, visualScripts);
   const sanitizedDom = await writeEvidence(evidenceDir, 'sanitized-source.html', hydratedCompilerHtml, 'text/html', 'evidence');
   const hydratedDom = await writeEvidence(evidenceDir, 'hydrated-source.html', hydratedCompilerHtml, 'text/html', 'evidence');
   const stylesheet = await writeEvidence(evidenceDir, 'resolved-styles.css', resolvedCss.join('\n'), 'text/css', 'evidence');
@@ -470,8 +465,14 @@ async function captureWithSandboxBrowser(input: {
       }>(`(() => {
         const properties = ${JSON.stringify([...STYLE_PROPERTIES])};
         const allBodyElements = Array.from(document.body?.querySelectorAll('*') || []);
+        const seenSourceIds = new Set();
         allBodyElements.forEach((element, index) => {
-          element.setAttribute('data-pf-source-id', 'pf-source-' + String(index + 1).padStart(5, '0'));
+          const originalId = element.getAttribute('data-pf-source-id');
+          if (originalId && !seenSourceIds.has(originalId)) {
+            seenSourceIds.add(originalId);
+          } else {
+            element.setAttribute('data-pf-source-id', 'pf-runtime-' + String(index + 1).padStart(5, '0'));
+          }
         });
         const styleRecord = (element) => {
           const style = getComputedStyle(element);
@@ -699,7 +700,7 @@ async function captureWithSandboxBrowser(input: {
           document: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight },
           interactions: [...cssInteractions, ...webAnimations],
           frozenBodyHtml: frozenBody ? frozenBody.innerHTML : '',
-          frozenHtml: '<!doctype html>' + frozen.outerHTML,
+          frozenHtml: (document.compatMode === 'BackCompat' ? '' : '<!doctype html>') + frozen.outerHTML,
           render: {
             status: visibleElements.length > 0 && (visibleTextLength > 0 || visibleElements.some((element) => ['IMG', 'SVG', 'CANVAS', 'VIDEO'].includes(element.tagName))) ? 'complete' : 'incomplete',
             visibleElementCount: visibleElements.length,
@@ -822,6 +823,7 @@ export function classifyHtmlToBricksScripts(input: {
 }): ClassifiedRuntimeScript[] {
   const resources = buildResourceIndex(input.resources, input.resourceBase);
   const $ = load(input.html, { xmlMode: false });
+  const taggedMedia = $('#cdn[data-r][data-t][data-p]').length > 0;
   const result: ClassifiedRuntimeScript[] = [];
   $('script').each((index, element) => {
     const attributes = 'attribs' in element ? { ...(element.attribs || {}) } : {};
@@ -829,105 +831,16 @@ export function classifyHtmlToBricksScripts(input: {
     const inlineCode = $(element).html() || '';
     const resource = source ? findResource(resources, source, input.resourceBase, input.canonicalPath) : undefined;
     const code = resource && resource.role === 'script' ? Buffer.from(resource.bytes).toString('utf8') : inlineCode;
-    const type = String(attributes.type || '').trim().toLowerCase();
-    const nonExecutableData = Boolean(type && !/(?:java|ecma)script|module/i.test(type));
-    const libraries = detectRuntimeLibraries(`${source}\n${code}`);
-    const captureDependencyProvider = !nonExecutableData
-      && /(?:^|[/_.-])jquery(?:-\d+(?:\.\d+)*)?(?:\.min)?(?:[./_-]|$)/i.test(source);
-    const application = !nonExecutableData && hasApplicationScriptSignals(`${source}\n${code}`);
-    const visual = !application && !nonExecutableData && hasVisualScriptSignals(`${source}\n${code}`);
-    const frameworkBundle = !application && !nonExecutableData && hasFrameworkBundleScriptSignals(`${source}\n${code}`);
-    const visualLibraryProvider = visual && libraries.length > 0 && (
-      /(?:^|[/_.-])(?:gsap|scrolltrigger|three|d3|p5|lottie|swiper)(?:[./_-]|$)/i.test(source)
-      || code.length > MAX_RETAINED_VISUAL_SCRIPT_BYTES
-      || /(?:GreenSock|greensock|registerPlugin|window\.gsap\s*=|function\s+Animation)/i.test(code.slice(0, 20_000))
-    );
-    const hydration = !application && !visual && !nonExecutableData && hasHydrationScriptSignals(`${source}\n${code}`);
-    const missingLocalSource = Boolean(source && !/^(?:data:|blob:)/i.test(source) && !resource);
-
-    let disposition: PixflowHtmlRuntimeScriptAudit['disposition'] = 'blocked';
-    let reasonCodes = ['unsupported_or_ambiguous_script'];
-    let executedDuringCapture = false;
-    let retainForConversion = false;
-    let finalStrategy: PixflowHtmlRuntimeScriptAudit['finalStrategy'] = 'manual_review';
-    let confidence: PixflowHtmlRuntimeScriptAudit['confidence'] = 'low';
-    let preserveDuringCapture = false;
-
-    if (nonExecutableData) {
-      disposition = 'capture_only';
-      reasonCodes = ['non_executable_hydration_data'];
-      finalStrategy = 'none';
-      confidence = 'high';
-      preserveDuringCapture = true;
-    } else if (captureDependencyProvider) {
-      // jQuery contains network primitives by design, but a declared local
-      // copy is a dependency for the source page's own visual/hydration code.
-      // Execute it only in the isolated, network-denied capture and never
-      // carry the library into the final Bricks page.
-      disposition = 'capture_only';
-      reasonCodes = ['capture_dependency_provider'];
-      executedDuringCapture = true;
-      finalStrategy = 'none';
-      confidence = 'high';
-      preserveDuringCapture = true;
-    } else if (application) {
-      disposition = 'application';
-      reasonCodes = runtimeApplicationReasonCodes(`${source}\n${code}`);
-      finalStrategy = 'none';
-      confidence = 'high';
-    } else if (missingLocalSource) {
-      disposition = 'blocked';
-      reasonCodes = [/^https?:|^\/\//i.test(source) ? 'unknown_remote_script' : 'missing_declared_local_script'];
-      finalStrategy = 'manual_review';
-      confidence = 'low';
-    } else if (visualLibraryProvider) {
-      disposition = 'capture_only';
-      reasonCodes = ['visual_library_provider'];
-      executedDuringCapture = true;
-      finalStrategy = 'library';
-      confidence = 'high';
-      preserveDuringCapture = true;
-    } else if (frameworkBundle) {
-      // Framework/module chunks often contain incidental class, style, scroll,
-      // and animation tokens even though they are not standalone authored
-      // page behaviour. They may participate in the network-denied hydration
-      // capture, but copying them into Bricks page settings would ship a large,
-      // dependency-incomplete application runtime as page JavaScript.
-      disposition = 'capture_only';
-      reasonCodes = ['framework_bundle_chunk'];
-      executedDuringCapture = true;
-      finalStrategy = 'none';
-      confidence = 'high';
-      preserveDuringCapture = true;
-    } else if (visual) {
-      const unsafeDynamicCode = /\beval\s*\(|\bnew\s+Function\b|\bimport\s*\(/.test(code);
-      disposition = unsafeDynamicCode ? 'blocked' : 'visual_behavior';
-      reasonCodes = unsafeDynamicCode ? ['dynamic_code_not_retained'] : runtimeVisualReasonCodes(`${source}\n${code}`);
-      executedDuringCapture = !unsafeDynamicCode;
-      retainForConversion = !unsafeDynamicCode && Buffer.byteLength(code, 'utf8') <= MAX_RETAINED_VISUAL_SCRIPT_BYTES;
-      finalStrategy = unsafeDynamicCode ? 'manual_review' : (libraries.length > 0 ? 'library' : 'pixflow_js');
-      confidence = unsafeDynamicCode ? 'low' : 'high';
-      preserveDuringCapture = !unsafeDynamicCode;
-    } else if (hydration) {
-      disposition = 'capture_only';
-      reasonCodes = ['framework_or_dom_hydration'];
-      executedDuringCapture = true;
-      finalStrategy = 'none';
-      confidence = 'medium';
-      preserveDuringCapture = true;
-    }
+    const decision = classifyPixflowHtmlScript({
+      source, code, scriptType: attributes.type || '', taggedMedia, hasResource: Boolean(resource),
+    });
+    const { preserveDuringCapture, ...publicDecision } = decision;
 
     const audit: ClassifiedRuntimeScript = {
       id: `script-${String(index + 1).padStart(3, '0')}`,
       source: source || `inline:${index + 1}`,
       inline: !source,
-      disposition,
-      reasonCodes,
-      libraries,
-      executedDuringCapture,
-      retainForConversion,
-      finalStrategy,
-      confidence,
+      ...publicDecision,
       _code: code,
       _attributes: attributes,
       _preserveDuringCapture: preserveDuringCapture,
@@ -938,6 +851,28 @@ export function classifyHtmlToBricksScripts(input: {
     result.push(audit);
   });
   return result;
+}
+
+// The v3 Play CDN appends a stylesheet to the head, including its reset, even
+// when the document mostly uses bespoke classes. Compile the default preset
+// locally. Never load a project's configuration or execute a remote script.
+async function materializeDefaultTailwindPlayStyles(html: string): Promise<string> {
+  if (!html.includes('cdn.tailwindcss.com')) return html;
+  const $ = load(html);
+  const scripts = $('script').toArray();
+  if (!scripts.some((script) => /^https:\/\/cdn\.tailwindcss\.com\/?(?:3\.4\.17\/?)?$/.test($(script).attr('src') || ''))
+    || scripts.some((script) => /\btailwind\.config\s*=/.test($(script).text()))
+    || $('style[type="text/tailwindcss"]').length) return html;
+  const classes = new Set<string>();
+  $('[class]').each((_, element) => {
+    for (const name of ($(element).attr('class') || '').split(/\s+/)) if (name) classes.add(name);
+  });
+  const [{ default: postcss }, { default: tailwind }] = await Promise.all([import('postcss'), import('tailwindcss-v3')]);
+  const output = await postcss([tailwind({
+    content: [{ raw: [...classes].join(' '), extension: 'html' }],
+  })]).process('@tailwind base;\n@tailwind components;\n@tailwind utilities;', { from: undefined });
+  const style = '<style data-pixflow-tailwind="3.4.17">' + output.css.replace(/<\/style/gi, '<\\/style') + '</style>';
+  return /<\/head\s*>/i.test(html) ? html.replace(/<\/head\s*>/i, () => style + '</head>') : style + html;
 }
 
 function materializeRuntimeCaptureHtml(
@@ -1007,24 +942,47 @@ function mergeHydratedBody(html: string, bodyHtml: string, visualScripts: string
   return $.html();
 }
 
-function assignCompilerSourceIds(html: string, visualScripts: string): string {
-  // Keep static source byte-for-byte intact. Cheerio normalisation here would
-  // rewrite authored boolean attributes and quoting before the converter sees
-  // them. Static DOM IDs are assigned independently by the capture and bridge
-  // walkers in the same document order, so the compiler document does not need
-  // internal IDs unless it came from a genuinely hydrated browser DOM.
+function markAuthoredSourceNodes(html: string): string {
+  // Give capture and compilation the same identities before either removes
+  // scripts or normalizes markup. Preserve the original attribute syntax.
+  const $ = load(html, { sourceCodeLocationInfo: true });
+  const edits: { start: number; end: number; value: string }[] = [];
+  let index = 0;
+  $('body *').each((_index, element) => {
+    const location = element.sourceCodeLocation;
+    if (!location?.startTag) return;
+    // parse5 supplies attribute offsets which Cheerio's DOM type omits.
+    const attributes = (location as typeof location & {
+      attrs?: Record<string, { startOffset: number; endOffset: number }>;
+    }).attrs;
+    const previous = attributes?.['data-pf-source-id'];
+    const start = previous?.startOffset ?? location.startTag.startOffset + element.name.length + 1;
+    const end = previous?.endOffset ?? start;
+    const marker = `data-pf-source-id="pf-source-${String(++index).padStart(5, '0')}"`;
+    edits.push({ start, end, value: previous ? marker : ` ${marker}` });
+  });
+  let result = '';
+  let offset = 0;
+  for (const { start, end, value } of edits.sort((a, b) => a.start - b.start)) {
+    result += html.slice(offset, start) + value;
+    offset = end;
+  }
+  return result + html.slice(offset);
+}
+
+function appendCompilerVisualScripts(html: string, visualScripts: string): string {
   if (!visualScripts) return html;
   if (/<\/body\s*>/i.test(html)) {
-    return html.replace(/<\/body\s*>/i, `${visualScripts}\n</body>`);
+    return html.replace(/<\/body\s*>/i, () => `${visualScripts}\n</body>`);
   }
   return `${html}\n${visualScripts}`;
 }
 
 function scriptRequiresHydratedDom(script: ClassifiedRuntimeScript): boolean {
-  if (!script.executedDuringCapture) return false;
-  if (script.disposition === 'capture_only' && script.reasonCodes.includes('framework_or_dom_hydration')) return true;
-  return script.disposition === 'visual_behavior'
-    && /(?:innerHTML|outerHTML|insertAdjacentHTML|appendChild|replaceChildren|createElement\s*\()/i.test(script._code);
+  // A retained script builds its own DOM again on the frontend. Baking its
+  // output into the template duplicates it on every page load.
+  return script.executedDuringCapture && script.disposition === 'capture_only'
+    && script.reasonCodes.includes('framework_or_dom_hydration');
 }
 
 function restoreHydratedAssetReferences(bodyHtml: string, mappings: Array<Record<string, unknown>>): string {
@@ -1126,53 +1084,6 @@ function comparePngDifferenceRatio(referenceBytes: Uint8Array, actualBytes: Uint
   } catch {
     return 1;
   }
-}
-
-function detectRuntimeLibraries(value: string): string[] {
-  const libraries: string[] = [];
-  if (/\bgsap\b|GreenSock/i.test(value)) libraries.push('gsap');
-  if (/ScrollTrigger|scrolltrigger|scroll-trigger/i.test(value)) libraries.push('gsap-scrolltrigger');
-  if (/\bTHREE\b|three(?:\.min)?\.js/i.test(value)) libraries.push('three');
-  if (/\bd3\s*\.|d3(?:\.min)?\.js/i.test(value)) libraries.push('d3');
-  if (/\bp5\s*\.|p5(?:\.min)?\.js/i.test(value)) libraries.push('p5');
-  if (/\blottie\b|bodymovin/i.test(value)) libraries.push('lottie');
-  if (/\bSwiper\b|swiper(?:-bundle)?(?:\.min)?\.js/i.test(value)) libraries.push('swiper');
-  return uniqueStrings(libraries);
-}
-
-function hasApplicationScriptSignals(value: string): boolean {
-  return /(?:intercom|drift|\bcrisp\b|zendesk|freshchat|chatwoot|openai\/chat|gtag\s*\(|google-analytics|googletagmanager|segment\.|mixpanel|posthog|hotjar|fullstory|sentry|serviceWorker|sendBeacon|\bfetch\s*\(|XMLHttpRequest|\bstripe\b|paypal|checkout|captcha|recaptcha|turnstile|__CF\$cv\$params|cdn-cgi\/challenge-platform|\bauth\b|login|logout|signIn|signOut|WebSocket|EventSource|\/api\/(?:chat|auth|user|account|billing|payment)|graphql)/i.test(value);
-}
-
-function hasFrameworkBundleScriptSignals(value: string): boolean {
-  return /(?:globalThis\.)?(?:TURBOPACK|webpackChunk[\w$-]*)\s*\|\||(?:globalThis\.)?(?:TURBOPACK|webpackChunk[\w$-]*)\s*\.push\s*\(|\b__webpack_require__\b|\bparcelRequire\b/i.test(value);
-}
-
-function hasVisualScriptSignals(value: string): boolean {
-  return /(?:\bgsap\s*\.|ScrollTrigger|\bTHREE\b|\bd3\s*\.|\bp5\s*\.|\blottie\b|\bSwiper\b|requestAnimationFrame|\.animate\s*\(|getAnimations\s*\(|IntersectionObserver|classList\.(?:add|remove|toggle)|\.style\.[a-z]|setAttribute\(\s*['"](?:class|style|aria-expanded)|addEventListener\(\s*['"](?:scroll|wheel|mouseenter|mouseover|pointerenter|click))/i.test(value);
-}
-
-function hasHydrationScriptSignals(value: string): boolean {
-  return /(?:webpackChunk|__NEXT_DATA__|_next\/static|ReactDOM|hydrateRoot|createRoot\s*\(|\bVue\b|createApp\s*\(|__NUXT__|angular|vite|parcelRequire|document\.(?:body|querySelector|getElementById)|innerHTML|insertAdjacentHTML|appendChild)/i.test(value);
-}
-
-function runtimeApplicationReasonCodes(value: string): string[] {
-  const reasons: string[] = [];
-  if (/(?:intercom|drift|\bcrisp\b|zendesk|freshchat|chatwoot|openai\/chat)/i.test(value)) reasons.push('chat_or_support_application');
-  if (/(?:gtag\s*\(|google-analytics|googletagmanager|segment\.|mixpanel|posthog|hotjar|fullstory|sentry|sendBeacon)/i.test(value)) reasons.push('analytics_or_tracking');
-  if (/(?:__CF\$cv\$params|cdn-cgi\/challenge-platform|captcha|recaptcha|turnstile)/i.test(value)) reasons.push('security_or_challenge_runtime');
-  if (/(?:serviceWorker|\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|\/api\/|graphql)/i.test(value)) reasons.push('network_or_private_api');
-  if (/(?:\bstripe\b|paypal|checkout|billing|payment|captcha|recaptcha|turnstile|\bauth\b|login|logout|signIn|signOut)/i.test(value)) reasons.push('business_or_identity_function');
-  return reasons.length > 0 ? uniqueStrings(reasons) : ['application_business_code'];
-}
-
-function runtimeVisualReasonCodes(value: string): string[] {
-  const reasons: string[] = [];
-  if (/\bgsap\s*\.|\.animate\s*\(|requestAnimationFrame/i.test(value)) reasons.push('animation');
-  if (/ScrollTrigger|IntersectionObserver|addEventListener\(\s*['"](?:scroll|wheel)/i.test(value)) reasons.push('scroll_trigger');
-  if (/mouseenter|mouseover|pointerenter|\bhover\b/i.test(value)) reasons.push('hover_interaction');
-  if (/classList\.|\.style\.|setAttribute\(\s*['"](?:class|style|aria-expanded)/i.test(value)) reasons.push('visual_dom_state');
-  return reasons.length > 0 ? uniqueStrings(reasons) : ['visual_behavior'];
 }
 
 async function writeEvidence(
@@ -1317,6 +1228,13 @@ function materializeCompilerHtml(
   return withEmbeddedCss.replace(/<link\b[^>]*\brel\s*=\s*(["'])[^"']*\bstylesheet\b[^"']*\1[^>]*>/gi, (tag) => {
     const href = String(tag.match(/\bhref\s*=\s*(["'])(.*?)\1/i)?.[2] || '').trim();
     const resource = findResource(resources, href, resourceBase);
+    // The compiler reads Google family, italic and axis metadata from this
+    // link. The separate network-denied browser capture still strips it.
+    if (!resource && URL.canParse(href)) {
+      const url = new URL(href.replaceAll('&amp;', '&'));
+      if (url.origin === 'https://fonts.googleapis.com'
+        && /^\/css2?$/.test(url.pathname) && url.searchParams.has('family')) return tag;
+    }
     if (!resource || !isCssResource(resource)) return '';
     const css = resolveStylesheetResources(
       Buffer.from(resource.bytes).toString('utf8'),

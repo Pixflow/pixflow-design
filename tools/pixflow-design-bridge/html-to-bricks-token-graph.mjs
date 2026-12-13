@@ -10,10 +10,13 @@ export function reconcilePixflowHtmlTokenGraph({
   pageSettings = {},
   sourceClassIdByName = new Map(),
   runtimeVariables = {},
+  runtimeVariableNames = [],
   routeContract = {},
   existingGlobalData = {},
   colorSystem = {},
+  elementSettings = [],
   additionalSettings = [],
+  includeSourceLiteralFallback = false,
 } = {}) {
   const declarations = parsePixflowStylesheetDeclarations(cssText);
   const variableDeclarations = declarations.filter((item) => firstString(item?.property).startsWith('--'));
@@ -82,9 +85,9 @@ export function reconcilePixflowHtmlTokenGraph({
     const resolved = resolveToken(name);
     const emittedValue = resolved.ok && (resolved.resolution === 'authored_fallback' || resolved.resolution === 'cycle_fallback')
       ? resolved.value
-      : firstString(declaration.value, 'unset');
+      : declaration.value;
     const simpleClass = firstString(declaration.selector).match(/^\.([A-Za-z0-9_-]+)$/);
-    if (simpleClass) {
+    if (simpleClass && !includeSourceLiteralFallback) {
       const classId = firstString(sourceClassIdByName?.get?.(simpleClass[1]));
       const classItem = classById.get(classId);
       if (classItem) appendClassTokenDefinition(classItem, name, emittedValue, declaration.media);
@@ -92,8 +95,14 @@ export function reconcilePixflowHtmlTokenGraph({
     }
     const selector = normalizeTokenSelector(declaration.selector);
     if (!selector) continue;
-    const rule = `${selector} { ${name}: ${emittedValue}; }`;
-    pageTokenBlocks.push(declaration.media ? `@media ${declaration.media} { ${rule} }` : rule);
+    // Keep imported declarations together in source order. Bricks emits
+    // class controls in first-use order, which can reverse gradient stops.
+    // The later class alias pass connects these rules to normalized classes.
+    const priority = declaration.important ? ' !important' : '';
+    const rule = `${selector} { ${name}: ${emittedValue}${priority}; }`;
+    const mediaRule = declaration.media ? `@media ${declaration.media} { ${rule} }` : rule;
+    const conditional = declaration.condition ? `${declaration.condition} { ${mediaRule} }` : mediaRule;
+    pageTokenBlocks.push(declaration.outerLayer ? declaration.outerLayer + ' { ' + conditional + ' }' : conditional);
   }
   if (pageTokenBlocks.length > 0) {
     pageSettings.customCss = uniqueStrings([firstString(pageSettings.customCss), ...pageTokenBlocks]).join('\n');
@@ -103,7 +112,19 @@ export function reconcilePixflowHtmlTokenGraph({
   const outputDefinedNames = new Set([
     ...variableDeclarations.map((item) => firstString(item.property)),
     ...trustedDestinationVariableNames,
+    ...arrayValue(runtimeVariableNames).filter(name => /^--[\w-]+$/.test(name)),
+    ...[...firstString(pageSettings.customCss).matchAll(/@property\s+(--[\w-]+)\s*\{/gi)].map(match => match[1]),
   ]);
+  // Per-element variables live in the cascade. Preserve var(--delay) at
+  // its point of use so siblings can supply different values at runtime.
+  for (const settings of [...arrayValue(elementSettings), ...arrayValue(globalClasses).map(item => item?.settings)]) {
+    for (const [key, css] of Object.entries(record(settings))) {
+      if (key.split(':')[0] !== '_cssCustom' || typeof css !== 'string' || !css.includes('--')) continue;
+      for (const declaration of parsePixflowStylesheetDeclarations(css)) {
+        if (declaration.property.startsWith('--')) outputDefinedNames.add(declaration.property);
+      }
+    }
+  }
   for (const classItem of arrayValue(globalClasses)) {
     rewriteUndefinedReferencesDeep(classItem.settings, {
       definitions: outputDefinedNames,
@@ -137,7 +158,7 @@ export function reconcilePixflowHtmlTokenGraph({
     colorSystem,
     existingGlobalData,
   });
-  applyResourceReferences(globalClasses, resourceAdditions);
+  applyResourceReferences(globalClasses, resourceAdditions, includeSourceLiteralFallback);
   for (const variable of resourceAdditions.variables) {
     const cssVariable = firstString(variable?.cssVariable);
     if (cssVariable) outputDefinedNames.add(cssVariable);
@@ -220,7 +241,9 @@ function resolveCssValue(value, stack, resolveToken) {
 function parseVarReferences(value) {
   const source = String(value || '');
   const result = [];
-  const pattern = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+  // Escaped punctuation is part of the token name, not a reference to
+  // the shorter prefix (e.g. a fractional spacing step or a ratio).
+  const pattern = /var\(\s*(--(?:[\w\u0080-\uffff-]|\\[^\r\n])+)\s*(?=[,)])/g;
   let match;
   while ((match = pattern.exec(source)) !== null) {
     const open = source.indexOf('(', match.index);
@@ -605,7 +628,11 @@ function buildResourceAdditions({ colourInventory, repeatedValueCandidates, colo
   };
 }
 
-function applyResourceReferences(globalClasses, additions) {
+function applyResourceReferences(globalClasses, additions, includeSourceLiteralFallback) {
+  // A scoped insertion can use these controls before Bricks serves the global variable sheet.
+  const reference = (variable, literal) => includeSourceLiteralFallback
+    ? `var(${variable}, ${literal})`
+    : `var(${variable})`;
   const colours = arrayValue(additions?.colourReferences);
   const values = arrayValue(additions?.valueReferences);
   const visit = (value, path = []) => {
@@ -616,13 +643,13 @@ function applyResourceReferences(globalClasses, additions) {
         if (key === '_cssCustom') continue;
         const colour = colours.find((candidate) => normalizeCssValue(candidate.value) === normalizeCssValue(item));
         if (colour) {
-          value[key] = `var(${colour.cssVariable})`;
+          value[key] = reference(colour.cssVariable, item);
           continue;
         }
         const category = categoryForSettingPath(nextPath);
         const token = values.find((candidate) => candidate.semanticRole === category
           && normalizeCssValue(candidate.value) === normalizeCssValue(item));
-        if (token) value[key] = `var(${token.cssVariable})`;
+        if (token) value[key] = reference(token.cssVariable, item);
       } else if (item && typeof item === 'object') visit(item, nextPath);
     }
   };

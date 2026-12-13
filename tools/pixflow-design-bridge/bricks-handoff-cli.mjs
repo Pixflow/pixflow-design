@@ -78,17 +78,30 @@ import {
   buildPixflowStyleOwnershipReport,
   encodePixflowCssIdentifier,
   extractPixflowCssClassNames,
+  extractPixflowFontRules,
+  formatBricksControlCss,
+  indexPixflowNativeClassCascade,
+  orderPixflowNativeClassCascade,
+  parsePixflowDeclarationBlock,
   parsePixflowStylesheetDeclarations,
+  projectPixflowNestedConditions,
+  projectPixflowInertScriptingMedia,
+  projectPixflowSourceMainSelectors,
+  prunePixflowInlineBackgroundPositionRules,
+  prunePixflowShadowedMediaLayout,
+  topLevelStyleRules,
   replacePixflowCssClassSelector,
   resolvePixflowSimpleClassCascade,
 } from './html-to-bricks-style-ownership.mjs';
 import {
+  collectRetainedScriptClassHooks,
   reconcilePixflowHtmlClassLifecycle,
   reconcilePixflowHtmlClassRenameDependencies,
 } from './html-to-bricks-class-lifecycle.mjs';
 import { reconcilePixflowHtmlTokenGraph } from './html-to-bricks-token-graph.mjs';
 
 const VERSION = '0.2.29';
+const CSS_IMPORTANT_SUFFIX = /\s*!\s*important\s*$/i;
 const DEFAULT_REST_NAMESPACE = 'pixflow-design/v1';
 const DEFAULT_STAGE = 'stage_a';
 const DEFAULT_STAGE_B_REPAIR_ATTEMPTS = 0;
@@ -522,7 +535,7 @@ function parseArgs(args) {
 }
 
 export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSystem, fontSystem }) {
-  const html = await readTextFile(htmlFile, 'Stage A artifact for Stage B baseline');
+  const sourceHtml = await readTextFile(htmlFile, 'Stage A artifact for Stage B baseline');
   const resolvedIconSystem = Object.keys(objectValue(iconSystem)).length > 0
     ? objectValue(iconSystem)
     : await buildStageBIconSystem(
@@ -540,6 +553,33 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
       objectValue(plan?.metadata),
       { conversionPolicy: objectValue(plan?.conversionPolicy) },
     );
+  return compilePixflowStageBHtmlBaseline({ sourceHtml, plan, iconSystem: resolvedIconSystem, fontSystem: resolvedFontSystem });
+}
+
+export function compilePixflowStageBHtmlBaseline({ sourceHtml, plan, iconSystem: resolvedIconSystem = {}, fontSystem = {}, onProgress }) {
+  const editableImport = isPixflowEditableHtmlImport(plan);
+  const derivedFontSystem = editableImport && Object.keys(fontSystem).length === 0
+    ? buildPixflowEditableHtmlFontSystem(sourceHtml, isPixflowStageBSourceFidelityClonePlan(plan), plan?.localFontRefs)
+    : fontSystem;
+  const sourceWeightAliases = new Map(arrayValue(derivedFontSystem.fonts)
+    .filter(entry => entry.sourceWeightAlias)
+    .map(entry => [entry.family.toLowerCase(), entry.sourceWeightAlias]));
+  const importedFonts = editableImport
+    ? preserveImportedFontStack(sourceHtml, plan?.installedFontFamilies, plan?.localFontFamilies, sourceWeightAliases,
+      new Set(arrayValue(derivedFontSystem.fonts).filter(font => font.sourceWeightMedia).map(font => font.family.toLowerCase())))
+    : { html: sourceHtml, aliases: [] };
+  const html = editableImport ? materializePixflowTaggedMedia(importedFonts.html) : sourceHtml;
+  const documentRoot = parsePixflowStageBHtmlDocument(html);
+  const localFontAliases = importedFonts.rewriteInlineStyles?.(documentRoot) ?? importedFonts.aliases;
+  if (localFontAliases.length || sourceWeightAliases.size) {
+    plan = {
+      ...plan,
+      localFontFamilies: uniqueStrings([
+        ...arrayValue(plan?.localFontFamilies), ...localFontAliases.map(item => item.alias), ...sourceWeightAliases.values(),
+      ]),
+    };
+  }
+  const resolvedFontSystem = derivedFontSystem;
   const bricksCompatibility = objectValue(plan?.bricksCompatibility);
   const compatibilityContext = bricksCompatibility.schema
     ? bricksCompatibility
@@ -548,7 +588,27 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
       breakpoints: plan?.bricksBreakpoints || plan?.breakpoints || [],
       breakpointMode: plan?.bricksBreakpointMode,
     });
-  const cssText = extractStageBStyleText(html);
+  const rawCss = extractStageBStyleText(html);
+  const authoredCss = editableImport ? projectPixflowNestedConditions(rawCss) : rawCss;
+  const frozenSource = editableImport
+    && plan?.sourceEvidence?.renderedSnapshot?.captureMode === 'script-disabled-import'
+    && !extractStageBScripts(html).length;
+  // WordPress has JavaScript enabled even when the captured design carries no source scripts.
+  const sourceCss = frozenSource ? projectPixflowInertScriptingMedia(authoredCss) : authoredCss;
+  const sourceContract = firstString(plan?.conversionPolicy?.sourceContract, plan?.sourceContract);
+  const boundaryCss = sourceContract === 'editable-html-empty-document'
+    ? buildPixflowImportedBodyClassCss(documentRoot, sourceCss) : '';
+  const retainsMain = editableImport && findFirstPixflowHtmlElement(documentRoot,
+    node => node.tag === 'main' && !isPixflowStageBFlattenedMainBoundary(node, plan));
+  const mainCss = retainsMain ? projectPixflowSourceMainSelectors(sourceCss) : sourceCss;
+  const positionedSelectors = new Set(editableImport ? flattenPixflowHtmlElements(documentRoot).flatMap(node => {
+    const id = pixflowStageBAttr(node, 'id');
+    if (!/^[a-z_][\w-]*$/i.test(id)) return [];
+    const inline = parseStageBCssDeclarations(pixflowStageBAttr(node, 'style'))['background-position'];
+    return inline && parsePixflowStageBBackgroundPosition(inline) ? [`#${id}`] : [];
+  }) : []);
+  const combinedCss = [prunePixflowInlineBackgroundPositionRules(mainCss, positionedSelectors), boundaryCss].filter(Boolean).join('\n');
+  const cssText = editableImport ? prunePixflowShadowedMediaLayout(combinedCss) : combinedCss;
   // Responsive media rules are projected into Bricks breakpoint controls or
   // scoped class CSS below. Container queries have no native Bricks control,
   // so keep their source rules out of the unconditional cascade and preserve
@@ -558,8 +618,18 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
     stripPixflowStageBAtRuleBlocks(cssText, 'media'),
     'container',
   );
-  const rules = extractStageBCssRuleSummaries(baseCssText);
+  // The page stylesheet retains the actual root size. Responsive rem lengths
+  // must stay relative in both the native controls and the source variables.
+  const layerOrder = new Map();
+  const editableDeclarations = editableImport ? parsePixflowStylesheetDeclarations(cssText, layerOrder) : [];
+  const responsiveRoot = hasPixflowResponsiveRootSize(editableDeclarations);
+  const rules = extractStageBCssRuleSummaries(baseCssText, responsiveRoot ? { rootRemPx: 16 } : {});
+  onProgress?.('classes');
   const classInfo = buildPixflowStageBHtmlClassInfo(html, cssText, rules, {
+    editableDeclarations,
+    layerOrder,
+    editableSourceRoot: isPixflowEditableHtmlImport(plan) ? documentRoot : null,
+    frozenSource,
     breakpoints: plan?.bricksBreakpoints || plan?.breakpoints || [],
     existingGlobalClasses: plan?.existingGlobalClasses || plan?.bricksGlobalClasses || [],
     allowedUtilityClasses: plan?.routeContract?.variableAuthority?.allowedUtilityClasses
@@ -568,10 +638,30 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
     sourceId: plan?.sourceId || plan?.metadata?.sourceId || plan?.source?.id,
     title: plan?.title || plan?.metadata?.title || plan?.source?.title,
     fontSystem: resolvedFontSystem,
+    localFontFamilies: plan?.localFontFamilies,
     compatibilityContext,
   });
-  const documentRoot = parsePixflowStageBHtmlDocument(html);
+  classInfo.frozenSource = frozenSource;
+  // Measuring the source with scripting disabled does not imply that the
+  // imported page is static. Native controls must work in both cases.
+  classInfo.measuredImport = editableImport
+    && plan?.sourceEvidence?.renderedSnapshot?.captureMode === 'script-disabled-import';
+  // Authored IDs may be replaced by Bricks element IDs in the iframe.
+  // A positioned descendant must still contain its absolutely placed art.
+  classInfo.relativeContainers = editableDeclarations.filter(rule => rule.property === 'position'
+    && !rule.media && !rule.condition && rule.value === 'relative'
+    && /^#[\w-]+(?:\s+(?:>\s*)?[\w.-]+)*\s*>\s*\.[\w-]+$/.test(rule.selector));
+  classInfo.absoluteArtwork = editableDeclarations.filter(rule => rule.property === 'position'
+    && !rule.media && !rule.condition && rule.value === 'absolute' && /^(?:\.[\w-]+)+$/.test(rule.selector));
+  // A generated inline box can turn leading indentation into a visible gap.
+  const generatedPrefixes = new Set(editableDeclarations.filter(item => item.property === 'content'
+    && !/^(?:none|normal)$/.test(item.value)).map(item => item.selector));
+  classInfo.inlinePrefixes = editableDeclarations.filter(item => item.property === 'display'
+    && /^(?:inline-block|inline-flex|inline-grid)$/.test(item.value) && generatedPrefixes.has(item.selector)
+    && /^[.#][\w-]+::?before$/.test(item.selector)).map(item => item.selector.split(':')[0]);
   const body = findFirstPixflowHtmlElement(documentRoot, (node) => node.tag === 'body') || documentRoot;
+  classInfo.quirksDocument = isPixflowEditableHtmlImport(plan) && /<html\b/i.test(html)
+    && !/^(?:\s|<!--[\s\S]*?-->)*<!doctype\s/i.test(html);
   assignPixflowStageBInternalSourceIds(body);
   const roots = getPixflowStageBBodyRootNodes(body);
   const pageStructureRoots = arrayValue(body?.children)
@@ -598,6 +688,50 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
   // recorded, referenced, or validated.
   const usedElementIds = new Set();
 
+  const sourceScripts = html === sourceHtml ? plan?.scripts || extractStageBScripts(html) : extractStageBScripts(html);
+  const sourceUsesUnicornStudio = editableImport
+    && (plan.sourceUsesUnicornStudio === true || sourceScripts.some(isPixflowSourceUnicornStudioLoader))
+    && Boolean(findFirstPixflowHtmlElement(body, node =>
+      /^[a-z0-9_-]{6,64}$/i.test(pixflowStageBAttr(node, 'data-us-project'))
+      && !pixflowStageBAttr(node, 'data-us-project-src')));
+  const scripts = sourceUsesUnicornStudio
+    ? sourceScripts.filter(script => !isPixflowSourceUnicornStudioLoader(script)) : sourceScripts;
+  const standaloneScripts = scripts.filter(script =>
+    ['module', 'importmap'].includes(getHtmlAttr(script.attrs, 'type').toLowerCase()));
+  const typedScripts = plan.preserveStandaloneModules ? standaloneScripts.map(script => {
+    const code = firstString(script.javascriptCode);
+    const animeModule = editableImport && getHtmlAttr(script.attrs, 'type').toLowerCase() === 'module'
+      ? normalizePixflowSourceAnimeModule(code) : '';
+    return animeModule ? { ...script, javascriptCode: animeModule, animeModule: true } : script;
+  }).filter(script => !editableImport || !/\banimejs\b/.test(firstString(script.javascriptCode)) || script.animeModule) : [];
+  const classicScripts = scripts.filter(script => !standaloneScripts.includes(script));
+  const scriptCode = resolvePixflowNativeVideoLookups(buildStageBJavaScriptCode(scripts, editableImport), documentRoot);
+  const scriptClassHooks = editableImport ? uniqueStrings([
+    ...collectRetainedScriptClassHooks(scriptCode),
+    ...arrayValue(plan.nativeActionClasses).filter(name => typeof name === 'string'
+      && /^[a-zA-Z][\w-]{0,63}$/.test(name) && classInfo.declarationsByClass.has(name)),
+  ]) : [];
+  if (editableImport) {
+    const displayRules = classInfo.editableDeclarations.filter(item => item.property === 'display');
+    if (displayRules.some(item => /^(?:[a-z][\w-]*\s+(?:>\s*)?)+a$/i.test(item.selector))) {
+      classInfo.runtimeClassHooks = new Set(collectRetainedScriptClassHooks(scriptCode, { classListChangesOnly: true }));
+      classInfo.contextualLinkDisplayRules = displayRules;
+    }
+    classInfo.sourceLucide = plan.sourceUsesLucide === true || hasPixflowSourceLucideLoader(html);
+    const strokeWidth = scriptCode.match(/\blucide\.createIcons\s*\(\s*\{\s*attrs\s*:\s*\{\s*['"]stroke-width['"]\s*:\s*(\d+(?:\.\d+)?)\s*,?\s*\}\s*,?\s*\}\s*\)/)?.[1];
+    if (strokeWidth) classInfo.sourceLucideStrokeWidth = strokeWidth;
+    classInfo.runtimeMarkerAttributes = new Set([...scriptCode.matchAll(/\[(data-[\w-]+)(?=[\]=~^$*|\s])/g)]
+      .map(match => match[1]));
+    classInfo.sourceWrapsRevealWords = classInfo.runtimeMarkerAttributes.has('data-reveal-words')
+      && /\.createElement\(\s*['"]span['"]\s*\)/.test(scriptCode)
+      && /\.className\s*=\s*['"]word-reveal['"]/.test(scriptCode);
+  }
+  if (isPixflowEditableHtmlImport(plan) && /\.(?:src|textContent|innerHTML)\s*=/.test(scriptCode)) {
+    classInfo.runtimeElementIds = new Set([...scriptCode.matchAll(/(['"])#?([A-Za-z][\w:-]*)\1/g)]
+      .map(match => match[2]));
+    classInfo.runtimeImageContainers = collectPixflowStageBRuntimeImageContainers(scriptCode);
+  }
+  onProgress?.('elements');
   const pageContext = createPixflowStageBHtmlCompilerContext({
     scope: 'page',
     plan,
@@ -691,7 +825,6 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
     }
   }
 
-  const scriptCode = buildStageBJavaScriptCode(plan?.scripts || extractStageBScripts(html));
   const themeStylePayload = buildPixflowStageBThemeStylePayload({
     sourceId: firstString(plan?.sourceId, plan?.metadata?.sourceId),
     title: firstString(plan?.title, plan?.metadata?.title, 'Pixflow Handoff'),
@@ -701,25 +834,57 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
     fontSystem: resolvedFontSystem,
     plan,
     compatibilityContext,
+    hasSourceTable: /<table\b/i.test(html),
   });
-  const pageSettings = buildPixflowStageBPageSettings(scriptCode, plan);
+  const classicScriptCode = standaloneScripts.length
+    ? resolvePixflowNativeVideoLookups(buildStageBJavaScriptCode(classicScripts, editableImport), documentRoot) : scriptCode;
+  const pageSettings = buildPixflowStageBPageSettings(
+    classInfo.sourceLucide ? classicScriptCode.replace(/^(\s*)lucide\.createIcons\s*\(/gm, '$1globalThis.lucide?.createIcons?.(') : classicScriptCode,
+    {
+      ...plan,
+      sourceUsesChartJs: editableImport && (plan.sourceUsesChartJs === true || hasPixflowSourceChartJsLoader(html)),
+      sourceUsesAnimeLegacy: editableImport && (plan.sourceUsesAnimeLegacy === true || hasPixflowSourceAnimeLegacyLoader(html)),
+      sourceUsesUnicornStudio,
+    },
+    typedScripts.map(script => ({
+      scriptType: getHtmlAttr(script.attrs, 'type').toLowerCase(),
+      code: resolvePixflowNativeVideoLookups(buildStageBJavaScriptCode([script], editableImport), documentRoot),
+      animeModule: script.animeModule === true,
+    })),
+  );
   applyPixflowStageBPageBaseCss(
     pageSettings,
     rules,
     classInfo.cssVariables,
-    buildPixflowStageBFontMappingOptions(resolvedFontSystem),
+    { ...buildPixflowStageBFontMappingOptions(resolvedFontSystem, plan?.localFontFamilies), preserveAuthoredFontStack: editableImport },
     cssText,
     {
       sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(plan),
+      fragment: normalizeStageBGenerationScope(plan?.conversionPolicy?.generationScope) !== 'full_page',
       themeStylePayload,
     },
   );
   applyPixflowStageBMeasuredDocumentCss(pageSettings, plan, resolvedFontSystem, themeStylePayload);
-  ensurePixflowStageBFlexContainerDisplay(classInfo.globalClasses);
+  if (classInfo.pageLayoutCss.length) {
+    pageSettings.customCss = [pageSettings.customCss, ...new Set(classInfo.pageLayoutCss)].filter(Boolean).join('\n');
+  }
+  if (localFontAliases.length) {
+    pageSettings.customCss = [buildPixflowLocalFontAliases(localFontAliases), pageSettings.customCss]
+      .filter(Boolean).join('\n');
+  }
+  if (!editableImport) ensurePixflowStageBFlexContainerDisplay(classInfo.globalClasses);
 
   const content = pageContext.content;
   const headerContent = headerContext.content;
   const footerContent = footerContext.content;
+  if (editableImport) {
+    preserveImportedFontOpticalSizing(html, classInfo, pageSettings, themeStylePayload, {
+      fullPage: normalizeStageBGenerationScope(plan?.conversionPolicy?.generationScope) === 'full_page',
+      hasHeader: headerContent.length > 0,
+      hasFooter: footerContent.length > 0,
+      sourceWeightAliases,
+    });
+  }
   const flattenedPageBoundaryProjection = applyPixflowStageBFlattenedPageBoundaryCss(
     pageSettings,
     documentRoot,
@@ -731,11 +896,12 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
   // unstyled here and its intrinsic-width children inherit Bricks' stretch.
   preservePixflowStageBFlattenedMainAnchor(content, documentRoot, classInfo, {
     boundaryProjected: flattenedPageBoundaryProjection.applied,
+    plan,
   });
   const intrinsicFlexItemDefaults = applyPixflowStageBIntrinsicFlexItemDefaults(
     [content, headerContent, footerContent],
     classInfo.globalClasses,
-    { sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(plan) },
+    { sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(plan), editableImport },
   );
   applyPixflowStageBSourceFidelityClonePageSettings(pageSettings, plan, headerContent, footerContent);
   applyPixflowStageBHeaderBaselineContract(headerContent, plan?.headerPlan, classInfo, {
@@ -744,7 +910,20 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
   });
   // Pixflow-owned: inline rich-text marks keep their class attribute inside
   // Bricks text/heading HTML, so their selector CSS must live at page scope.
-  applyPixflowStageBInlineMarkupPageCss(pageSettings, [content, headerContent, footerContent], classInfo);
+  preservePixflowEmbeddedTextStyles([content, headerContent, footerContent], classInfo);
+  const elementNativeOwners = editableImport
+    ? collectPixflowAuthoredIdControlOwners([content, headerContent, footerContent], classInfo)
+    : new Map();
+  if (editableImport) {
+    const buckets = [content, headerContent, footerContent];
+    applyPixflowEditableFallbackControls(buckets, classInfo, compatibilityContext, frozenSource && hasPixflowBricks25Controls(compatibilityContext));
+    if (frozenSource) {
+      assignPixflowSharedInlineCss(buckets.flat(), documentRoot, classInfo);
+      if (hasPixflowBricks25Controls(compatibilityContext)) assignPixflowImageContexts(buckets.flat(), classInfo);
+    }
+  }
+  applyPixflowStageBInlineMarkupPageCss(pageSettings, [content, headerContent, footerContent], classInfo,
+    scriptClassHooks);
   const tokensUsed = extractPixflowStageBTokenReferences(`${html}\n${cssText}`);
   const themeStyleDefaultPruning = {
     skipped: true,
@@ -752,38 +931,349 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
     prunedPropertyCount: 0,
     entries: [],
   };
-  const emptyClassPruning = removePixflowStageBEmptyGlobalClasses(classInfo, [content, headerContent, footerContent]);
+  const selectorClassHooks = new Set(scriptClassHooks);
+  if (editableImport) {
+    const layoutDeclarations = parsePixflowStylesheetDeclarations(classInfo.pageLayoutCss.join('\n'));
+    for (const declaration of [...classInfo.editableDeclarations, ...layoutDeclarations]) {
+      for (const name of extractPixflowCssClassNames(declaration.selector)) selectorClassHooks.add(name);
+      // A class used only by an attribute selector can exclude a subtree
+      // from inherited styling without owning any rules of its own.
+      for (const match of declaration.selector.matchAll(/\[\s*class\s*~=\s*(["']?)([\w-]+)\1\s*\]/gi)) {
+        selectorClassHooks.add(match[2]);
+      }
+    }
+  }
+  const elementBuckets = [content, headerContent, footerContent];
+  const emptyClassPruning = removePixflowStageBEmptyGlobalClasses(classInfo, elementBuckets, selectorClassHooks);
+  const localClassNames = new Set(elementBuckets.flat().flatMap(element => firstString(element.settings?._cssClasses).split(/\s+/)).filter(Boolean));
   const classLifecycleReport = reconcilePixflowHtmlClassLifecycle({
     globalClasses: classInfo.globalClasses,
     elementBuckets: [content, headerContent, footerContent],
     classPlan: classInfo.classOwnershipPlan,
     pageSettings,
     classIdBySourceName: classInfo.classIdByName,
+    pageOwnsDetachedStyles: editableImport,
   });
   const preliminaryStyleOwnershipReport = buildPixflowStyleOwnershipReport({
     cssText,
+    elementNativeOwners,
+    localClassNames,
     sourceHtml: html,
     globalClasses: classInfo.globalClasses,
     sourceClassIdByName: classInfo.classIdByName,
     usageByClass: classInfo.usageByClass,
     cascadeDecisions: classInfo.cascadeDecisions,
+    scopedClassNativeOwners: classInfo.scopedClassNativeOwners,
+    nativeSelectorOwners: classInfo.nativeSelectorOwners,
     pageSettings,
     compatibilityContext,
     themeStylePayload,
   });
+  const staticBodyClasses = new Set(pixflowStageBHtmlClassList(body)
+    .filter(name => !classInfo.runtimeClassHooks?.has(name) && !scriptClassHooks.includes(name)));
+  const sourceTemplates = {
+    header: headerContent.length > 0,
+    footer: footerContent.length > 0,
+    preserveBodyState: true,
+    staticBodyClasses,
+    variantGuards: new Map(),
+  };
+  for (const [selector, owner] of classInfo.nativeSelectorOwners) {
+    if (!owner.variantProperties) continue;
+    const base = selector.replace(/\.[\w-]+(?=(?:\s+[a-z][\w-]*)?$)/i, '');
+    for (const property of owner.variantProperties) {
+      const key = base + ':' + property;
+      const variants = sourceTemplates.variantGuards.get(key) || [];
+      variants.push(selector);
+      sourceTemplates.variantGuards.set(key, variants);
+    }
+  }
+  const hasGroupedForms = elementBuckets.some(bucket => bucket.some(element => element.settings?.pixflowHtmlGroupedLayout));
   appendPixflowStyleOwnershipPageFallbacks(pageSettings, preliminaryStyleOwnershipReport, {
+    hasGroupedForms,
     representedSelectors: flattenedPageBoundaryProjection.representedSelectors,
+    sourceTemplates: editableImport ? sourceTemplates : {},
+    authoredInlineSizing: classInfo.authoredInlineSizing,
+    deferResponsiveIdChildPadding: classInfo.responsiveIdChildPadding,
+    deferResponsiveStateDisplay: classInfo.responsiveStateDisplay,
   });
+  if (isPixflowEditableHtmlImport(plan)) {
+    const dynamicClasses = new Set(scriptClassHooks);
+    const ignoredSourceOrders = new Set(preliminaryStyleOwnershipReport.ignoredDeclarations.map(item => item.sourceOrder));
+    const authoredDeclarations = classInfo.editableDeclarations;
+    // The source body isn't a Bricks element. Its layered utility can own
+    // a native child control and still need to paint the transparent gaps
+    // between siblings. Preserve the source layer and never paint fragments.
+    if (staticBodyClasses.size && sourceContract === 'editable-html-empty-document'
+      && normalizeStageBGenerationScope(plan?.conversionPolicy?.generationScope) === 'full_page') {
+      const bodySelectors = new Set([...staticBodyClasses].flatMap(name => {
+        const selector = buildPixflowStageBCssClassSelector(name);
+        return [selector, 'body' + selector];
+      }));
+      // A class-only body qualifier is absent from the Bricks DOM. Give
+      // its descendant rules the same additional class specificity as at
+      // source, including at media widths. Leave dynamic states alone.
+      const descendants = [];
+      for (const item of authoredDeclarations) {
+        const match = /^(\.[\w-]+)(\s+|\s*>\s*)(.+)$/.exec(item.selector);
+        if (match && bodySelectors.has(match[1]) && !/^[+~]/.test(match[3])) {
+          descendants.push({ ...item, selector: '#brx-content.pixflow-generated-page' + match[2] + match[3] });
+        }
+      }
+      appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: descendants });
+      const backdrop = authoredDeclarations.filter(item => item.condition && bodySelectors.has(item.selector)
+        && /^(?:color|background(?:-color)?)$/.test(item.property));
+      appendPixflowStyleOwnershipPageFallbacks(pageSettings, {
+        declarations: backdrop.map(item => ({ ...item, selector: '#brx-content.pixflow-generated-page' })),
+      });
+    }
+    const sourceNodes = flattenPixflowHtmlElements(documentRoot);
+    const overlappingColors = overlappingPixflowAncestorColors(sourceNodes, authoredDeclarations);
+    const positionedByClass = sourceNodes.filter(node => pixflowStageBHtmlClassList(node)
+      .some(name => classInfo.declarationsByClass.get(name)?.position));
+    const contextualTagMargins = new Set(authoredDeclarations.map(pixflowStageBContextualTagMargin).filter(Boolean));
+    const breakpointWidths = new Set(normalizePixflowStageBBricksBreakpoints(compatibilityContext.breakpoints)
+      .map(point => point.width));
+    const reducedMotionProperties = new Map();
+    for (const item of authoredDeclarations) {
+      if (!/prefers-reduced-motion/i.test(item.media) || item.important) continue;
+      for (const name of extractPixflowCssClassNames(item.selector)) {
+        if (!reducedMotionProperties.has(name)) reducedMotionProperties.set(name, new Set());
+        reducedMotionProperties.get(name).add(item.property);
+      }
+    }
+    // Sibling state rules can be emitted in reverse order by separate Bricks
+    // class sheets. Replay competing direct-child display rules in source order.
+    const childDisplays = new Map();
+    const choiceNames = new Set(sourceNodes.filter(isPixflowStageBStandaloneStateControl).flatMap(pixflowStageBHtmlClassList));
+    const positionalMarginTags = new Set();
+    for (const item of authoredDeclarations) {
+      if (/^margin(?:-|$)/.test(item.property)) {
+        const tag = /^([a-z][\w-]*):(?:first|last|only)-child$/i.exec(item.selector)?.[1];
+        if (tag) positionalMarginTags.add(tag);
+      }
+      if (item.property !== 'display' || item.media || item.condition) continue;
+      const parent = /^(\.[\w-]+)\s*>\s*\.[\w-]+$/.exec(item.selector)?.[1];
+      if (!parent) continue;
+      if (!childDisplays.has(parent)) childDisplays.set(parent, new Set());
+      childDisplays.get(parent).add(item.value);
+    }
+    // Bricks prefixes imported classes. Match the original class attribute
+    // for icon-font pseudos before the prefix changes a starts-with match.
+    const sourceClassNames = new Set(sourceNodes.flatMap(pixflowStageBHtmlClassList));
+    const iconDefaults = [];
+    for (const item of authoredDeclarations) {
+      const prefix = /^\[class\^=["']([\w-]+)["']\](::?before|::?after)$/.exec(item.selector);
+      if (prefix) {
+        const matches = [...sourceClassNames].filter(name => name.startsWith(prefix[1]) && /^[\w-]+$/.test(name));
+        if (matches.length) iconDefaults.push({ ...item, selector: ':is(.' + matches.join(', .') + ')' + prefix[2] });
+      }
+    }
+    // Bricks re-enables pointer events on draggable nodes. Use its native
+    // canvas-only visibility switch for inert fixed layers so they remain
+    // editable in Structure and keep their frontend state selectors.
+    const nativeStyles = new Map(classInfo.globalClasses.map(entry => [entry.id, entry.settings]));
+    for (const bucket of elementBuckets) {
+      for (const { name, children, settings } of bucket) {
+        if (!settings?._cssGlobalClasses?.some(id => nativeStyles.get(id)?._position === 'fixed')
+          && settings?._position !== 'fixed') continue;
+        const style = Object.assign({}, ...arrayValue(settings._cssGlobalClasses).map(id => nativeStyles.get(id)), settings);
+        if (style._position !== 'fixed' || style._pointerEvents !== 'none') continue;
+        // A translucent texture can intercept every click in the editor.
+        // Only suppress empty, foreground, edge-to-edge layout boxes.
+        const screenDecoration = !children?.length && ['section', 'div', 'block', 'container'].includes(name)
+          && Number(style._zIndex) > 0
+          && ['_top', '_right', '_bottom', '_left'].every(key => /^0(?:px|rem|em|%)?$/.test(style[key]));
+        if (String(style._opacity) === '0' || screenDecoration) {
+          settings._hideElementBuilder = true;
+        }
+      }
+    }
+    appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: iconDefaults });
+    const competingLayout = pixflowCompetingLayoutRules(sourceNodes, authoredDeclarations);
+    // An additional #brx-content prefix would outrank the more specific
+    // native child selectors used to preserve intrinsic inline line boxes.
+    const nativeDescendantDisplays = new Map();
+    for (const element of elementBuckets.flat()) {
+      if (!element.settings?._cssId) continue;
+      for (const child of arrayValue(element.selectors)) {
+        if (child.settings?._display && /^\.[\w-]+$/.test(child.selector)) {
+          nativeDescendantDisplays.set('#' + element.settings._cssId + ' ' + child.selector, child.settings._display);
+        }
+      }
+    }
+    // Replaying only a responsive inset reset would erase later offsets
+    // in the same query. Track individual selectors across grouped rules.
+    const resetOffsets = new Set();
+    const responsiveOffsets = new Set();
+    for (const item of authoredDeclarations) {
+      if (!item.media || !/^(?:inset|top|right|bottom|left)$/.test(item.property)) continue;
+      for (const selector of splitPixflowCssSelectorList(item.selector)) {
+        const key = JSON.stringify([item.media, item.condition, selector]);
+        if (item.property === 'inset' && item.value === 'auto') resetOffsets.add(key);
+        if (resetOffsets.has(key)) responsiveOffsets.add(item);
+      }
+    }
+    const exact = authoredDeclarations.filter(item => competingLayout.has(item)
+      ||
+      (/^#[\w-]+\s+\.[\w-]+$/.test(item.selector) && /^(?:width|display|line-height)$/.test(item.property)
+        && !(item.property === 'display' && !item.media && !item.condition && !item.important
+          && nativeDescendantDisplays.get(item.selector) === item.value))
+      || (item.property === 'color' && overlappingColors.has(item.selector))
+      // A standalone input replaces the native form wrapper on the
+      // frontend. Its state must be applied to the input itself.
+      || (choiceNames.size && choiceNames.has(/^\.([\w-]+):(?:checked|indeterminate|disabled)$/.exec(item.selector)?.[1]))
+      // A page-scoped positional reset gains an ID. Give competing
+      // ID-qualified spacing the same scope so its original priority wins.
+      || (/^margin(?:-|$)/.test(item.property)
+        && positionalMarginTags.has(/^#[\w-]+\s+([a-z][\w-]*)$/i.exec(item.selector)?.[1]))
+      || (/^#[\w-]+\s+\.[\w-]+\.[\w-]+$/.test(item.selector) && /^margin(?:-|$)/.test(item.property))
+      || (item.media && /^margin(?:-|$)/.test(item.property) && /^\.[\w-]+\s*>\s*li$/.test(item.selector))
+      || (/^h[1-6]\.[\w-]+$/.test(item.selector) && item.property === 'line-height')
+      || (item.property === 'display' && childDisplays.get(/^(\.[\w-]+)\s*>\s*\.[\w-]+$/.exec(item.selector)?.[1])?.size > 1)
+      ||
+      // Native class colours cannot express a header change conditional
+      // on the presence of a separate banner elsewhere in the document.
+      (/^html:has\(/i.test(item.selector) && /^background(?:-color)?$/.test(item.property))
+      || item.selector.includes('[data-pixflow-source-main]')
+      // Bricks adds a type class to a native class rule. A contextual source
+      // position still needs to win where it matches the same descendant.
+      || (item.property === 'position' && /^[\w.-]+(?:\s+|\s*>\s*)(?:[\w.-]+(?:\s+|\s*>\s*))*[a-z][\w-]*$/i.test(item.selector)
+        && positionedByClass.some(node => descendantControlMayCompete(item.selector, node)))
+      || isPixflowResponsiveIdChildPadding(item, classInfo.responsiveIdChildPadding)
+      || isPixflowResponsiveStateDisplay(item, classInfo.responsiveStateDisplay)
+      || /prefers-reduced-motion/i.test(item.media)
+      // A compound state that competes with a motion query needs the same
+      // page scope as that query to preserve the source selector's priority.
+      || (!item.media && !classInfo.nativeSelectorOwners.get(item.selector)?.variantProperties?.has(item.property)
+        && extractPixflowCssClassNames(item.selector).some(name =>
+        reducedMotionProperties.get(name)?.has(item.property) && !isPixflowStageBSimpleClassSelector(item.selector, name)))
+      // CSS individual translation and transform apply independently.
+      // The native transform control can own only one transform list.
+      || (item.property === 'translate' && extractPixflowCssClassNames(item.selector).some(name =>
+        isPixflowStageBSimpleClassSelector(item.selector, name) && classInfo.declarationsByClass.get(name)?.transform))
+      || (item.media && item.property.startsWith('--'))
+      // Keep a normal contextual margin and its responsive default in the
+      // same scope, so the author wins in both contexts at each width.
+      || contextualTagMargins.has(pixflowStageBContextualTagMargin(item))
+      || (item.media && /^margin(?:-|$)/.test(item.property) && contextualTagMargins.has(item.selector))
+      || (/^#[\w-]+\b/.test(item.selector) && item.media && [...item.media.matchAll(/\bmax-width:\s*([\d.]+)px/gi)]
+        .some(match => !breakpointWidths.has(Number(match[1]))))
+      // Bricks transform controls can express a matrix, but an identity
+      // matrix still creates a containing block. Keep the authored CSS reset.
+      || (item.media && item.property === 'transform' && item.value === 'none')
+      || responsiveOffsets.has(item)
+      || (item.media && /^(?:top|right|bottom|left)$/.test(item.property) && item.value === 'auto')
+      || (item.media && /^#[\w-]+\s+\.[\w-]+\s+[bi]$/i.test(item.selector))
+      || (item.media && footerContent.length && /^footer\s/i.test(item.selector))
+      || (ignoredSourceOrders.has(item.sourceOrder) && /^(?:html|body)[.\[]/i.test(item.selector))
+      || (ignoredSourceOrders.has(item.sourceOrder) && !elementNativeOwners.has(item.sourceOrder)
+        && extractPixflowCssClassNames(item.selector).some(name => dynamicClasses.has(name)))
+    );
+    appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: exact.map(item => {
+      const selector = competingLayout.get(item);
+      return selector ? { ...item, selector } : item;
+    }) }, {
+      sourceTemplates,
+      hasGroupedForms,
+      authoredDeclarations,
+      neutralResponsiveIdChildPadding: classInfo.responsiveIdChildPadding,
+      neutralResponsiveStateDisplay: classInfo.responsiveStateDisplay,
+    });
+    // Chrome can expand an all-reset into hundreds of initial values.
+    // When Bricks splits the rest into controls, an ID-scoped residual
+    // shorthand would override its own later longhands. Keep source order.
+    const idResets = new Map();
+    const idRestorations = [];
+    for (const item of authoredDeclarations) {
+      if (item.media || item.condition || !/^#[\w-]+$/.test(item.selector)) continue;
+      const family = /^(?:font(?:-|$)|line-height$)/.test(item.property) ? 'font'
+        : /^flex-(?:flow|wrap|direction)$/.test(item.property) ? 'flex-flow' : '';
+      if (!family) continue;
+      const key = item.selector + family;
+      if (item.property === family && item.value === 'initial' && !item.important) idResets.set(key, true);
+      else if (idResets.has(key)) idRestorations.push(item);
+    }
+    if (idRestorations.length) appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: idRestorations });
+    appendPixflowLayeredClassOverrides(pageSettings, authoredDeclarations, documentRoot, classInfo);
+    appendPixflowLayeredDescendantOverrides(pageSettings, authoredDeclarations, documentRoot);
+    appendPixflowLayeredGridLines(pageSettings, authoredDeclarations, documentRoot, classInfo);
+    appendPixflowResponsiveVisibility(pageSettings, authoredDeclarations, documentRoot, plan.sourceEvidence?.renderedSnapshot);
+    const rootVariables = authoredDeclarations.filter(item => item.property.startsWith('--')
+      && splitPixflowCssSelectorList(item.selector).some(selector => /^(?:html|body|:root)$/.test(selector)));
+    const responsiveRootVariables = new Set(rootVariables.filter(item => item.media || item.condition).map(item => item.property));
+    // Use the same scope as the imported page foundation. Compare both base
+    // and conditional declarations there in source order, so the foundation's
+    // copy of a desktop token cannot make its mobile value unreachable.
+    appendPixflowStyleOwnershipPageFallbacks(pageSettings, {
+      declarations: rootVariables.filter(item => responsiveRootVariables.has(item.property))
+        .map(item => ({ ...item, selector: '#brx-content.pixflow-generated-page' })),
+    });
+    if (typedScripts.some(script => getHtmlAttr(script.attrs, 'type').toLowerCase() === 'module')) {
+      const pageVariables = authoredDeclarations.filter(item => item.property.startsWith('--'))
+        .flatMap(item => splitPixflowCssSelectorList(item.selector)
+          .filter(selector => /^(?:html|body)(?:[.#][\w-]+)+$/.test(selector))
+          .map(selector => ({
+            ...item,
+            selector: selector + ' #brx-content.pixflow-generated-page',
+          })));
+      const authoredDefaults = authoredDeclarations.flatMap(item => splitPixflowCssSelectorList(item.selector)
+        .filter(selector => (selector === 'body' && item.property === 'color' && /^var\(/.test(item.value))
+          || (selector === 'a' && item.property === 'text-decoration'))
+        .map(selector => ({ ...item, selector })));
+      appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: [...pageVariables, ...authoredDefaults] }, {
+        sourceTemplates: { preserveBodyState: true },
+      });
+      // Frontend modules stay out of Bricks' canvas. Use the source's own
+      // no-module presentation there so startup overlays cannot hide edits.
+      const canvasFallbacks = authoredDeclarations.flatMap(item => splitPixflowCssSelectorList(item.selector)
+        .filter(selector => /^html\.no-module\b/.test(selector))
+        .map(selector => ({ ...item, selector: selector.replace(/^html\.no-module\b/, 'body:not(.bricks-is-frontend)') })));
+      appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: canvasFallbacks }, {
+        sourceTemplates: { preserveBodyState: true },
+      });
+    }
+    const boundedMarkup = [...content, ...headerContent, ...footerContent]
+      .filter(element => element.name === 'html').map(element => firstString(element.settings?.html));
+    const containsPicture = boundedMarkup.some(markup => /<picture\b/i.test(markup));
+    const boundedIds = new Set(boundedMarkup
+      .map(markup => markup.match(/^<(?:canvas|img)\b([^>]*)>/i))
+      .filter(Boolean).map(match => getHtmlAttr(match[1], 'id')).filter(Boolean));
+    const svgIds = new Set([...content, ...headerContent, ...footerContent]
+      .filter(element => element.name === 'svg').map(element => firstString(element.settings?._cssId)).filter(Boolean));
+    const boundedLayout = authoredDeclarations.flatMap(item => splitPixflowCssSelectorList(item.selector)
+      .filter(selector => [...selector.matchAll(/#([\w-]+)/g)].some(match =>
+        boundedIds.has(match[1]) || (svgIds.has(match[1]) && /^[\s>]/.test(selector.slice(match.index + match[0].length)))))
+      .map(selector => ({ ...item, selector })));
+    appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: boundedLayout }, {
+      sourceTemplates: { preserveBodyState: true },
+    });
+    if (containsPicture) {
+      // Responsive pictures are emitted as bounded HTML because Bricks has no
+      // picture element. A class control on a native image cannot style the
+      // inner <img> in these fragments.
+      const pictureLayouts = authoredDeclarations
+        .flatMap(item => splitPixflowCssSelectorList(item.selector)
+          .filter(selector => /(?:^|[\s>])(?:img|picture)(?:[.#][\w-]+)*$/.test(selector))
+          .map(selector => ({ ...item, selector: selector.replace(/(\bimg(?:[.#][\w-]+)*)$/, '$1:where(picture > img)') })));
+      appendPixflowStyleOwnershipPageFallbacks(pageSettings, { declarations: pictureLayouts });
+    }
+  }
   const tokenGraphReport = reconcilePixflowHtmlTokenGraph({
     cssText,
     globalClasses: classInfo.globalClasses,
     pageSettings,
     sourceClassIdByName: classInfo.classIdByName,
     runtimeVariables: collectPixflowStageBRuntimeVariables(plan),
+    runtimeVariableNames: [...scriptCode.matchAll(/\bstyle\s*\.\s*setProperty\(\s*(['"])(--[\w-]+)\1\s*,/g)]
+      .map(match => match[2]),
     routeContract: plan?.routeContract || plan?.stage_b_route_contract || {},
     existingGlobalData: plan?.existingGlobalData || plan?.bricksGlobalData || {},
     colorSystem: plan?.colorSystem || {},
-    additionalSettings: [themeStylePayload.settings],
+    elementSettings: [...content, ...headerContent, ...footerContent].map(element => element.settings),
+    additionalSettings: [themeStylePayload.settings,
+      ...classInfo.globalClasses.flatMap(item => arrayValue(item.selectors).map(selector => selector.settings))],
+    includeSourceLiteralFallback: isPixflowEditableHtmlImport(plan),
   });
   const stageBColorSystem = structuredClone(objectValue(
     plan?.colorSystem
@@ -804,11 +1294,15 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
   });
   const styleOwnershipReport = buildPixflowStyleOwnershipReport({
     cssText,
+    elementNativeOwners,
+    localClassNames,
     sourceHtml: html,
     globalClasses: classInfo.globalClasses,
     sourceClassIdByName: classInfo.classIdByName,
     usageByClass: classInfo.usageByClass,
     cascadeDecisions: classInfo.cascadeDecisions,
+    scopedClassNativeOwners: classInfo.scopedClassNativeOwners,
+    nativeSelectorOwners: classInfo.nativeSelectorOwners,
     pageSettings,
     compatibilityContext,
     themeStylePayload,
@@ -821,7 +1315,16 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
     classInfo.globalClasses,
     [content, headerContent, footerContent],
     pageSettings,
+    { editableImport },
   );
+  if (editableImport) {
+    formatStageBStoredCssControls({
+      content,
+      header_content: headerContent,
+      footer_content: footerContent,
+      global_classes: classInfo.globalClasses,
+    });
+  }
 
   const baseline = {
     mode: 'pixflow_html_baseline',
@@ -975,8 +1478,137 @@ export async function buildPixflowStageBHtmlBaseline({ htmlFile, plan, iconSyste
   baseline.summary.sourceClassPreservation = sourceClassPreservation;
   // Compatibility alias for existing reports; no BEM normalization occurs.
   baseline.summary.scopedBemNormalization = sourceClassPreservation;
+  if (editableImport) baseline.summary.editableVerification = verifyPixflowEditableOutput(baseline, plan?.sourceEvidence?.renderedSnapshot);
   return baseline;
 }
+
+// Audit the emitted controls while the source-to-element binding still exists.
+// Counts stay in compiler diagnostics. Never put source values in logs or WP.
+function verifyPixflowEditableOutput(baseline, snapshot) {
+  const evidence = arrayValue(snapshot?.viewports).map(view => view?.completeness).filter(Boolean);
+  const svgTree = new Set();
+  const templateTree = new Set();
+  const forms = new Map();
+  const elements = [...baseline.content, ...baseline.headerContent, ...baseline.footerContent];
+  const sources = baseline.structureIr.scopes.flatMap(scope => scope.nodes).filter(node => node.type === 'element');
+  const owners = new Map();
+  const sourceClasses = new Set(sources.flatMap(node => node.classes));
+  const sourceIds = new Set();
+  const report = {
+    emptyViewports: evidence.filter(view => view.empty).length,
+    missingImages: evidence.reduce((max, view) => Math.max(max, Number(view.missingImages) || 0), 0),
+    embeddedSvgIds: 0, embeddedSvgAttributes: 0,
+    templateIds: 0, templateAttributes: 0, fieldControlIds: 0, formChildAttributes: 0,
+    canvasCount: 0, unresolvedIcons: 0, missingNativeIds: 0, duplicateSourceIds: 0, unmatchedAttributes: 0,
+    embeddedTextElements: 0,
+    elementCustomCss: 0, nativeCssCandidates: 0,
+    addedPixflowClasses: 0, unresolvedStyles: baseline.styleOwnershipReport.unresolvedDeclarationCount,
+    silentStyleLoss: baseline.styleOwnershipReport.silentLossCount,
+    exactFallbacks: baseline.structureReport.exactFallbackElementCount,
+    structureWarnings: baseline.structureReport.warningCount,
+  };
+  for (const element of elements) {
+    if (['heading', 'text-basic'].includes(element.name)
+      && /<(?:span|em|i|b|strong|small|mark|sub|sup)\b/i.test(element.settings?.text ?? '')) {
+      report.embeddedTextElements++;
+    }
+    const marker = arrayValue(element.settings?._attributes).find(attr => attr.name === 'data-pf-source-id');
+    if (marker) owners.set(marker.value, element.settings);
+  }
+  for (const source of sources) {
+    if (source.tag === 'canvas') report.canvasCount++;
+    if (source.tag === 'iconify-icon') report.unresolvedIcons++;
+    const svgChild = svgTree.has(source.parentNodeId);
+    if (svgChild || source.tag === 'svg') svgTree.add(source.nodeId);
+    const settings = owners.get(source.nodeId);
+    const inTemplate = templateTree.has(source.parentNodeId);
+    if (inTemplate || source.tag === 'template') templateTree.add(source.nodeId);
+    const parentForm = forms.get(source.parentNodeId);
+    if (source.tag === 'form' || parentForm) forms.set(source.nodeId, settings?.fields || parentForm || []);
+    for (const { name, value } of source.attributes) {
+      if (name === 'id' && value) {
+        // Never rename a duplicate automatically. Source fragments and scripts
+        // may depend on it, even inside a preserved SVG subtree.
+        if (svgChild && settings?._cssId !== value) report.embeddedSvgIds++;
+        if (sourceIds.has(value)) report.duplicateSourceIds++;
+        sourceIds.add(value);
+        if (settings?._cssId !== value) {
+          // Keep the raw count. Nested document nodes, SVG fragments and
+          // repeater fields use different editing surfaces from _cssId.
+          report.missingNativeIds++;
+          if (inTemplate) report.templateIds++;
+          // Standalone fields own a one-field Bricks form on the source
+          // node itself. Never look up field IDs in unrelated forms.
+          if (['input', 'textarea', 'select'].includes(source.tag)
+            && arrayValue(parentForm ?? settings?.fields).some(field => field.sourceId === value)) report.fieldControlIds++;
+        }
+      }
+      if (name === 'data-pf-source-id' || !/^(?:aria-|data-|(?:role|title|lang|dir|theme|translate|tabindex|hidden|inert|popover|popovertarget|popovertargetaction|contenteditable|draggable|spellcheck)$)/i.test(name)) continue;
+      if (settings?.link && ((name === 'aria-label' && settings.link.ariaLabel === value)
+        || (name === 'title' && settings.link.title === value))) continue;
+      if (!arrayValue(settings?._attributes).some(attr => attr.name === name && (attr.value ?? '') === value)) {
+        report.unmatchedAttributes++;
+        if (svgChild) report.embeddedSvgAttributes++;
+        else if (inTemplate) report.templateAttributes++;
+        else if (parentForm) report.formChildAttributes++;
+      }
+    }
+  }
+  for (const cls of baseline.globalClasses) {
+    if (/^pixflow-/i.test(cls.name) && !sourceClasses.has(cls.name)) report.addedPixflowClasses++;
+  }
+  const { elementCustomCss, nativeCssCandidates, customCssReasons } = auditPixflowEditableCssControls(baseline);
+  report.elementCustomCss = elementCustomCss;
+  report.nativeCssCandidates = nativeCssCandidates;
+  return { ...report, customCssReasons, requiresReview: Object.values(report).some(count => count > 0) };
+}
+
+// Use the same classifier on the compiled baseline and on the Bricks receipt.
+// Condition and selector buckets still need fidelity checks. They do not imply
+// that a native control would be unable to reproduce the declaration.
+export function auditPixflowEditableCssControls(baseline, onDeclaration) {
+  const elements = [...arrayValue(baseline.content), ...arrayValue(baseline.headerContent), ...arrayValue(baseline.footerContent)];
+  const classes = arrayValue(baseline.globalClasses);
+  const customCssReasons = {
+    conditional: 0, contextualSelector: 0, priority: 0, customProperty: 0,
+    noRegisteredControl: 0, incompatibleProfile: 0, valueNeedsReview: 0, nativeCandidate: 0, unparsed: 0,
+  };
+  let elementCustomCss = 0;
+  const classOwners = new Set(classes);
+  for (const owner of [...elements, ...classes]) {
+    const isClass = classOwners.has(owner);
+    const directSelector = isClass ? '.' + encodePixflowCssIdentifier(owner.name)
+      : '#' + encodePixflowCssIdentifier(owner.settings?._cssId || 'brxe-' + owner.id);
+    let hasElementCss = false;
+    for (const entry of [owner, ...arrayValue(owner.selectors)]) {
+      for (const [key, css] of Object.entries(entry.settings || {})) {
+        if (!key.startsWith('_cssCustom') || typeof css !== 'string' || !css.trim()) continue;
+        if (!isClass) hasElementCss = true;
+        const items = parsePixflowStylesheetDeclarations(css);
+        if (!items.length) customCssReasons.unparsed++;
+        for (const item of items) {
+          let reason;
+          if (item.kind !== 'declaration') reason = 'unparsed';
+          else if (item.media || item.condition) reason = 'conditional';
+          else if (item.selector !== '%root%' && item.selector !== directSelector) reason = 'contextualSelector';
+          else if (item.important) reason = 'priority';
+          else if (item.property.startsWith('--')) reason = 'customProperty';
+          else {
+            const mapping = resolvePixflowBricksCssMapping(item.property, baseline.bricksCompatibility);
+            if (mapping.reason === 'profile_incompatible') reason = 'incompatibleProfile';
+            else if (mapping.ownership !== 'native_control') reason = 'noRegisteredControl';
+            else reason = isPixflowStageBMappableCssDeclaration(item.property, item.value) ? 'nativeCandidate' : 'valueNeedsReview';
+          }
+          customCssReasons[reason]++;
+          onDeclaration?.({ ownerId: owner.id, isClass, key, property: item.property, reason });
+        }
+      }
+    }
+    if (hasElementCss) elementCustomCss++;
+  }
+  return { elementCustomCss, nativeCssCandidates: customCssReasons.nativeCandidate, customCssReasons };
+}
+
 
 function collectPixflowStageBRuntimeVariables(plan) {
   const viewports = arrayValue(objectValue(objectValue(plan?.sourceEvidence).renderedSnapshot).viewports);
@@ -1028,6 +1660,351 @@ function mergePixflowStageBTokenGraphResources(colorSystem, tokenGraphReport) {
   }
 }
 
+function isPixflowResponsiveIdChildPadding(item, selectors) {
+  return /^padding(?:-|$)/.test(item?.property) && selectors?.has(item.selector.replace(/\s*>\s*/g, '>'));
+}
+
+function isPixflowResponsiveStateDisplay(item, selectors) {
+  return item?.property === 'display' && item.media && !item.important && selectors?.has(item.selector);
+}
+
+function collectPixflowResponsiveStateDisplay(root, declarations) {
+  const stateClasses = new Set();
+  const responsive = new Set();
+  for (const item of declarations) {
+    if (item.property !== 'display') continue;
+    if (!item.media && !item.condition && item.value === 'none') {
+      const state = item.selector.match(/^\.([\w-]+):not\(\.[\w-]+\)$/)?.[1];
+      if (state) stateClasses.add(state);
+    } else if (item.media && !item.important && /^\.[\w-]+$/.test(item.selector)) {
+      responsive.add(item.selector);
+    }
+  }
+  const selectors = new Set();
+  if (!stateClasses.size || !responsive.size) return selectors;
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const names = pixflowStageBHtmlClassList(node);
+    if (!names.some(name => stateClasses.has(name))) continue;
+    for (const name of names) {
+      const selector = '.' + name;
+      if (responsive.has(selector)) selectors.add(selector);
+    }
+  }
+  return selectors;
+}
+
+// Bricks emits native controls outside the authored layer. Reconcile only
+// co-occurring component defaults and their stronger parent-layer utilities.
+function appendPixflowLayeredClassOverrides(settings, declarations, root, classInfo) {
+  const byClass = new Map();
+  for (const item of declarations) {
+    if (item.important || !/^(?:font-size|font-weight|line-height|width|border-(?:width|style|color|(?:(?:start|end)-(?:start|end)-)?radius)|padding(?:-block|-inline)?)$/.test(item.property)
+      || !/^@layer\s+[\w.-]+$/.test(item.outerLayer || item.condition)) continue;
+    const [name] = extractPixflowCssClassNames(item.selector);
+    if (!name || !isPixflowStageBSimpleClassSelector(item.selector, name)) continue;
+    if (!byClass.has(name)) byClass.set(name, []);
+    byClass.get(name).push(item);
+  }
+  if (!byClass.size) return;
+  // A CSS border reset without an explicit colour uses currentColor.
+  // Bricks fills an omitted colour with the theme border instead.
+  if (declarations.some(rule => rule.selector === '*' && !rule.media && !rule.important
+    && rule.property === 'border' && /^0(?:px)?\s+solid$/i.test(rule.value)
+    && (!rule.condition || /^@layer\s+[\w.-]+$/.test(rule.condition)))) {
+    const classes = new Map(classInfo.globalClasses.map(entry => [entry.id, entry]));
+    for (const [name, rules] of byClass) {
+      if (!rules.some(rule => !rule.media && rule.property === 'border-width')) continue;
+      const border = classes.get(classInfo.classIdByName.get(name))?.settings?._border;
+      if (border?.style && border.width && !border.color && !rules.some(rule => rule.property === 'border-color')) {
+        border.color = { raw: 'currentColor' };
+      }
+    }
+  }
+  const overrides = new Map();
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const rules = pixflowStageBHtmlClassList(node).flatMap(name => byClass.get(name) || []);
+    for (const base of rules) {
+      if (base.media || base.outerLayer) continue;
+      // A uniform Bricks border writes a shorthand including the theme
+      // colour, even when the source width/style class set no colour.
+      const shorthand = base.property === 'border-width'
+        && rules.some(rule => !rule.media && rule.selector === base.selector && rule.property === 'border-style')
+        && !rules.some(rule => !rule.media && rule.selector === base.selector && rule.property === 'border-color');
+      if (!shorthand && !base.condition.includes('.')) continue;
+      for (const item of rules) {
+        // Preserve @supports (for example, a colour-mix enhancement)
+        // when promoting the winning declaration out of its native layer.
+        const layer = item.outerLayer || item.condition;
+        const restoreColor = shorthand && item.property === 'border-color' && base.condition === layer;
+        const sameAxis = item.property === base.property
+          || (base.property === 'padding' && item.property.startsWith('padding-'))
+          || (base.property === 'border-radius' && item.property.endsWith('-radius'));
+        const strongerLayer = sameAxis && base.condition.startsWith(layer + '.');
+        if (!restoreColor && !strongerLayer) continue;
+        const selector = item.selector + ':is(' + base.selector + ')';
+        overrides.set(selector + item.sourceOrder, {
+          ...item, selector, condition: item.outerLayer ? item.condition : '', outerLayer: '',
+        });
+      }
+    }
+  }
+  const ordered = [...overrides.values()].sort((a, b) => a.sourceOrder - b.sourceOrder);
+  appendPixflowStyleOwnershipPageFallbacks(settings, { declarations: ordered });
+}
+
+// Bricks emits class CSS outside the cascade layers. A parent layer's
+// declarations win over nested defaults even if classes register in reverse.
+// Restrict the repair to co-occurring owners with identical target selectors.
+function appendPixflowLayeredDescendantOverrides(settings, declarations, root) {
+  const byClass = new Map();
+  const childAxes = new Map();
+  const direct = [];
+  for (const item of declarations) {
+    if (['padding', 'border-color'].includes(item.property) && !item.important && /^@layer\s+[\w.-]+$/.test(item.condition)) {
+      const child = /^\.[\w-]+\s*>\s*(\.[\w-]+)$/.exec(item.selector);
+      if (child) direct.push({ item, target: child[1] + ':' + item.property });
+    }
+    if (item.important || !/^(?:padding-(?:inline|block)|border-color)$/.test(item.property)
+      || !/^@layer\s+[\w.-]+$/.test(item.condition)) continue;
+    const axis = /^(\.[\w-]+):is\(\.[\w-]+\s*>\s*\1\)$/.exec(item.selector);
+    if (axis && !item.media) {
+      const target = axis[1] + ':' + (item.property === 'border-color' ? item.property : 'padding');
+      if (!childAxes.has(target)) childAxes.set(target, new Set());
+      childAxes.get(target).add(item.condition);
+    }
+    if (item.property === 'border-color') continue;
+    const match = /^(\.(?:[\w-]|\\:)+)(\s+:where\([a-z,\s]+\))$/i.exec(item.selector);
+    if (!match) continue;
+    const name = match[1].replaceAll('\\:', ':').slice(1);
+    if (!byClass.has(name)) byClass.set(name, []);
+    byClass.get(name).push({ item, suffix: match[2], owner: match[1] });
+  }
+  const strongerChildren = direct.filter(({ item, target }) =>
+    [...(childAxes.get(target) || [])].some(layer => layer.startsWith(item.condition + '.')));
+  if (strongerChildren.length) {
+    appendPixflowStyleOwnershipPageFallbacks(settings, {
+      declarations: strongerChildren.map(({ item }) => ({ ...item, condition: '' })),
+    });
+  }
+  if (byClass.size < 2) return;
+  const replay = new Map();
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const rules = pixflowStageBHtmlClassList(node).flatMap(name => byClass.get(name) || []);
+    for (const weaker of rules) {
+      if (weaker.item.media) continue;
+      for (const stronger of rules) {
+        if (weaker.owner === stronger.owner || weaker.suffix !== stronger.suffix
+          || weaker.item.property !== stronger.item.property
+          || !weaker.item.condition.startsWith(stronger.item.condition + '.')) continue;
+        const selector = stronger.owner + ':is(' + weaker.owner + ')' + stronger.suffix;
+        replay.set(selector + stronger.item.sourceOrder, { ...stronger.item, selector, condition: '' });
+      }
+    }
+  }
+  // Two component classes beat one default. An ID would also beat
+  // native responsive overrides on the individual child.
+  appendPixflowStyleOwnershipPageFallbacks(settings, {
+    declarations: [...replay.values()].sort((a, b) => a.sourceOrder - b.sourceOrder),
+  }, { neutralLayerScope: true });
+}
+
+// Global class registration order can differ from source layer order.
+// Only reconcile an observed hidden/visible pair on the exact combination
+// of classes. Replay the original query instead of freezing a viewport.
+function appendPixflowResponsiveVisibility(settings, declarations, root, snapshot) {
+  if (snapshot?.captureMode !== 'script-disabled-import') return;
+  const displays = new Map();
+  for (const item of declarations) {
+    if (item.property !== 'display' || item.important || !/^@layer\s+[\w.-]+$/i.test(item.condition)) continue;
+    const [name] = extractPixflowCssClassNames(item.selector);
+    if (!name || !isPixflowStageBSimpleClassSelector(item.selector, name)) continue;
+    if (!displays.has(name)) displays.set(name, []);
+    displays.get(name).push(item);
+  }
+  if (!displays.size) return;
+  const pairs = new Map();
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const rules = pixflowStageBHtmlClassList(node).flatMap(name => displays.get(name) || []);
+    const hidden = rules.find(item => !item.media && item.value === 'none');
+    if (!hidden) continue;
+    const media = rules.filter(item => item.media);
+    if (media.length !== 1) continue;
+    const [visible] = media;
+    if (visible.condition !== hidden.condition || visible.sourceOrder <= hidden.sourceOrder || visible.value === 'none') continue;
+    const samples = arrayValue(snapshot.nodesBySourceId?.[pixflowStageBAttr(node, 'data-pf-source-id')]);
+    // The browser blockifies an inline flex/grid item inside a flex/grid
+    // parent. Match that observation, then keep the authored inline value.
+    const observed = new Set(samples.map(sample => sample.styles?.display));
+    if (!observed.has('none') || (!observed.has(visible.value)
+      && !observed.has(visible.value.replace(/^inline-(?=flex$|grid$)/, '')))) continue;
+    for (const base of rules) {
+      if (base.media || base.value === 'none' || base.sourceOrder >= hidden.sourceOrder) continue;
+      const selector = hidden.selector + ':where(' + base.selector + visible.selector + ')';
+      pairs.set(selector, [hidden, visible].map(item => ({ ...item, condition: '', selector })));
+    }
+  }
+  appendPixflowStyleOwnershipPageFallbacks(settings, { declarations: [...pairs.values()].flat() });
+}
+
+// Bricks emits an unlayered grid span for native classes. A later media
+// longhand in that same source layer must still win on shared elements.
+// Limit the override to the actual competing pair and leave other uses alone.
+function appendPixflowLayeredGridLines(settings, declarations, root, classInfo) {
+  const lines = declarations.filter(item => /^@layer\s+[\w.-]+$/i.test(item.condition)
+    && !item.important && /^grid-(?:column|row)(?:-(?:start|end))?$/.test(item.property));
+  if (!lines.some(item => item.media)) return;
+  const byClass = new Map();
+  for (const item of lines) {
+    const [name] = extractPixflowCssClassNames(item.selector);
+    if (!name || !isPixflowStageBSimpleClassSelector(item.selector, name)) continue;
+    const entries = byClass.get(name) || [];
+    entries.push(item);
+    byClass.set(name, entries);
+  }
+  const overrides = new Map();
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const rules = pixflowStageBHtmlClassList(node).flatMap(name => byClass.get(name) || []);
+    for (const line of rules) {
+      if (!line.media || !/-(?:start|end)$/.test(line.property)) continue;
+      const axis = line.property.replace(/-(?:start|end)$/, '');
+      for (const base of rules) {
+        if (base.media || base.condition !== line.condition || base.sourceOrder >= line.sourceOrder
+          || (base.property !== axis && base.property !== line.property)) continue;
+        const [name] = extractPixflowCssClassNames(base.selector);
+        if (!classInfo.declarationsByClass.get(name)?.[base.property]) continue;
+        const selector = line.selector + ':where(' + base.selector + ')';
+        overrides.set(line.sourceOrder + ':' + selector, { ...line, condition: '', selector });
+      }
+    }
+  }
+  const ordered = [...overrides.values()].sort((a, b) => a.sourceOrder - b.sourceOrder);
+  appendPixflowStyleOwnershipPageFallbacks(settings, { declarations: ordered });
+}
+
+// Equal-specificity ancestor colours land in separate Bricks stylesheets.
+// Replay only selectors that actually compete on the same element.
+// Bricks emits native class controls in element order. Where two classes
+// on the same element compete, scope only the necessary authored exceptions.
+function pixflowCompetingLayoutRules(nodes, declarations) {
+  const rules = new Map();
+  const breakpoints = new Map();
+  const gutters = new Map();
+  const columns = new Map();
+  for (const item of declarations) {
+    const { selector, property } = item;
+    if (item.media && /^(?:width|padding(?:-|$))/.test(property)) {
+      const props = breakpoints.get(selector) || new Set();
+      props.add(property);
+      breakpoints.set(selector, props);
+    }
+    if (item.media || item.condition || item.important || item.outerLayer) continue;
+    if (property === 'padding' && /^\.[\w-]+$/.test(selector)) gutters.set(selector.slice(1), item);
+    const column = /^\.([\w-]+)\s*>\s*\*$/.exec(selector)?.[1];
+    if (column && /^(?:width|flex)$/.test(property)) {
+      const entries = columns.get(column) || [];
+      entries.push(item);
+      columns.set(column, entries);
+    }
+  }
+  // Page-scoped breakpoint resets gain an ID. A matching higher-priority
+  // source rule must gain the same scope, or the reset reverses the cascade.
+  const paddingClasses = new Set();
+  const childMarginParents = new Set();
+  const transformTargets = new Set();
+  for (const item of declarations) {
+    if (!item.media) continue;
+    if (item.property === 'padding' && /^(?:\.[\w-]+)+$/.test(item.selector)) paddingClasses.add(item.selector);
+    if (/^margin(?:-|$)/.test(item.property) && /^#[\w-]+\s*>\s*\*$/.test(item.selector)) {
+      childMarginParents.add(item.selector.split('>')[0].trim());
+    }
+    if (item.property === 'transform' && item.value === 'none') {
+      const target = /(?:\s|>)(\.[\w-]+)$/.exec(item.selector)?.[1];
+      if (target) transformTargets.add(target);
+    }
+  }
+  const paddedIds = new Set(nodes.filter(node => {
+    if (!paddingClasses.size || !pixflowStageBAttr(node, 'id')) return false;
+    const classes = pixflowStageBHtmlClassList(node);
+    return [...paddingClasses].some(selector => selector.slice(1).split('.').every(name => classes.includes(name)));
+  }).map(node => '#' + pixflowStageBAttr(node, 'id')));
+  for (const item of declarations) {
+    if (paddedIds.has(item.selector) && /^padding(?:-|$)/.test(item.property)) rules.set(item, null);
+    if (/^margin(?:-|$)/.test(item.property) && childMarginParents.has(/^(#[\w-]+)\s+\w+\.[\w-]+$/.exec(item.selector)?.[1])) {
+      rules.set(item, null);
+    }
+    if (item.property === 'transform' && transformTargets.has(/^(?:\.[\w-]+){2,}\s*>\s*(\.[\w-]+)$/.exec(item.selector)?.[1])) {
+      rules.set(item, null);
+    }
+  }
+  const variantBases = new Set();
+  for (const item of declarations) {
+    // Preserve a more specific child or compound selector when its base
+    // rule is moved to a page-scoped breakpoint.
+    if (!/^(?:width|padding(?:-|$))/.test(item.property)) continue;
+    const base = /^(\.[\w-]+(?:\s+(?:>\s*)?\.?[\w-]+)?)\.[\w-]+$/.exec(item.selector)?.[1];
+    if (base && breakpoints.has(base) && hasPixflowRelatedLayoutProperty(breakpoints.get(base), item.property)) {
+      rules.set(item, null);
+      if (item.property === 'width') variantBases.add(base);
+    }
+  }
+  for (const item of declarations) {
+    if (item.media && item.property === 'width' && variantBases.has(item.selector)) rules.set(item, null);
+  }
+  const pairs = new Map();
+  for (const node of nodes) {
+    const names = pixflowStageBHtmlClassList(node);
+    if (names.length < 2) continue;
+    const pads = names.map(name => gutters.get(name)).filter(Boolean);
+    for (const pad of pads) {
+      if (!/\bvar\(/.test(pad.value)) continue;
+      for (const earlier of pads) {
+        if (earlier.sourceOrder >= pad.sourceOrder || earlier.value === pad.value) continue;
+        const selectors = pairs.get(pad) || new Set();
+        selectors.add(pad.selector + earlier.selector);
+        pairs.set(pad, selectors);
+      }
+    }
+    // A base row width and its column count have equal specificity.
+    // Keep the flex basis and width together before responsive overrides.
+    const sizes = names.filter(name => columns.has(name));
+    if (sizes.length > 1) {
+      for (const name of sizes) {
+        const entries = columns.get(name);
+        if (entries.some(item => item.property === 'flex') && entries.some(item => item.property === 'width')) {
+          for (const item of entries) rules.set(item, null);
+        }
+      }
+    }
+  }
+  for (const [item, selectors] of pairs) rules.set(item, [...selectors].join(', '));
+  return rules;
+}
+
+function overlappingPixflowAncestorColors(nodes, declarations) {
+  const owners = new Map();
+  for (const rule of declarations) {
+    if (rule.property !== 'color') continue;
+    const match = /^#([\w-]+)\s+([a-z][\w-]*)$/i.exec(rule.selector);
+    if (!match) continue;
+    const byId = owners.get(match[2]) || new Map();
+    byId.set(match[1], rule.selector);
+    owners.set(match[2], byId);
+  }
+  const overlaps = new Set();
+  for (const node of nodes) {
+    const byId = owners.get(node.tag);
+    if (!byId || byId.size < 2) continue;
+    let first;
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      const selector = byId.get(pixflowStageBAttr(parent, 'id'));
+      if (!selector) continue;
+      if (first) overlaps.add(first).add(selector);
+      else first = selector;
+    }
+  }
+  return overlaps;
+}
+
 function appendPixflowStyleOwnershipPageFallbacks(pageSettings, ownershipReport, options = {}) {
   const representedSelectors = new Set(arrayValue(options.representedSelectors)
     .map((selector) => firstString(selector).trim())
@@ -1037,29 +2014,141 @@ function appendPixflowStyleOwnershipPageFallbacks(pageSettings, ownershipReport,
       item?.emitted !== true
       && firstString(item?.destination) !== 'variable_token_candidate'
       && !representedSelectors.has(firstString(item?.selector).trim())
+      && !isPixflowResponsiveIdChildPadding(item, options.deferResponsiveIdChildPadding)
+      && !isPixflowResponsiveStateDisplay(item, options.deferResponsiveStateDisplay)
     ));
   if (missing.length === 0) return;
-  const grouped = new Map();
+  // Give authored spacing and float variants priority over generic defaults
+  // even when the defaults are emitted under the content root's ID.
+  const positionalMargins = new Set();
+  const contextualBottomMargins = new Set();
+  const nativeContextualProperties = new Map();
+  const layoutVariantsBySelector = new Map();
+  if (options.sourceTemplates?.preserveBodyState) {
+    for (const item of ownershipReport.declarations) {
+      const descendant = item.emitted && item.destination === 'global_class_native_control'
+        && matchPixflowStageBSimpleDescendantClassSelector(item.selector);
+      const variant = !item.media && !item.condition && /^(?:(?:margin|padding|border)(?:-|$)|float$)/.test(item.property)
+        && /^([a-z][\w-]*)?((?:\.[\w-]+){2,})(?:\s+([a-z][\w-]*|\.[\w-]+))?$/i.exec(item.selector);
+      if (descendant) {
+        const name = descendant.descendantClass;
+        const properties = nativeContextualProperties.get(name) || new Set();
+        properties.add(item.property);
+        nativeContextualProperties.set(name, properties);
+      }
+      if (variant) {
+        const [, tag, classes, descendant] = variant;
+        const suffix = descendant ? ' ' + descendant : '';
+        for (const name of extractPixflowCssClassNames(classes)) {
+          for (const base of new Set([`.${name}${suffix}`, `${tag || ''}.${name}${suffix}`])) {
+            const variants = layoutVariantsBySelector.get(base) || [];
+            variants.push(item);
+            layoutVariantsBySelector.set(base, variants);
+          }
+        }
+      }
+    }
+    for (const item of options.authoredDeclarations || ownershipReport.declarations) {
+      const positional = pixflowStageBPositionalLayoutBase(item);
+      // An important positional longhand already beats an ordinary
+      // responsive shorthand. Let the other sides keep their breakpoint.
+      if (positional && !item.important && (positional.startsWith('#') || /\s*>\s*li$/.test(positional) || /^padding(?:-|$)/.test(item.property))) {
+        const variants = layoutVariantsBySelector.get(positional) || [];
+        variants.push(item);
+        layoutVariantsBySelector.set(positional, variants);
+      }
+      if (item.media || item.condition || !/^margin(?:-|$)/.test(item.property)) continue;
+      const positionBase = pixflowStageBPositionalMarginBase(item);
+      if (positionBase) positionalMargins.add(positionBase);
+      const marginOwner = item.selector.match(/^(#[\w-]+)\s+\.[\w-]+$/)?.[1];
+      if (marginOwner && ['margin', 'margin-bottom'].includes(item.property)) contextualBottomMargins.add(marginOwner);
+    }
+  }
+  const grouped = [];
   for (const item of missing) {
     const selector = firstString(item?.selector);
-    const property = firstString(item?.property).toLowerCase();
-    const value = firstString(item?.value);
+    const keyName = firstString(item?.property);
+    const property = keyName.startsWith('--') ? keyName : keyName.toLowerCase();
+    const value = pixflowStageBProjectedRootValue(selector, property, item?.value, options.sourceTemplates?.preserveBodyState);
     if (!selector || !property || !value || property === '@keyframes') continue;
     const media = firstString(item?.media);
-    const key = `${media}\u0000${selector}`;
-    const group = grouped.get(key) || { media, selector, declarations: [] };
-    group.declarations.push(`${property}: ${value}${item?.important ? ' !important' : ''};`);
-    grouped.set(key, group);
+    const condition = firstString(item?.condition);
+    const outerLayer = firstString(item?.outerLayer);
+    const simpleClass = /^(?:[a-z][\w-]*)?\.([\w-]+)$/i.exec(selector)?.[1];
+    const contextualProperties = nativeContextualProperties.get(simpleClass);
+    const variants = !item.important && layoutVariantsBySelector.get(selector);
+    // Scope the base reset normally except on an active, more specific
+    // native variant. Never change the precedence of an important reset.
+    const motionGuard = !item.important && /prefers-reduced-motion/i.test(media)
+      && options.sourceTemplates?.variantGuards?.get(selector + ':' + property)?.join(', ');
+    const guard = motionGuard || (variants && uniqueStrings(variants
+      .filter(variant => hasPixflowRelatedLayoutProperty(new Set([variant.property]), property))
+      .map(variant => variant.selector)).join(', '));
+    // The added scope must not let a responsive class override an inline
+    // dimension now stored in a native element control. Retain the rule for
+    // other uses of the same class and preserve authored !important values.
+    const variablePaddingDefault = options.sourceTemplates?.preserveBodyState && /^\.[\w-]+$/.test(selector)
+      && !item.important && property === 'padding' && /\bvar\(/.test(value);
+    const neutralScope = options.neutralLayerScope || variablePaddingDefault
+      || (options.sourceTemplates?.preserveBodyState && !item.important && /\bmin-width\s*:/i.test(media)
+        && !/\bmax-width\s*:/i.test(media) && /^(?:font-size|line-height)$/.test(property)
+        && extractPixflowCssClassNames(selector).some(name => isPixflowStageBSimpleClassSelector(selector, name)))
+      || isPixflowResponsiveIdChildPadding(item, options.neutralResponsiveIdChildPadding)
+      || isPixflowResponsiveStateDisplay(item, options.neutralResponsiveStateDisplay)
+      || Boolean(contextualProperties && hasPixflowRelatedLayoutProperty(contextualProperties, property))
+      || Boolean(media && !item.important && (
+      ((property === 'width' || property === 'height') && extractPixflowCssClassNames(selector).some(name => (
+        options.authoredInlineSizing?.get(name)?.has(property) && isPixflowStageBSimpleClassSelector(selector, name)
+      )))
+      || (!guard && /^margin(?:-|$)/.test(property) && positionalMargins.has(selector))
+      || (property === 'margin-bottom' && contextualBottomMargins.has(selector.match(/^(#[\w-]+)\s*>\s*\*$/)?.[1]))
+    ));
+    const key = `${media}\u0000${outerLayer}\u0000${condition}\u0000${selector}\u0000${neutralScope}\u0000${guard || ''}`;
+    const group = grouped.at(-1);
+    const declaration = `${property}: ${value}${item?.important ? ' !important' : ''};`;
+    if (group?.key === key) group.declarations.push(declaration);
+    else grouped.push({ key, media, condition, outerLayer, selector, neutralScope, guard, declarations: [declaration] });
   }
   const blocks = [];
-  for (const group of grouped.values()) {
+  for (const group of grouped) {
     const scopedSelector = splitPixflowCssSelectorList(group.selector)
-      .map((selector) => scopePixflowStyleOwnershipSelector(selector))
+      .flatMap((sourceSelector) => {
+        // Grouped fields reproduce their source selector cascade. Exclude
+        // those same controls from the generic, higher-specificity fallback.
+        const groupedAction = options.hasGroupedForms
+          && /^(?:button|input)\[type\s*=\s*(?:["'])?(?:button|reset|submit)(?:["'])?\]/i.test(sourceSelector);
+        const selector = groupedAction ? `${sourceSelector}:not(:where([data-pixflow-grouped-form] *))` : sourceSelector;
+        if (group.guard) {
+          // A variant needs its authored priority. Unmodified elements still
+          // need the scoped fallback to beat Bricks' native class defaults.
+          return [
+            scopePixflowStyleOwnershipSelector(selector, options.sourceTemplates, group.neutralScope) + `:not(:where(${group.guard}))`,
+            scopePixflowStyleOwnershipSelector(selector, options.sourceTemplates, true) + `:where(${group.guard})`,
+          ];
+        }
+        if (group.media && options.sourceTemplates?.preserveBodyState && /^(?:body|h[1-6])$/i.test(selector)) {
+          return scopePixflowStageBFoundationSelector(selector, {
+            header: options.sourceTemplates.header ? 'source_owned' : '',
+            footer: options.sourceTemplates.footer ? 'source_owned' : '',
+          }, true);
+        }
+        // Responsive padding defaults must yield to a more specific native
+        // descendant control. Keep the existing scope for responsive sizing
+        // and margins so earlier native dimensions don't cancel the breakpoint.
+        const genericIdChild = /^#[a-z_][\w-]*\s*>\s*\*$/i.test(selector)
+          && (!group.media || group.declarations.every(declaration => /^padding(?:-[\w-]+)?:/.test(declaration)));
+        const tagMarginDefault = !group.media && options.sourceTemplates?.preserveBodyState && /^[a-z][\w-]*\.[\w-]+$/i.test(selector)
+          && group.declarations.every(declaration => /^margin(?:-[\w-]+)?:/.test(declaration));
+        return scopePixflowStyleOwnershipSelector(selector, options.sourceTemplates, group.neutralScope || genericIdChild || tagMarginDefault
+          || /^(?:input|textarea)::placeholder$/i.test(selector));
+      })
       .filter(Boolean)
       .join(', ');
     if (!scopedSelector || group.declarations.length === 0) continue;
     const rule = `${scopedSelector} { ${group.declarations.join(' ')} }`;
-    blocks.push(group.media ? `@media ${group.media} { ${rule} }` : rule);
+    const conditionalRule = group.condition ? `${group.condition} { ${rule} }` : rule;
+    const layeredRule = group.outerLayer ? group.outerLayer + ' { ' + conditionalRule + ' }' : conditionalRule;
+    blocks.push(group.media ? `@media ${group.media} { ${layeredRule} }` : layeredRule);
   }
   if (blocks.length === 0) return;
   const settings = objectValue(pageSettings);
@@ -1067,14 +2156,60 @@ function appendPixflowStyleOwnershipPageFallbacks(pageSettings, ownershipReport,
   settings.customCss = [existing, ...blocks].filter(Boolean).join('\n');
 }
 
-function scopePixflowStyleOwnershipSelector(selector) {
+function scopePixflowStyleOwnershipSelector(selector, templates = {}, preserveSpecificity = false) {
   const value = firstString(selector);
   if (!value) return '';
   if (/^#brx-content(?:\b|\s|[.#:[>+~])/i.test(value)) return value;
+  const bodyScope = value.match(/^body((?:\.[\w-]+)+)(\s+|\s*>\s*)(.+)$/);
+  if (bodyScope && templates.staticBodyClasses?.size) {
+    const [, classes, combinator, descendant] = bodyScope;
+    const state = classes.replace(/\.([\w-]+)/g, (selector, name) =>
+      templates.staticBodyClasses.has(name) ? `:is(${selector}, :where(:has(#brx-content)))` : selector);
+    // A static source body class has no corresponding Bricks element.
+    // Preserve its specificity against other rules on the same descendants
+    // without adding arbitrary classes to WordPress's real body.
+    if (state !== classes) {
+      const root = templates.footer && /^footer\b/.test(descendant) ? '#brx-footer'
+        : templates.header && /^(?:header|nav)\b/.test(descendant) ? '#brx-header' : '#brx-content';
+      return `body${state} ${root}${combinator}${descendant}`;
+    }
+  }
+  // Scripts observe and update attributes or classes on the real body, which
+  // can also style an extracted header or footer outside the content wrapper.
+  if (/^body[.:\[]/i.test(value) && templates.preserveBodyState) return value;
+  if (/^html[.\[]/i.test(value) && templates.preserveBodyState) return value;
+  if (/^main(?=\s|>|$)/i.test(value) && templates.preserveBodyState) return value.replace(/^main/i, '#brx-content');
   if (/^(?::root|html|body)$/i.test(value)) return '#brx-content';
   if (/^(?:html|body)\b/i.test(value)) return value.replace(/^(?:html|body)\b/i, '#brx-content');
-  if (/^(?:\*|::?before|::?after)$/i.test(value)) return `:where(#brx-content) ${value}`;
-  return `#brx-content ${value}`;
+  if (/^(?:\*|::?before|::?after)$/i.test(value)) {
+    const roots = ['#brx-content'];
+    if (templates.header) roots.push('#brx-header');
+    if (templates.footer) roots.push('#brx-footer');
+    return `:where(${roots.join(', ')}) ${value}`;
+  }
+  const root = templates.footer && /^footer\b/i.test(value) ? '#brx-footer'
+    : templates.header && /^(?:header|nav)\b/i.test(value) ? '#brx-header' : '#brx-content';
+  // Semantic defaults and low-specificity sibling spacing must remain
+  // below source class rules and native descendant controls.
+  const tagChain = /^[a-z][\w-]*(?:(?:\s*[>+~]\s*|\s+)[a-z][\w-]*)*$/i.test(value);
+  // Scoped component CSS repeats semantic resets with a data attribute
+  // (e.g. ul[data-v-…]). Keep the attribute's specificity, not an extra ID.
+  const scopedTag = /^[a-z][\w-]*\[data-[\w-]+\]$/i.test(value);
+  const formFieldDefault = /^form\s+(?:input|select|textarea|button|label)(?:\[[^\[\]]+\]|::?[\w-]+)*$/i.test(value);
+  // Descendant resets must compete with class-owned rules at the
+  // source ID's specificity, without a second ID from our page wrapper.
+  const idReset = /^#[\w-]+\s+(?:\*|::?before|::?after)$/i.test(value);
+  const neutralScope = preserveSpecificity || idReset || (templates.preserveBodyState && (tagChain || scopedTag || formFieldDefault
+    || /^:where\(\.[^\s]+\s*>\s*:not\(:last-child\)\)$/i.test(value)));
+  return `${neutralScope ? `:where(${root})` : root} ${value}`;
+}
+
+function pixflowStageBProjectedRootValue(selector, property, value, editableImport) {
+  const cssValue = firstString(value);
+  // The source document clips this axis at the viewport. The Bricks content
+  // root is a regular element, where hidden would capture sticky descendants.
+  if (editableImport && /^(?:html|body)$/i.test(selector) && property === 'overflow-x' && /^hidden$/i.test(cssValue)) return 'clip';
+  return cssValue;
 }
 
 export function applyStageBGeneratedCapabilityRequirements(baseline, conversionPolicy = {}) {
@@ -1306,6 +2441,7 @@ function preserveScopedPrototypeBricksSourceClasses() {
 }
 
 function applyPixflowStageBIntrinsicFlexItemDefaults(elementGroups, globalClasses, options = {}) {
+  if (options.editableImport) return { applied: false, count: 0, elementIds: [], reason: 'use_scoped_browser_layout_defaults' };
   const elements = arrayValue(elementGroups).flatMap((group) => arrayValue(group));
   const elementById = new Map(elements.map((element) => [firstString(element?.id), element]).filter(([id]) => id));
   const classById = new Map(arrayValue(globalClasses)
@@ -1337,6 +2473,10 @@ function applyPixflowStageBIntrinsicFlexItemDefaults(elementGroups, globalClasse
       && firstString(settings._width) === '100%'
       && firstString(settings._widthMax) === '100%'
     );
+    if (options.sourceFidelityClone && [undefined, 'auto'].includes(effectiveWidth)
+      && effectiveMaxWidth === undefined && String(effectiveSetting(element, '_flexShrink')) === '0') {
+      settings._widthMax = 'none';
+    }
     if (effectiveWidth !== undefined && !converterOwnedContainerWidth) continue;
     // A max-width-only source block fills the available line and stops at its
     // cap. Bricks' row-flex block can instead shrink to converted min-content,
@@ -1356,7 +2496,7 @@ function applyPixflowStageBIntrinsicFlexItemDefaults(elementGroups, globalClasse
 
 function applyPixflowStageBFlattenedPageBoundaryCss(pageSettings, documentRoot, plan = {}, fontSystem = {}) {
   const target = '#brx-content';
-  const main = findFirstPixflowHtmlElement(documentRoot, (node) => isPixflowStageBFlattenedMainBoundary(node));
+  const main = findFirstPixflowHtmlElement(documentRoot, node => isPixflowStageBFlattenedMainBoundary(node, plan));
   if (!main || !isPixflowStageBSourceFidelityClonePlan(plan)) {
     return {
       applied: false,
@@ -1371,7 +2511,8 @@ function applyPixflowStageBFlattenedPageBoundaryCss(pageSettings, documentRoot, 
 
   const sourceNodeId = firstString(pixflowStageBAttr(main, 'data-pf-source-id'));
   const snapshot = objectValue(objectValue(plan?.sourceEvidence).renderedSnapshot || plan?.renderedSnapshot);
-  const evidence = arrayValue(objectValue(snapshot.nodesBySourceId)[sourceNodeId]);
+  const evidence = arrayValue(objectValue(snapshot.nodesBySourceId)[sourceNodeId])
+    .filter((entry) => !entry?.tag || entry.tag === 'main');
   if (!sourceNodeId || evidence.length === 0) {
     return {
       applied: false,
@@ -1514,7 +2655,7 @@ function applyPixflowStageBFlattenedPageBoundaryCss(pageSettings, documentRoot, 
 }
 
 function preservePixflowStageBFlattenedMainAnchor(content, documentRoot, classInfo = {}, options = {}) {
-  const main = findFirstPixflowHtmlElement(documentRoot, (node) => isPixflowStageBFlattenedMainBoundary(node));
+  const main = findFirstPixflowHtmlElement(documentRoot, node => isPixflowStageBFlattenedMainBoundary(node, options.plan));
   if (!main) return;
 
   // Pixflow-owned: the clean-room compiler intentionally flattens the HTML
@@ -1597,9 +2738,13 @@ function buildPixflowStageBThemeStylePayload({
   fontSystem,
   plan,
   compatibilityContext,
+  hasSourceTable,
 }) {
   const cssVariables = classInfo?.cssVariables instanceof Map ? classInfo.cssVariables : new Map();
-  const fontOptions = buildPixflowStageBFontMappingOptions(fontSystem);
+  const fontOptions = {
+    ...buildPixflowStageBFontMappingOptions(fontSystem, plan?.localFontFamilies),
+    preserveAuthoredFontStack: isPixflowEditableHtmlImport(plan),
+  };
   const declarationsByClass = classInfo?.declarationsByClass instanceof Map ? classInfo.declarationsByClass : new Map();
   const bodyDeclarations = extractPixflowStageBPageRuleDeclarations(rules, 'body');
   const htmlDeclarations = extractPixflowStageBPageRuleDeclarations(rules, 'html');
@@ -1622,12 +2767,36 @@ function buildPixflowStageBThemeStylePayload({
   };
   const nativeGlobalScopeSafe = templateOwnership.header === 'source_owned'
     && templateOwnership.footer === 'source_owned';
+  const editableImport = isPixflowEditableHtmlImport(plan);
+  const sourceFidelityClone = isPixflowStageBSourceFidelityClonePlan(plan);
+  const sourceRootRemPx = sourceFidelityClone ? inferStageBRootRemPxFromCss(cssText) : 16;
+  let sourceInheritedLineHeight = firstString(rootDeclarations['line-height'], htmlDeclarations['line-height'], 'normal');
+  if (editableImport) {
+    const resolved = resolvePixflowStageBCssVariableExpression(sourceInheritedLineHeight, cssVariables);
+    const relative = resolved?.match(/^([\d.]+)(em|%)$/i);
+    if (relative) {
+      const multiplier = Number(relative[1]) / (relative[2] === '%' ? 100 : 1);
+      sourceInheritedLineHeight = `${multiplier * sourceRootRemPx}px`;
+    }
+    if (/^(?:inherit|initial|unset|revert(?:-layer)?)$/i.test(sourceInheritedLineHeight)) {
+      sourceInheritedLineHeight = 'normal';
+    }
+  }
   const semanticDefaults = {};
   const bodyTypography = mapPixflowCssDeclarationsToBricksSettings(pickPixflowStageBInheritedTextDeclarations({
     ...browserDocumentDefaults.body,
     ...bodyDeclarations,
   }), { cssVariables, ...fontOptions })._typography;
   if (bodyTypography) {
+    if (editableImport) {
+      const shorthand = splitPixflowStageBFontShorthand(bodyDeclarations.font);
+      const inheritedLineHeight = firstString(bodyDeclarations['line-height'], shorthand.lineHeight);
+      if (inheritedLineHeight) {
+        bodyTypography['line-height'] = /^(?:inherit|unset)$/i.test(inheritedLineHeight)
+          ? sourceInheritedLineHeight
+          : inheritedLineHeight;
+      }
+    }
     semanticDefaults.bodyTypography = bodyTypography;
   }
   if (firstString(htmlDeclarations['font-size'], browserDocumentDefaults.html['font-size'])) {
@@ -1652,7 +2821,7 @@ function buildPixflowStageBThemeStylePayload({
     ? authoredSiteBackground
     : pickPixflowStageBFoundationBrowserBackground(browserDocumentDefaults);
   if (Object.keys(siteBackground).length > 0) semanticDefaults.siteBackground = siteBackground;
-  const link = pickPixflowStageBThemeStyleLink(linkDeclarations, cssVariables, fontOptions, templateOwnership);
+  const link = pickPixflowStageBThemeStyleLink(linkDeclarations, cssVariables, fontOptions, templateOwnership, isPixflowEditableHtmlImport(plan));
   if (Object.keys(link).length > 0) semanticDefaults.link = link;
   const button = pickPixflowStageBThemeStyleButton(buttonDeclarations, cssVariables, fontOptions);
   if (Object.keys(button).length > 0) semanticDefaults.button = button;
@@ -1665,14 +2834,25 @@ function buildPixflowStageBThemeStylePayload({
     semanticDefaults,
     nativeGlobalScopeSafe,
   });
+  if (editableImport) {
+    // The source body becomes the content wrapper. Inherit from the source
+    // root before projecting its rules, or the live theme becomes its parent.
+    for (const item of foundationDeclarations) {
+      if (item.selector === 'body' && item.property === 'line-height' && /^(?:inherit|unset)$/i.test(item.value)) {
+        item.value = sourceInheritedLineHeight;
+      }
+    }
+  }
   foundationDeclarations.push(...buildPixflowStageBFoundationBrowserDeclarationOwnership({
     browserDocumentDefaults,
     semanticDefaults,
     existingDeclarations: foundationDeclarations,
     nativeGlobalScopeSafe,
   }));
-  if (isPixflowStageBSourceFidelityClonePlan(plan)) {
-    const sourceRootRemPx = inferStageBRootRemPxFromCss(cssText);
+  if (sourceFidelityClone) {
+    if (editableImport && !nativeGlobalScopeSafe) {
+      rebasePixflowImportedBodyFontSize(foundationDeclarations, cssText);
+    }
     for (let index = foundationDeclarations.length - 1; index >= 0; index -= 1) {
       const item = foundationDeclarations[index];
       if (firstString(item?.selector).toLowerCase() === 'html'
@@ -1683,7 +2863,7 @@ function buildPixflowStageBThemeStylePayload({
     foundationDeclarations.push({
       selector: 'html',
       property: 'font-size',
-      value: `${sourceRootRemPx}px`,
+      value: editableImport && hasPixflowResponsiveRootSize(classInfo.editableDeclarations) ? '1rem' : `${sourceRootRemPx}px`,
       important: true,
       sourceOrder: -1,
       group: 'css',
@@ -1713,7 +2893,28 @@ function buildPixflowStageBThemeStylePayload({
       firstString(item.control),
     );
   }
-  const stylesheet = buildPixflowStageBFoundationStylesheet(foundationDeclarations, templateOwnership);
+  const stylesheet = buildPixflowStageBFoundationStylesheet(foundationDeclarations, templateOwnership, {
+    editableImport,
+    // Some documents change only control text and padding. The Bricks
+    // reset would otherwise remove button chrome and stretch native inputs.
+    // Defer entirely to styled documents, including responsive overrides.
+    browserControlChrome: editableImport && !!(buttonDeclarations.padding || inputDeclarations.padding)
+      && classInfo?.editableDeclarations && !classInfo.editableDeclarations.some(({ selector, property }) =>
+        !/^(?:h[1-6]|p|img|a|main|section|nav|header|footer)$/i.test(selector)
+        && /^(?:all|(?:-webkit-)?appearance|border|background|color|(?:(?:min|max)-)?(?:width|height|inline-size|block-size))(?:-|$)/.test(property)),
+    hasLayeredMargin: editableImport && classInfo?.editableDeclarations.some(item =>
+      /^@layer\b/i.test(item.condition || '') && item.selector === '*' && item.property === 'margin'),
+    hasLayeredPadding: editableImport && classInfo?.editableDeclarations.some(item =>
+      /^@layer\b/i.test(item.condition || '') && /^padding(?:-|$)/.test(item.property)),
+    viewportHeight: editableImport ? pixflowStageBViewportHeightDocument(cssText) : '',
+    hasSourceTable,
+    isolateContent: editableImport && sourceFidelityClone && /[;{]\s*z-index\s*:\s*-\d+/i.test(cssText),
+    nativeBodyTypography: nativeGlobalScopeSafe ? bodyTypography : null,
+    universalMargin: extractPixflowStageBPageRuleDeclarations(rules, '*').margin,
+    hasUniversalBorderStyle: editableImport && rules.some(rule => rule.declarations?.['border-style']
+      && splitPixflowCssSelectorList(rule.selector).some(selector => selector.trim() === '*')),
+    blockquoteMargin: editableImport ? extractPixflowStageBPageRuleDeclarations(rules, 'blockquote').margin : undefined,
+  });
   preliminarySettings.css = { stylesheet };
   const settings = objectValue(mapped.value?.settings);
   const ownershipDeclarations = foundationDeclarations.map((item) => ({
@@ -1744,7 +2945,7 @@ function buildPixflowStageBThemeStylePayload({
       stylesheetDeclarationCount: ownershipDeclarations.filter((item) => item.destination === 'theme_style_stylesheet').length,
       syntheticCompatibilityRuleCount: 4,
       syntheticCompatibilityDeclarationCount: 5,
-      stylesheetBytes: Buffer.byteLength(stylesheet, 'utf8'),
+      stylesheetBytes: new TextEncoder().encode(stylesheet).byteLength,
       nativeSettingGroups: Object.keys(settings).filter((group) => !['conditions', 'css'].includes(group)).sort(),
     },
     dependencies: {
@@ -1755,13 +2956,16 @@ function buildPixflowStageBThemeStylePayload({
   return payload;
 }
 
-function applyPixflowStageBSvgIconClassControls(globalClasses, elementBuckets, pageSettings = {}) {
+function applyPixflowStageBSvgIconClassControls(globalClasses, elementBuckets, pageSettings = {}, options = {}) {
   const classesById = new Map(arrayValue(globalClasses)
     .map((classItem) => [firstString(classItem?.id), classItem])
     .filter(([id]) => id));
   const pageFallbacks = new Map();
+  const checkedOutlineClasses = new Set();
   for (const element of arrayValue(elementBuckets).flatMap((bucket) => arrayValue(bucket))) {
     if (firstString(element?.name).toLowerCase() !== 'icon') continue;
+    const importedLucide = options.editableImport
+      && firstString(element.settings?.icon?.icon).startsWith('pixflow:lucide-icons:');
     for (const classId of arrayValue(objectValue(element?.settings)._cssGlobalClasses)) {
       const classItem = classesById.get(firstString(classId));
       if (!classItem) continue;
@@ -1781,7 +2985,18 @@ function applyPixflowStageBSvgIconClassControls(globalClasses, elementBuckets, p
         svgFallbackDeclarations.push(`height: ${settings._height}`);
       }
       if (Object.keys(iconSettings).length > 0) settings.icon = iconSettings;
-      if (svgFallbackDeclarations.length > 0) {
+      if (importedLucide && !checkedOutlineClasses.has(classId)) {
+        checkedOutlineClasses.add(classId);
+        if (parsePixflowStylesheetDeclarations(settings._cssCustom).some(declaration => (
+          declaration.property === 'fill' && declaration.selector === '%root%' && declaration.value !== 'none'
+        ))) {
+          // The packaged outline group explicitly disables fill. Native
+          // Icon Fill also skips that group. Let the authored root fill
+          // reach that wrapper while preserving any explicit path fills.
+          settings._cssCustom += '\n%root% > [data-pixflow-icon-outline] {\n  fill: inherit;\n}';
+        }
+      }
+      if (!options.editableImport && svgFallbackDeclarations.length > 0) {
         const fallback = `%root% { ${svgFallbackDeclarations.join('; ')}; }`;
         if (!firstString(settings._cssCustom).includes(fallback)) {
           settings._cssCustom = [firstString(settings._cssCustom), fallback].filter(Boolean).join('\n');
@@ -2160,7 +3375,7 @@ function prunePixflowStageBThemeStyleDefaultsFromClassInfo(classInfo, themeStyle
   return summary;
 }
 
-function removePixflowStageBEmptyGlobalClasses(classInfo, elementBuckets = []) {
+function removePixflowStageBEmptyGlobalClasses(classInfo, elementBuckets = [], selectorHooks = new Set()) {
   if (!Array.isArray(classInfo?.globalClasses)) {
     return {
       removedClassCount: 0,
@@ -2168,7 +3383,13 @@ function removePixflowStageBEmptyGlobalClasses(classInfo, elementBuckets = []) {
       removedClasses: [],
     };
   }
-  const removable = classInfo.globalClasses.filter((classItem) => Object.keys(objectValue(classItem?.settings)).length === 0);
+  const removable = classInfo.globalClasses.filter((classItem) => {
+    if (Object.keys(objectValue(classItem?.settings)).length || arrayValue(classItem?.selectors).length) return false;
+    const sourceName = classInfo.sourceClassNameByClassId.get(classItem.id);
+    // Bricks strips punctuation from local class names at render time. Keep
+    // authored selector hooks that need the planner's normalized global name.
+    return !selectorHooks.has(sourceName) || /^[\w-]+$/.test(sourceName);
+  });
   if (removable.length === 0) {
     return {
       removedClassCount: 0,
@@ -2185,6 +3406,13 @@ function removePixflowStageBEmptyGlobalClasses(classInfo, elementBuckets = []) {
         continue;
       }
       const before = settings._cssGlobalClasses.length;
+      // A CSS or script selector may need the source class in the DOM even
+      // if the class itself does not need a saved Bricks global record.
+      const hooks = settings._cssGlobalClasses.filter(id => removableIds.has(id))
+        .map(id => classInfo.sourceClassNameByClassId.get(id)).filter(name => selectorHooks.has(name));
+      if (hooks.length) {
+        settings._cssClasses = uniqueStrings([...(settings._cssClasses || '').split(/\s+/), ...hooks]).join(' ');
+      }
       settings._cssGlobalClasses = settings._cssGlobalClasses
         .map(firstString)
         .filter((classId) => classId && !removableIds.has(classId));
@@ -2379,16 +3607,25 @@ function normalizePixflowStageBComparableValue(value) {
   return typeof value === 'string' ? normalizeWhitespace(value) : value;
 }
 
-function buildPixflowStageBPageSettings(scriptCode, plan = {}) {
+function buildPixflowStageBPageSettings(scriptCode, plan = {}, typedScripts = []) {
   const code = appendPixflowStageBRevealViewportReconciliation(firstString(scriptCode));
-  const libraryIds = detectStageBScriptLibraryUsage(code);
+  const libraryIds = detectStageBScriptLibraryUsage([code, ...typedScripts.filter(item => item.scriptType === 'module').map(item => item.code)]);
+  const chartDependency = plan.sourceUsesChartJs && /\bnew\s+(?:(?:window|globalThis)\.)?Chart\s*\(/.test(code);
+  const animeLegacy = plan.sourceUsesAnimeLegacy && /\banime\s*\(/.test(code);
+  const animeModule = typedScripts.some(item => item.animeModule);
+  if (chartDependency) libraryIds.push('chart-js');
+  if (animeLegacy) libraryIds.push('anime-js-legacy');
+  if (animeModule) libraryIds.push('anime-js-module');
+  if (plan.sourceUsesUnicornStudio) libraryIds.push('unicorn-studio');
+  const managedImportMotion = plan.sourceUsesUnicornStudio || chartDependency || animeLegacy || animeModule
+    || (plan.preserveStandaloneModules && libraryIds.some(id => ['gsap', 'three'].includes(id)));
   const librarySettings = Object.fromEntries(
     Object.entries(STAGE_B_SCRIPT_LIBRARY_SETTINGS)
       .filter(([, libraryId]) => libraryIds.includes(libraryId))
       .map(([settingKey]) => [settingKey, '1'])
   );
-  if (!code) {
-    return librarySettings;
+  if (!code && !typedScripts.length) {
+    return { ...librarySettings, ...(managedImportMotion ? { pixflowHtmlImportMotion: true } : {}) };
   }
   const sourceContract = firstString(
     plan?.conversionPolicy?.sourceContract,
@@ -2400,13 +3637,28 @@ function buildPixflowStageBPageSettings(scriptCode, plan = {}) {
       ? 'build-in-bricks-source'
       : 'prototype-bricks-stage-b',
     placement: 'bodyFooter',
-    dependencies: libraryIds,
+    dependencies: [
+      ...detectStageBScriptLibraryUsage(code),
+      ...(chartDependency ? ['chart-js'] : []),
+      ...(animeLegacy ? ['anime-js-legacy'] : []),
+    ],
     code,
     runPolicy: 'replace',
   };
+  const typedFragments = typedScripts.map(({ scriptType, code, animeModule }, index) => ({
+    ...fragment, id: fragment.id + '-' + scriptType + '-' + index, scriptType, code,
+    dependencies: scriptType === 'module'
+      ? [...detectStageBScriptLibraryUsage(code), ...(animeModule ? ['anime-js-module'] : [])] : [],
+  }));
+  const fragments = [
+    ...typedFragments.filter(item => item.scriptType === 'importmap'),
+    ...(code ? [fragment] : []),
+    ...typedFragments.filter(item => item.scriptType === 'module'),
+  ];
   return {
-    customScriptsBodyFooter: `<script data-pixflow-fragment="${fragment.id}">\n${code}\n</script>`,
-    pixflowScriptFragments: [fragment],
+    ...(code ? { customScriptsBodyFooter: `<script data-pixflow-fragment="${fragment.id}">\n${code}\n</script>` } : {}),
+    pixflowScriptFragments: fragments,
+    ...(managedImportMotion ? { pixflowHtmlImportMotion: true } : {}),
     ...librarySettings,
   };
 }
@@ -2445,9 +3697,14 @@ function isPixflowStageBSourceFidelityClonePlan(plan) {
   return stageASource.sourceFidelityClone === true || stageASource.source_fidelity_clone === true;
 }
 
+function isPixflowEditableHtmlImport(plan) {
+  return ['editable-html-import', 'editable-html-empty-document'].includes(firstString(plan?.conversionPolicy?.sourceContract, plan?.source?.sourceContract, plan?.sourceContract));
+}
+
 function resolveStageBMeasuredStyleOwnership(plan, snapshotValue) {
   const snapshot = objectValue(snapshotValue);
   if (isPixflowBuildInBricksHtmlFirstPlan(plan)) return 'authored_source';
+  if (isPixflowEditableHtmlImport(plan)) return 'editable_import';
   if (snapshot.available !== true) return 'fill_missing';
   if (
     isPixflowStageBSourceFidelityClonePlan(plan)
@@ -2496,6 +3753,7 @@ function applyPixflowStageBPageBaseCss(pageSettings, rules, cssVariables, fontOp
 
 function applyPixflowStageBMeasuredDocumentCss(pageSettings, plan, fontSystem = {}, themeStylePayload = {}) {
   const snapshot = objectValue(objectValue(plan?.sourceEvidence).renderedSnapshot || plan?.renderedSnapshot);
+  if (snapshot.captureMode === 'script-disabled-import') return;
   const viewports = arrayValue(snapshot.viewports);
   const base = viewports.find((viewport) => firstString(viewport?.id) === 'desktop')
     || viewports.find((viewport) => firstString(viewport?.id) === 'bricks_base')
@@ -2550,7 +3808,7 @@ function applyPixflowStageBMeasuredDocumentCss(pageSettings, plan, fontSystem = 
     buildPixflowStageBFontMappingOptions(fontSystem),
   );
   if (pageBody) blocks.push(`body, #brx-content { ${pageBody} }`);
-  if (sourceFidelityClone) {
+  if (sourceFidelityClone && normalizeStageBGenerationScope(plan?.conversionPolicy?.generationScope) === 'full_page') {
     const measuredBodyLayout = (viewport) => {
       const styles = objectValue(objectValue(viewport?.documentStyles).body);
       const declarations = {};
@@ -2598,6 +3856,11 @@ function applyPixflowStageBMeasuredDocumentCss(pageSettings, plan, fontSystem = 
 export function applyPixflowStageBMeasuredDocumentCssForTest({ pageSettings = {}, plan = {}, fontSystem = {}, themeStylePayload = {} } = {}) {
   applyPixflowStageBMeasuredDocumentCss(pageSettings, plan, fontSystem, themeStylePayload);
   return pageSettings;
+}
+
+function hasPixflowResponsiveRootSize(declarations) {
+  return declarations.some(item => item.media && item.property === 'font-size' && /^(?:html|:root)$/i.test(item.selector)
+    && (!item.condition || /^@layer\b/i.test(item.condition)));
 }
 
 function buildPixflowStageBPageBaseCss(rules, cssVariables = new Map(), fontOptions = {}, cssText = '', options = {}) {
@@ -2678,15 +3941,37 @@ function buildPixflowStageBPageBaseCss(rules, cssVariables = new Map(), fontOpti
     && Boolean(firstString(objectValue(objectValue(themeStylePayload.settings).css).stylesheet));
   // The page foundation owns Bricks' wrapper inset when present. Keep this
   // fallback for older/non-foundation compiler consumers only.
-  if (!hasPageFoundation) blocks.push('#brx-content { padding: 0; }');
-  if (options.sourceFidelityClone === true) {
+  if (!hasPageFoundation && !options.fragment) blocks.push('#brx-content { padding: 0; }');
+  if (options.sourceFidelityClone === true && !options.fragment) {
     // Bricks installations commonly set `html` to 62.5% so 1rem equals 10px.
     // Uploaded standalone HTML is rendered against the browser root (16px
     // unless its stylesheet says otherwise). Preserve that root explicitly;
     // otherwise every source rem value shrinks after an otherwise-correct
     // conversion (4.5rem becomes 45px instead of 72px).
-    const sourceRootRemPx = inferStageBRootRemPxFromCss(cssText);
-    blocks.push(`html { font-size: ${sourceRootRemPx}px; }`);
+    const sourceDeclarations = parsePixflowStylesheetDeclarations(cssText);
+    const sizes = sourceDeclarations.filter(rule => rule.property === 'font-size'
+      && /^(?:html|:root)$/i.test(rule.selector) && (!rule.condition || /^@layer\b/i.test(rule.condition)));
+    // A bare fallback outside the source layers would outrank every media
+    // query within them. Use the host layer as the lowest-priority baseline.
+    const layered = sizes.some(rule => rule.condition);
+    const baseline = `html { font-size: ${layered ? '100%' : inferStageBRootRemPxFromCss(cssText) + 'px'}; }`;
+    blocks.push(layered ? `@layer bricks { ${baseline} }` : baseline);
+    for (const rule of sizes) {
+      const css = `${rule.selector} { font-size: ${rule.value}${rule.important ? ' !important' : ''}; }`;
+      const responsive = rule.media ? `@media ${rule.media} { ${css} }` : css;
+      blocks.push(rule.condition ? `${rule.condition} { ${responsive} }` : responsive);
+    }
+    const backdrop = sourceDeclarations.filter(rule => rule.selector === 'body'
+      && !rule.condition && /^background(?:-|$)/.test(rule.property));
+    if (backdrop.some(rule => rule.property === 'background-attachment' && /\bfixed\b/i.test(rule.value))) {
+      // The browser paints a fixed document backdrop on the canvas. A
+      // transparent Bricks content wrapper lets the original backdrop show.
+      for (const rule of backdrop) {
+        const css = `body { ${rule.property}: ${rule.value}${rule.important ? ' !important' : ''}; }`;
+        blocks.push(rule.media ? `@media ${rule.media} { ${css} }` : css);
+      }
+      blocks.push('#brx-content.pixflow-generated-page { background: transparent !important; }');
+    }
   }
   const variableBody = serializePixflowCssDeclarations(variableDeclarations, { cssVariables });
   if (variableBody) {
@@ -2707,26 +3992,28 @@ function buildPixflowStageBPageBaseCss(rules, cssVariables = new Map(), fontOpti
     omitPixflowStageBThemeStyleOwnedDeclarations(sourceBodyLayoutDeclarations, themeStylePayload, ['body']),
     { cssVariables },
   );
-  if (sourceBodyLayout) {
+  if (sourceBodyLayout && !options.fragment) {
     // Bricks owns the real document body. The editable equivalent of the
     // source body box is its page-content wrapper, so clone-only body geometry
     // belongs here instead of being silently dropped or duplicated on every
     // root section.
     blocks.push(`#brx-content { ${sourceBodyLayout} }`);
   }
-  const responsiveSourceBodyLayout = options.sourceFidelityClone === true
-    ? buildPixflowStageBResponsiveSourceBodyLayoutCss(cssText, cssVariables)
+  const responsiveSourceBodyLayout = options.sourceFidelityClone === true && !options.fragment
+    ? buildPixflowStageBResponsiveSourceBodyLayoutCss(cssText, cssVariables,
+      hasPageFoundation ? '#brx-content.pixflow-generated-page' : '#brx-content')
     : '';
   if (responsiveSourceBodyLayout) {
     blocks.push(responsiveSourceBodyLayout);
   }
-  const tagDefaults = buildPixflowStageBPageTagDefaultsCss(rules, cssVariables, fontOptions, themeStylePayload);
+  const tagDefaults = buildPixflowStageBPageTagDefaultsCss(rules, cssVariables, fontOptions, themeStylePayload,
+    options.sourceFidelityClone === true && !options.fragment);
   if (tagDefaults) {
     blocks.push(tagDefaults);
   }
-  const keyframes = extractPixflowStageBKeyframeBlocks(cssText);
-  if (keyframes) {
-    blocks.push(keyframes);
+  const standaloneRules = extractPixflowStageBStandaloneCssBlocks(cssText, options.sourceFidelityClone === true && !options.fragment);
+  if (standaloneRules) {
+    blocks.push(standaloneRules);
   }
   return blocks.join('\n');
 }
@@ -2797,7 +4084,7 @@ function pickPixflowStageBSourceBodyLayoutDeclarations(declarations) {
     )));
 }
 
-function buildPixflowStageBResponsiveSourceBodyLayoutCss(cssText, cssVariables = new Map()) {
+function buildPixflowStageBResponsiveSourceBodyLayoutCss(cssText, cssVariables, rootSelector) {
   const source = stripStageBCssComments(cssText);
   const blocks = [];
   const pattern = /@media\s*([^{]+)\{/gi;
@@ -2816,7 +4103,7 @@ function buildPixflowStageBResponsiveSourceBodyLayoutCss(cssText, cssVariables =
       }
     }
     const body = serializePixflowCssDeclarations(declarations, { cssVariables });
-    if (body) blocks.push(`@media ${condition} { #brx-content { ${body} } }`);
+    if (body) blocks.push(`@media ${condition} { ${rootSelector} { ${body} } }`);
   }
   return blocks.join('\n');
 }
@@ -2841,7 +4128,7 @@ function omitPixflowStageBThemeStyleOwnedDeclarations(declarations, themeStylePa
   )));
 }
 
-function buildPixflowStageBPageTagDefaultsCss(rules, cssVariables = new Map(), fontOptions = {}, themeStylePayload = {}) {
+function buildPixflowStageBPageTagDefaultsCss(rules, cssVariables = new Map(), fontOptions = {}, themeStylePayload = {}, preserveSvgLayout = false) {
   const allowedTags = new Set([
     'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'ul', 'ol', 'menu',
     'blockquote', 'dd', 'dl', 'figure', 'hr', 'p', 'pre',
@@ -2869,6 +4156,14 @@ function buildPixflowStageBPageTagDefaultsCss(rules, cssVariables = new Map(), f
       continue;
     }
     const normalizedParts = selectorParts.map((part) => part.trim().toLowerCase());
+    if (preserveSvgLayout && normalizedParts.includes('svg') && normalizedParts.every(part => /^[a-z][a-z0-9-]*$/.test(part))) {
+      const svgLayout = Object.fromEntries(Object.entries(objectValue(rule.declarations))
+        .filter(([key]) => key === 'display' || key === 'vertical-align'));
+      const svgCss = serializePixflowCssDeclarations(svgLayout, { cssVariables });
+      // The source gives the rendered SVG a tag-wide baseline. Retain that
+      // specificity so authored utility classes still control display.
+      if (svgCss) blocks.push(`:where(#brx-content) svg { ${svgCss} }`);
+    }
     if (!normalizedParts.every((part) => allowedTags.has(part))) {
       continue;
     }
@@ -2892,10 +4187,323 @@ function buildPixflowStageBPageTagDefaultsCss(rules, cssVariables = new Map(), f
   return blocks.join('\n');
 }
 
-function applyPixflowStageBInlineMarkupPageCss(pageSettings, elementGroups, classInfo) {
-  const inlineClassNames = collectStageBInlineMarkupClassNames(
-    (Array.isArray(elementGroups) ? elementGroups : []).flatMap((group) => arrayValue(group))
-  );
+function buildPixflowEditableHtmlFontSystem(html, preserveSourceWeights = false, localFontRefs = []) {
+  const stylesheets = [...html.matchAll(/<link\b([^>]*)>/gi)]
+    .map(([, attributes]) => /\bstylesheet\b/i.test(getHtmlAttr(attributes, 'rel'))
+      ? getHtmlAttr(attributes, 'href')
+      : '');
+  const imports = [...extractStageBStyleText(html).matchAll(/@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s;)]+))/gi)]
+    .map(([, doubleQuoted, singleQuoted, unquoted]) => firstString(doubleQuoted, singleQuoted, unquoted));
+  const fonts = new Map();
+  for (const stylesheet of [...stylesheets, ...imports]) {
+    for (const declaration of extractStageBGoogleFontFamilies(stylesheet, '')) {
+      const { family, familyId, requiredWeights, requiredStyles, staticVariants, variableVariants, sourceWeightFaces } = declaration;
+      if (!familyId) continue;
+      const existing = fonts.get(familyId);
+      fonts.set(familyId, {
+        provider: 'google_fonts',
+        family,
+        familyId,
+        requiredWeights: uniqueStrings([...(existing?.requiredWeights || []), ...requiredWeights]),
+        requiredStyles: uniqueStrings([...(existing?.requiredStyles || []), ...requiredStyles]),
+        staticVariants: uniqueStrings([...(existing?.staticVariants || []), ...staticVariants]),
+        variableVariants: uniqueStrings([...(existing?.variableVariants || []), ...variableVariants]),
+        sourceWeightFaces: uniqueStrings([...(existing?.sourceWeightFaces || []), ...sourceWeightFaces]),
+      });
+    }
+  }
+  if (preserveSourceWeights) {
+    for (const [familyId, font] of fonts) {
+      if (!font.requiredWeights.length || !/^[\w -]{1,60}$/.test(font.family)) continue;
+      const weightKey = font.sourceWeightFaces.slice().sort().join(',');
+      font.sourceWeightAlias = `Pixflow Source ${font.family} ${deterministicBricksId(`${familyId}:${weightKey}`)}`;
+    }
+  }
+  const bundled = new Set(stringArrayFromUnknown(localFontRefs));
+  if (bundled.size) {
+    const local = new Map();
+    for (const face of extractStageBLocalFontFaces(html)) {
+      if (face.provider !== 'local_asset' || !bundled.has(face.sourceRef)) continue;
+      const familyId = normalizeStageBFontFamilyId(face.family);
+      if (!familyId) continue;
+      const entry = local.get(familyId) || { familyId, family: face.family, provider: 'local_asset', variants: [] };
+      entry.variants.push(face);
+      local.set(familyId, entry);
+    }
+    for (const [familyId, font] of local) {
+      if (preserveSourceWeights && /^[\w -]{1,60}$/.test(font.family)) {
+        const descriptors = font.variants.map(({ weight, style }) => {
+          const weights = weight.trim().replace(/\s+/g, '..');
+          if (!/^[1-9]00(?:\.\.[1-9]00)?$/.test(weights) || !['normal', 'italic'].includes(style)) return '';
+          return weights + (style === 'italic' ? 'italic' : '');
+        });
+        if (descriptors.every(Boolean)) {
+          font.sourceWeightFaces = uniqueStrings(descriptors);
+          const queries = new Set(font.variants.map(face => face.media || ''));
+          if (queries.size === 1 && font.variants[0].media) font.sourceWeightMedia = font.variants[0].media;
+          const weightKey = font.sourceWeightFaces.slice().sort().join(',') + (font.sourceWeightMedia || '');
+          font.sourceWeightAlias = `Pixflow Source ${font.family} ${deterministicBricksId(`${familyId}:${weightKey}`)}`;
+        }
+      }
+      fonts.set(familyId, font);
+    }
+  }
+  return fonts.size ? { type: 'pixflow_stage_b_font_system', fonts: [...fonts.values()] } : {};
+}
+
+function buildPixflowImportedBodyClassCss(documentRoot, cssText) {
+  const body = findFirstPixflowHtmlElement(documentRoot, node => node.tag === 'body');
+  const html = findFirstPixflowHtmlElement(documentRoot, node => node.tag === 'html');
+  const selectors = (node, tag) => new Set(pixflowStageBHtmlClassList(node).flatMap(name => {
+    const selector = buildPixflowStageBCssClassSelector(name);
+    return [selector, tag + selector];
+  }));
+  const bodySelectors = selectors(body, 'body');
+  const htmlSelectors = selectors(html, 'html');
+  const blocks = [];
+  if (bodySelectors.size || htmlSelectors.size) {
+    for (const item of parsePixflowStylesheetDeclarations(cssText)) {
+      if (item.kind !== 'declaration' || item.condition) continue;
+      // The imported body becomes the real WordPress document boundary. This
+      // keeps source body styles in the foundation with no synthetic element.
+      const roots = [];
+      if (bodySelectors.has(item.selector)) roots.push('body');
+      if ((item.property === 'height' || item.property.startsWith('--')) && htmlSelectors.has(item.selector)) roots.push('html');
+      if (!roots.length) continue;
+      const css = roots.join(', ') + ' { ' + item.property + ': ' + item.value + (item.important ? ' !important' : '') + '; }';
+      blocks.push(item.media ? '@media ' + item.media + ' { ' + css + ' }' : css);
+    }
+  }
+  const inline = pixflowStageBAttr(body, 'style');
+  const declarations = serializePixflowCssDeclarations(parseStageBCssDeclarations(inline), {
+    preserveAuthoredFontStack: true,
+  });
+  if (declarations) blocks.push('body { ' + declarations + ' }');
+  const rootVariables = Object.fromEntries(Object.entries(parseStageBCssDeclarations(pixflowStageBAttr(html, 'style')))
+    .filter(([property]) => property.startsWith('--')));
+  const inlineRootCss = serializePixflowCssDeclarations(rootVariables);
+  if (inlineRootCss) blocks.push('html { ' + inlineRootCss + ' }');
+  return blocks.join('\n');
+}
+
+function preserveImportedFontStack(html, installedFamilies, localFamilies = [], sourceWeightAliases = new Map(), conditional = new Set()) {
+  const installed = new Set(arrayValue(installedFamilies).map(name => firstString(name).toLowerCase()).filter(Boolean));
+  const local = new Set(arrayValue(localFamilies).map(name => firstString(name).toLowerCase()).filter(Boolean));
+  const aliases = new Map();
+  if (!installed.size && !sourceWeightAliases.size) return { html, aliases: [] };
+  const css = extractStageBStyleText(html);
+  const needsSyntheticItalic = /<(?:em|i|cite|dfn)\b|font(?:-style)?\s*:\s*(?:italic|oblique)\b/i.test(html);
+  const declaredFonts = [
+    ...extractStageBGoogleFontFamilies(html, '').map(item => item.family),
+    ...[...css.matchAll(/@font-face\s*\{[^{}]*?\bfont-family\s*:\s*([^;}]+)/gi)]
+      .map(match => splitStageBFontFamilyStack(match[1])[0]),
+  ];
+  for (const family of declaredFonts) installed.delete(firstString(family).toLowerCase());
+  if (!installed.size && !sourceWeightAliases.size) return { html, aliases: [] };
+  // A reachable stylesheet could define the face. An unresolved archive
+  // Content-ID has no external stylesheet after the bundle is unpacked.
+  if ([...html.matchAll(/<link\b([^>]*)>/gi)].some(([, attributes]) =>
+    /\bstylesheet\b/i.test(getHtmlAttr(attributes, 'rel'))
+    && !/^(?:cid:|https:\/\/fonts\.googleapis\.com\/)/i.test(getHtmlAttr(attributes, 'href')))) installed.clear();
+
+  function retainSourceFallback(value) {
+    const families = splitStageBFontFamilyStack(value);
+    const remaining = families.flatMap(name => {
+      const key = name.toLowerCase();
+      if (sourceWeightAliases.has(key)) {
+        // The installed copy is global. Falling through to it would defeat
+        // the viewport gate when this imported face is inactive.
+        const alias = sourceWeightAliases.get(key);
+        return conditional.has(key) ? [alias] : [alias, name];
+      }
+      if (!installed.has(key)) return [name];
+      if (!local.has(key) || !/^[a-z][a-z0-9 -]{0,62}$/i.test(name)) return [];
+      // CSS named the source machine's local face, but the destination's
+      // custom @font-face otherwise wins when both have the same family.
+      const entry = aliases.get(key) || { family: name, alias: 'Pixflow Local ' + name };
+      aliases.set(key, entry);
+      if (!needsSyntheticItalic || name.length > 58) return [entry.alias];
+      // If an italic face is absent a failed local() alias skips the
+      // entire family. A normal-only alias lets the browser synthesize
+      // the slant from that family before falling through to system UI.
+      const base = { family: name, alias: 'Pixflow Local Base ' + name, normalOnly: true };
+      aliases.set('base:' + key, base);
+      return [entry.alias, base.alias];
+    });
+    if (!remaining.length || families.join('\u0000') === remaining.join('\u0000')) return value;
+    return buildPixflowStageBBricksFontFallbackValue(remaining);
+  }
+  function repairCss(value) {
+    return value.replace(/(^|[;{])(\s*(font(?:-family)?|--[\w-]+)\s*:\s*)([^;{}]+)/gi, (all, separator, prefix, key, input) => {
+      const priority = input.match(/\s*!\s*important\s*$/i)?.[0] || '';
+      const clean = input.slice(0, input.length - priority.length).trim();
+      const property = key.toLowerCase();
+      if (property.startsWith('--') && !/,\s*(?:sans-serif|serif|system-ui|monospace)\s*$/i.test(clean)) return all;
+      const family = property === 'font' ? splitPixflowStageBFontShorthand(clean).family : clean;
+      if (!family || !clean.endsWith(family)) return all;
+      const fallback = retainSourceFallback(family);
+      return fallback === family ? all : separator + prefix + clean.slice(0, -family.length) + fallback + priority;
+    });
+  }
+  const rewritten = html.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_all, opening, body, closing) =>
+    opening + repairCss(body) + closing)
+    .replace(/(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi, (_all, opening, body, closing) =>
+      opening + body.replace(/(\.font\s*=\s*(['"`])[^;\r\n]*?\bpx\s+)([^;\r\n]+?)(\2)/g,
+        (_match, prefix, quote, family, end) => prefix + retainSourceFallback(family) + end) + closing);
+  return {
+    html: rewritten,
+    rewriteInlineStyles(root) {
+      // Use the parsed attribute so font-stack quotes do not change any of
+      // the surrounding HTML, script, or text.
+      for (const node of flattenPixflowHtmlElements(root)) {
+        const inline = node.attrList.find(attribute => attribute.name.toLowerCase() === 'style');
+        if (!inline) continue;
+        inline.value = repairCss(inline.value);
+        node.attrs.style = inline.value;
+      }
+      return [...aliases.values()];
+    },
+  };
+}
+
+const pixflowSafeLocalFontAliasRule = /@font-face\s*\{\s*font-family:\s*"Pixflow Local [a-z][a-z0-9 -]{0,62}";\s*src:\s*local\("[a-z][a-z0-9 -]{0,80}"\)(?:,\s*local\("[a-z][a-z0-9 -]{0,80}"\))*;\s*font-weight:\s*[1-9]00;\s*font-style:\s*(?:normal|italic);\s*\}/gi;
+
+function buildPixflowLocalFontAliases(aliases) {
+  const weights = ['Thin', 'ExtraLight', 'Light', 'Regular', 'Medium', 'SemiBold', 'Bold', 'ExtraBold', 'Black'];
+  return aliases.flatMap(({ family, alias, normalOnly }) => weights.flatMap((_face, index) =>
+    (normalOnly ? ['normal'] : ['normal', 'italic']).map(style => {
+      const weight = (index + 1) * 100;
+      // Browsers match an installed family to the nearest available weight.
+      // A missing local face in a stylesheet alias otherwise drops the whole
+      // family, so try the weights in the same order as CSS font matching.
+      const lower = weights.slice(0, index).reverse();
+      const higher = weights.slice(index + 1);
+      const preferred = index < 3 ? [weights[index], ...lower, ...higher]
+        : index <= 4 ? [...weights.slice(index, 5), ...lower, ...weights.slice(5)]
+          : [weights[index], ...higher, ...lower];
+      const variants = preferred.flatMap(face => {
+        const name = style === 'italic' ? (face === 'Regular' ? 'Italic' : face + ' Italic') : face;
+        const names = [family + ' ' + name, family.replace(/\s+/g, '') + '-' + name.replace(/\s+/g, '')];
+        if (face === 'Regular' && style === 'normal') names.push(family);
+        return names;
+      });
+      return `@font-face {
+  font-family: "${alias}";
+  src: ${variants.map(value => `local("${value}")`).join(', ')};
+  font-weight: ${weight};
+  font-style: ${style};
+}`;
+    }))).join('\n');
+}
+
+function preserveImportedFontOpticalSizing(html, classInfo, pageSettings, themeStylePayload, { fullPage, hasHeader, hasFooter, sourceWeightAliases }) {
+  if (/\bfont-optical-sizing\s*:/.test(classInfo.cssText)) return;
+  const optical = new Map();
+  for (const url of extractStageBGoogleFontUrls(html)) {
+    let query;
+    try { query = new URL(url); } catch { continue; }
+    if (query.pathname !== '/css2') continue;
+    for (const spec of query.searchParams.getAll('family')) {
+      const [family, descriptor = ''] = spec.split(':');
+      const name = family.trim().toLowerCase();
+      const hasOptical = descriptor.split('@')[0].split(',').includes('opsz');
+      optical.set(name, hasOptical || optical.get(name) === true);
+    }
+  }
+  for (const [family, alias] of sourceWeightAliases) {
+    if (optical.has(family)) optical.set(alias.toLowerCase(), optical.get(family));
+  }
+  if (![...optical.values()].includes(false)) return;
+  const apply = (settings, family) => {
+    const primary = extractPrimaryStageBFontFamily(family || '').toLowerCase();
+    if (!primary) return;
+    // A local variable file can expose optical sizes that the source's Google
+    // Fonts request did not include. This changes line breaks at the same size.
+    const css = ':where(%root%) { font-optical-sizing: ' + (optical.get(primary) === false ? 'none' : 'auto') + '; }';
+    settings._cssCustom = [css, settings._cssCustom].filter(Boolean).join('\n');
+  };
+  for (const entry of classInfo.globalClasses) {
+    const family = entry.settings?._typography?.['font-family'];
+    if (family) apply(entry.settings, family);
+  }
+  if (!fullPage) return;
+  const body = classInfo.tagDeclarationsByTag.get('body') || {};
+  const bodyFamily = body['font-family'] || splitPixflowStageBFontShorthand(body.font).family;
+  const bodyPrimary = extractPrimaryStageBFontFamily(bodyFamily).toLowerCase();
+  if (optical.get(bodyPrimary) !== false) return;
+  const roots = ['#brx-content.pixflow-generated-page', ...(hasHeader ? ['#brx-header'] : []), ...(hasFooter ? ['#brx-footer'] : [])];
+  const bodyCss = `${roots.join(', ')} { font-optical-sizing: none; }`;
+  const foundationCss = themeStylePayload?.settings?.css;
+  // The imported document's font shorthand resets optical sizing. Keep the
+  // compatibility declaration after that shorthand at the owning page root.
+  if (foundationCss?.stylesheet) foundationCss.stylesheet += '\n' + bodyCss;
+  else pageSettings.customCss = [pageSettings.customCss, bodyCss].filter(Boolean).join('\n');
+}
+
+function preservePixflowEmbeddedTextStyles(elementGroups, classInfo) {
+  const rulesByClass = new Map();
+  const classesById = new Map(classInfo.globalClasses.map(item => [item.id, item]));
+  const embeddedRulesByOwner = new Map();
+  let order = 0;
+  for (const rule of classInfo.rules || []) {
+    const selector = /^\.([\w-]+)\s+(q|span|b|strong|em|small)$/.exec(firstString(rule.selector));
+    if (!selector) continue;
+    const id = classInfo.classIdByName.get(selector[1]);
+    if (!id) continue;
+    const fallback = pixflowDescendantFallbackRule(rule, classInfo.cssVariables);
+    const nativeDeclarations = Object.fromEntries(Object.entries(rule.declarations)
+      .filter(([property]) => !Object.hasOwn(fallback?.declarations || {}, property)));
+    const body = serializePixflowCssDeclarations(nativeDeclarations, { cssVariables: classInfo.cssVariables });
+    if (!body) continue;
+    const entries = rulesByClass.get(id) || [];
+    const embeddedBody = serializePixflowCssDeclarations(rule.declarations, { cssVariables: classInfo.cssVariables });
+    entries.push({ order: order++, tag: selector[2], css: `%root% ${selector[2]} { ${body} }`, embeddedCss: `%root% ${selector[2]} { ${embeddedBody} }` });
+    rulesByClass.set(id, entries);
+  }
+  for (const elements of elementGroups) {
+    const byId = new Map(elements.map((element) => [element.id, element]));
+    for (const element of elements) {
+      const tags = new Set([...firstString(element.settings?.text).matchAll(/<(q|span|b|strong|em|small)\b/gi)]
+        .map((match) => match[1].toLowerCase()));
+      if (!tags.size) continue;
+      const owners = new Set();
+      for (let parent = element; parent && !owners.has(parent); parent = byId.get(parent.parent)) owners.add(parent);
+      const css = [];
+      for (const owner of owners) {
+        for (const id of owner.settings?._cssGlobalClasses || []) {
+          for (const entry of rulesByClass.get(id) || []) {
+            if (!tags.has(entry.tag)) continue;
+            if (owner === element && classesById.has(id)) {
+              const entries = embeddedRulesByOwner.get(id) || new Set();
+              entries.add(entry.embeddedCss);
+              embeddedRulesByOwner.set(id, entries);
+            } else {
+              css.push(entry);
+            }
+          }
+        }
+      }
+      if (css.length) element.settings._cssCustom = uniqueStrings([firstString(element.settings._cssCustom), ...css.sort((a, b) => a.order - b.order).map((entry) => entry.css)]).join('\n');
+    }
+  }
+  // An inline mark in a native button has no Bricks element of its own.
+  // Keep its rule at class specificity so compound button variants still win.
+  for (const [id, rules] of embeddedRulesByOwner) {
+    const settings = classesById.get(id).settings;
+    settings._cssCustom = [...rules, settings._cssCustom].filter(Boolean).join('\n');
+  }
+}
+
+function applyPixflowStageBInlineMarkupPageCss(pageSettings, elementGroups, classInfo, runtimeClassNames = []) {
+  const elements = elementGroups.flat();
+  const attachedIds = new Set(elements.flatMap((element) => arrayValue(element.settings?._cssGlobalClasses)));
+  // Bricks emits native class CSS for saved elements. Script-created markup
+  // has no such element, even when its class exists in the global class list.
+  const inlineClassNames = uniqueStrings([
+    ...collectStageBInlineMarkupClassNames(elements),
+    ...runtimeClassNames.filter((name) => classInfo.declarationsByClass.has(name)
+      && !attachedIds.has(classInfo.classIdByName.get(name))),
+  ]);
   if (inlineClassNames.length === 0) {
     return;
   }
@@ -2909,27 +4517,36 @@ function applyPixflowStageBInlineMarkupPageCss(pageSettings, elementGroups, clas
 
 function buildPixflowStageBInlineMarkupPageCss(classNames, classInfo) {
   const rules = [];
+  // Embedded artwork can share a state name with unrelated native elements.
+  // Only repeat a compound variant if its owning class is also embedded.
+  const embedded = new Set(classNames);
+  const nativeOnly = selector => {
+    const owner = classInfo.nativeSelectorOwners?.get(selector);
+    return owner?.variantProperties && !embedded.has(selector.slice(1, selector.lastIndexOf('.')));
+  };
   const declarationsByClass = classInfo?.declarationsByClass instanceof Map ? classInfo.declarationsByClass : new Map();
   const customRulesByClass = classInfo?.customRulesByClass instanceof Map ? classInfo.customRulesByClass : new Map();
-  const cssVariables = classInfo?.cssVariables instanceof Map ? classInfo.cssVariables : new Map();
+  const declarationOptions = { ...classInfo.fontOptions, cssVariables: classInfo.cssVariables };
   for (const className of uniqueStrings(classNames)) {
+    const inlineSelector = `.${encodePixflowCssIdentifier(className)}`;
     const declarations = objectValue(declarationsByClass.get(className));
-    const body = serializePixflowCssDeclarations(declarations, { cssVariables });
+    const body = serializePixflowCssDeclarations(declarations, declarationOptions);
     if (body) {
-      rules.push(`${buildPixflowStageBCssClassSelector(className)} { ${body} }`);
+      rules.push(`${inlineSelector} { ${body} }`);
     }
     for (const customRule of arrayValue(customRulesByClass.get(className))) {
-      const unscoped = firstString(customRule).replace(/%root%/g, buildPixflowStageBCssClassSelector(className));
+      const unscoped = firstString(customRule).replace(/%root%/g, () => inlineSelector);
+      if (nativeOnly(unscoped.split('{', 1)[0].trim())) continue;
       if (unscoped) {
         rules.push(unscoped);
       }
     }
     for (const sourceRule of arrayValue(classInfo?.rules)) {
       if (!arrayValue(sourceRule?.classNames).includes(className)) continue;
+      if (nativeOnly(firstString(sourceRule.selector))) continue;
       const selectorParts = splitPixflowCssSelectorList(firstString(sourceRule?.selector));
-      const inlineSelector = buildPixflowStageBCssClassSelector(className);
       if (selectorParts.length === 0 || selectorParts.every((selector) => selector.trim() === inlineSelector)) continue;
-      const sourceBody = serializePixflowCssDeclarations(sourceRule?.declarations, { cssVariables });
+      const sourceBody = serializePixflowCssDeclarations(sourceRule?.declarations, declarationOptions);
       if (!sourceBody) continue;
       const scopedSelectors = selectorParts.map((selector) => (
         /^#brx-content\b/i.test(selector.trim()) ? selector.trim() : `#brx-content ${selector.trim()}`
@@ -2984,17 +4601,41 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     : resolvePixflowBricksCompatibilityContext({ breakpoints: options.breakpoints });
   const compatibilityDiagnostics = [];
   const fontOptions = {
-    ...buildPixflowStageBFontMappingOptions(options.fontSystem),
+    ...buildPixflowStageBFontMappingOptions(options.fontSystem, options.localFontFamilies),
     compatibilityContext,
     compatibilityDiagnostics,
+    preserveSourceLayout: Boolean(options.editableSourceRoot),
+    preserveAuthoredFontStack: Boolean(options.editableSourceRoot),
   };
   const bricksBreakpoints = normalizePixflowStageBBricksBreakpoints(options.breakpoints);
   const responsiveFallbackSuffix = pixflowStageBSmallestBreakpointSuffix(bricksBreakpoints);
+  const editableDeclarations = options.editableDeclarations ?? (options.editableSourceRoot ? parsePixflowStylesheetDeclarations(cssText) : []);
+  if (options.editableSourceRoot) {
+    const compound = new Set();
+    for (const { property, value } of editableDeclarations) {
+      if (property.startsWith('--') && !isPixflowSingleBoxSide(value)) compound.add(property);
+    }
+    for (const node of flattenPixflowHtmlElements(options.editableSourceRoot)) {
+      const style = pixflowStageBAttr(node, 'style');
+      if (!style.includes('--')) continue;
+      for (const [key, value] of parsePixflowDeclarationBlock(style)) {
+        if (key.startsWith('--') && !isPixflowSingleBoxSide(value)) compound.add(key);
+      }
+    }
+    compoundBoxVariables.set(cssVariables, compound);
+  }
+  const responsiveStateDisplay = collectPixflowResponsiveStateDisplay(options.editableSourceRoot, editableDeclarations);
+  const remOptions = hasPixflowResponsiveRootSize(editableDeclarations) ? { rootRemPx: 16 } : {};
   const responsiveRulesByClass = extractPixflowStageBResponsiveClassRules(cssText, classNames, cssVariables, {
+    ...remOptions,
     breakpoints: bricksBreakpoints,
+    preserveSourceLayout: fontOptions.preserveSourceLayout,
+    responsiveStateDisplay,
   });
   const responsiveRulesByElement = extractPixflowStageBResponsiveElementRules(cssText, cssVariables, {
+    ...remOptions,
     breakpoints: bricksBreakpoints,
+    preserveSourceLayout: fontOptions.preserveSourceLayout,
   });
   const tagDeclarationsByTag = extractPixflowStageBTagDeclarations(rules);
   const inheritedTextDeclarations = pickPixflowStageBInheritedTextDeclarations({
@@ -3069,11 +4710,17 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
   // lower specificity, while source classes remain editable native controls.
   addSyntheticClass('template:header-root', 'pixflow-template-header-reset', {
     _padding: { top: '0', right: '0', bottom: '0', left: '0' },
+    ...(options.editableSourceRoot ? mapPixflowCssDeclarationsToBricksSettings(
+      extractPixflowStageBPageRuleDeclarations(rules, 'header'), { cssVariables, ...fontOptions },
+    ) : {}),
   });
   addSyntheticClass('template:footer-root', 'pixflow-template-footer-reset', {
     _padding: { top: '0', right: '0', bottom: '0', left: '0' },
+    ...(options.editableSourceRoot ? mapPixflowCssDeclarationsToBricksSettings(
+      extractPixflowStageBPageRuleDeclarations(rules, 'footer'), { cssVariables, ...fontOptions },
+    ) : {}),
   });
-  if (hasSourceFormControls) {
+  if (hasSourceFormControls && !options.editableSourceRoot) {
     addLateSyntheticClass('form:hidden-submit', 'pixflow-form-hidden-submit', {
       // Pixflow-owned: Bricks form elements always render a submit wrapper. This
       // class preserves source standalone input controls, such as search fields,
@@ -3089,6 +4736,9 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
   }
 
   const simpleClassCascade = resolvePixflowSimpleClassCascade({ rules, usageByClass });
+  const nativeClassCascade = options.editableSourceRoot
+    ? indexPixflowNativeClassCascade(simpleClassCascade.decisions, editableDeclarations, options.layerOrder)
+    : null;
   const declarationsByClass = simpleClassCascade.declarationsByClass;
   const plateDeclarations = declarationsByClass.get('plate');
   if (plateDeclarations) {
@@ -3099,28 +4749,74 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
   }
   const customRulesByClass = new Map();
   const stateSettingsByClass = new Map();
+  const landmarkClassSelectors = [];
   const declarationsById = new Map();
   const customRulesById = new Map();
+  const nativeIdSelectors = new Map();
+  const nativeIdRoots = options.editableSourceRoot && hasPixflowBricks25Controls(compatibilityContext)
+    ? new Set(flattenPixflowHtmlElements(options.editableSourceRoot)
+      .filter(node => /^(?:section|header|footer|article|aside|main|nav|div)$/.test(node.tag))
+      .map(node => pixflowStageBAttr(node, 'id')).filter(Boolean))
+    : new Set();
+  const positionalIdSpacing = new Map();
+  for (const item of editableDeclarations) {
+    const family = item.property.match(/^(padding|margin)(?:-|$)/)?.[1];
+    const parent = item.selector.match(/^(#[\w-]+(?:\s*>\s*\.[\w-]+)*)\s*>\s*:(?:nth-(?:last-)?child\([^()]+\)|first-child|last-child)$/)?.[1];
+    if (!family || !parent) continue;
+    const key = parent.replace(/\s*>\s*/g, '>');
+    if (!positionalIdSpacing.has(key)) positionalIdSpacing.set(key, new Set());
+    positionalIdSpacing.get(key).add(family);
+  }
 
-  for (const rule of rules) {
+  const responsiveIdChildPadding = new Set(editableDeclarations
+    .filter(item => (item.media || item.condition) && /^padding(?:-|$)/.test(item.property)
+      && /^#[\w-]+\s*>\s*(?:\*|[a-z][\w-]*)$/i.test(item.selector))
+    .map(item => item.selector.replace(/\s*>\s*/g, '>')));
+  const authoredRules = responsiveIdChildPadding.size ? rules.flatMap(rule => {
+    const selectors = splitPixflowCssSelectorList(rule.selector);
+    return selectors.length > 1 && selectors.some(selector => responsiveIdChildPadding.has(selector.replace(/\s*>\s*/g, '>')))
+      ? selectors.map(selector => ({ ...rule, selector }))
+      : [rule];
+  }) : rules;
+  for (const rule of authoredRules) {
     const classNamesForRule = Array.isArray(rule.classNames) ? rule.classNames : [];
+    // A static descendant can own native settings and an effect in one rule.
+    // Keep conditional and base padding in the same authored cascade.
+    // Bricks emits element-owned selectors after the page stylesheet.
+    const idRule = responsiveIdChildPadding.has(rule.selector.replace(/\s*>\s*/g, '>'))
+      ? { ...rule, declarations: Object.fromEntries(Object.entries(rule.declarations)
+        .filter(([property]) => !/^padding(?:-|$)/.test(property))) }
+      : rule;
+    const idFallback = projectPixflowNativeIdDescendantRule(idRule, nativeIdRoots, nativeIdSelectors, { cssVariables, ...fontOptions, positionalIdSpacing, frozenSource: options.frozenSource });
+    const landmark = options.editableSourceRoot && hasPixflowBricks25Controls(compatibilityContext)
+      ? projectPixflowLandmarkClassDimensions(idFallback, { cssVariables, ...fontOptions }) : null;
+    if (landmark) landmarkClassSelectors.push(landmark);
+    const remainder = pixflowDescendantFallbackRule(landmark?.fallback || idFallback, cssVariables);
+    // Bricks emits classes in builder order. Duplicating a scoped selector
+    // on ancestors or siblings can replay an earlier declaration last.
+    // Keep each branch on the class of its styled subject when unambiguous.
+    const scopedBranches = options.editableSourceRoot && remainder && classNamesForRule.length > 1
+      && remainder.selector.includes('[data-')
+      ? splitPixflowCssSelectorList(remainder.selector).map(selector => {
+        const subject = selector.match(/(?:^|[\s>+~])\.([\w-]+)\[data-[\w-]+\]$/)?.[1];
+        return { selector, owner: subject && usageByClass.has(subject) ? subject : null };
+      }) : null;
     for (const sourceClassName of classNamesForRule) {
       const className = sourceClassName;
       if (!classNames.includes(className)) continue;
-      const stateSettings = buildPixflowStageBClassStateSettings(rule, sourceClassName, cssVariables);
+      const stateSettings = buildPixflowStageBClassStateSettings(rule, sourceClassName, cssVariables, fontOptions);
       if (Object.keys(stateSettings).length > 0) {
         mergePixflowStageBSettings(
           stateSettingsByClass.get(className) || stateSettingsByClass.set(className, {}).get(className),
           stateSettings,
         );
       }
-      const customRule = isPixflowStageBFullyMappableDescendantClassRule(rule, cssVariables)
-        || isPixflowStageBFullyMappableDescendantElementRule(rule, cssVariables)
-        || isPixflowStageBFullyMappableMixedSimpleDescendantElementRule(rule, cssVariables)
-        || isPixflowStageBFullyMappableStructuralClassRule(rule, cssVariables)
-        || isPixflowStageBFullyMappableMixedSimpleStructuralClassRule(rule, cssVariables)
-        ? ''
-        : convertPixflowStageBCssRuleToRoot(rule, sourceClassName, cssVariables);
+      const ownedRule = scopedBranches ? {
+        ...remainder,
+        selector: scopedBranches.filter(branch => !branch.owner || branch.owner === className)
+          .map(branch => branch.selector).join(', '),
+      } : remainder;
+      const customRule = ownedRule && convertPixflowStageBCssRuleToRoot(ownedRule, sourceClassName, cssVariables, fontOptions);
       if (customRule) {
         const list = customRulesByClass.get(className) || [];
         list.push(customRule);
@@ -3129,10 +4825,17 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     }
     for (const idName of Array.isArray(rule.idNames) ? rule.idNames : []) {
       if (!idNames.includes(idName)) continue;
-      if (isPixflowStageBSimpleIdSelector(rule.selector, idName) && !declarationsById.has(idName)) {
-        declarationsById.set(idName, { ...objectValue(rule.declarations) });
+      if (isPixflowStageBSimpleIdSelector(rule.selector, idName)) {
+        if (options.editableSourceRoot) {
+          const declarations = declarationsById.get(idName) || {};
+          Object.assign(declarations, Object.fromEntries(Object.entries(objectValue(rule.declarations))
+            .filter(([, value]) => !CSS_IMPORTANT_SUFFIX.test(value))));
+          declarationsById.set(idName, declarations);
+        } else if (!declarationsById.has(idName)) {
+          declarationsById.set(idName, { ...objectValue(rule.declarations) });
+        }
       }
-      const customRule = convertPixflowStageBIdCssRuleToRoot(rule, idName, cssVariables);
+      const customRule = convertPixflowStageBIdCssRuleToRoot(idFallback, idName, cssVariables, fontOptions);
       if (customRule) {
         const list = customRulesById.get(idName) || [];
         list.push(customRule);
@@ -3141,35 +4844,13 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     }
   }
 
-  const responsiveFallbackRulesByClass = extractPixflowStageBResponsiveFallbackRulesByClass(
-    cssText,
-    classNames,
-    cssVariables,
-  );
-  for (const [className, fallbackRules] of responsiveFallbackRulesByClass) {
-    const list = customRulesByClass.get(className) || [];
-    list.push(...fallbackRules);
-    customRulesByClass.set(className, list);
-  }
-
-  const containerQueryFallbackRulesByClass = extractPixflowStageBContainerQueryFallbackRulesByClass(
-    cssText,
-    classNames,
-    cssVariables,
-  );
-  for (const [className, fallbackRules] of containerQueryFallbackRulesByClass) {
-    const list = customRulesByClass.get(className) || [];
-    list.push(...fallbackRules);
-    customRulesByClass.set(className, list);
-  }
-
   // Pixflow-owned: simple source selectors such as `.hero h1` and
   // `.card img` are routine element styling, not decorative CSS. Attach a
   // deterministic helper class to the matching Bricks child element so Bricks
   // element defaults cannot override the source typography/media controls.
   const descendantElementStyles = buildPixflowStageBDescendantElementStyleMap(rules, cssVariables, {
     ...fontOptions,
-    inheritedTextDeclarations,
+    inheritedTextDeclarations: options.editableSourceRoot ? {} : inheritedTextDeclarations,
     tagDeclarationsByTag,
   });
   for (const responsiveKey of responsiveRulesByElement.keys()) {
@@ -3186,6 +4867,71 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
       settings: {},
     });
   }
+  const nativeClassSelectors = new Map();
+  if (nativeClassCascade && hasPixflowBricks25Controls(compatibilityContext)) {
+    preservePixflowUtilityLineHeight(options.editableSourceRoot, nativeClassCascade, responsiveRulesByClass, nativeClassSelectors);
+  }
+  const scopedClassIdsBySelector = new Map();
+  const nativeSelectorOwnerNames = new Map();
+  const nativeSelectorControls = new Set([
+    '_typography', '_margin', '_padding', '_width', '_widthMin', '_widthMax', '_height', '_heightMin', '_heightMax',
+    '_display', '_position', '_top', '_right', '_bottom', '_left', '_opacity', '_pointerEvents', '_border',
+    '_rowGap', '_columnGap', '_gridTemplateColumns', '_gridTemplateRows', '_gridAutoColumns', '_gridAutoRows',
+    '_gridAutoFlow', '_justifyItemsGrid', '_alignItemsGrid', '_justifyContentGrid', '_alignContentGrid',
+    '_direction', '_flexWrap', '_overflow', '_background', '_aspectRatio', '_transform', '_transformOrigin',
+    '_cssTransition', '_cssFilters', '_zIndex', '_alignItems', '_justifyContent', '_gridItemJustifySelf',
+    '_gridItemColumnSpan', '_gridItemRowSpan',
+  ]);
+  const nativeBreakpointKeys = new Set(normalizePixflowStageBBricksBreakpoints(compatibilityContext.breakpoints).map(item => item.key));
+  const saveNativeClassSelector = (name, authoredSelector, settings) => {
+    if (!options.editableSourceRoot || !hasPixflowBricks25Controls(compatibilityContext) || !classNames.includes(name)) {
+      return false;
+    }
+    const root = '.' + encodePixflowCssIdentifier(name);
+    if (!authoredSelector.startsWith(root)) return false;
+    const suffix = authoredSelector.slice(root.length);
+    if (!/^(?:\s|[:>+~])/.test(suffix)) return false;
+    // Selector controls are resolved against the element carrying the class,
+    // so controls exclusive to the descendant type remain authored CSS.
+    const nativeSettings = {};
+    for (const [control, value] of Object.entries(settings)) {
+      const [key, state] = control.split(':');
+      const normalized = { _gridColumn: '_gridItemColumnSpan', _gridRow: '_gridItemRowSpan' }[key] || key;
+      const explicitState = ['hover', 'focus', 'focus-visible', 'active'].includes(state)
+        && authoredSelector.includes(':' + state);
+      if (!nativeSelectorControls.has(normalized) || (state && !nativeBreakpointKeys.has(state) && !explicitState)) continue;
+      nativeSettings[normalized + (state && !explicitState ? ':' + state : '')] = value;
+    }
+    if (!Object.keys(nativeSettings).length) return false;
+    const relative = /^:/.test(suffix) ? '&' + suffix : suffix.trim();
+    const selectors = nativeClassSelectors.get(name) || [];
+    selectors.push({
+      id: deterministicBricksId('editable-html-selector:' + authoredSelector),
+      selector: relative,
+      settings: nativeSettings,
+    });
+    // Bricks wraps native video in a 16:9 box. An absolutely positioned
+    // source video that fills its parent needs that same box on the wrapper.
+    if (/^(?:>\s*)?video$/.test(relative)
+      && nativeSettings._position === 'absolute'
+      && nativeSettings._width === '100%' && nativeSettings._height === '100%'
+      && ['_top', '_right', '_bottom', '_left'].every(key => /^0(?:px)?$/.test(nativeSettings[key]))) {
+      const geometryKeys = ['_position', '_width', '_height', '_top', '_right', '_bottom', '_left', '_zIndex'];
+      selectors.push({
+        id: deterministicBricksId('editable-html-video-wrapper:' + authoredSelector),
+        selector: relative.replace(/video$/, '.brxe-video'),
+        settings: Object.fromEntries(Object.entries(nativeSettings)
+          .filter(([key]) => geometryKeys.includes(key.split(':')[0]))),
+      });
+    }
+    nativeClassSelectors.set(name, selectors);
+    nativeSelectorOwnerNames.set(authoredSelector, { name, selector: relative });
+    return true;
+  };
+  for (const { name, original, selector, settings } of landmarkClassSelectors) {
+    if (!saveNativeClassSelector(name, selector, settings)) continue;
+    nativeSelectorOwnerNames.set(original, nativeSelectorOwnerNames.get(selector));
+  }
   for (const [key, item] of descendantElementStyles.entries()) {
     const settings = objectValue(item.settings);
     applyPixflowStageBResponsiveSettings(settings, [`descendant:${key}`], {
@@ -3194,6 +4940,9 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     if (Object.keys(settings).length === 0) {
       continue;
     }
+    const owner = item.requiredAncestorClass || item.ancestorClass;
+    const authoredSelector = item.authoredSelectors?.size === 1 ? [...item.authoredSelectors][0] : '';
+    if (authoredSelector && saveNativeClassSelector(owner, authoredSelector, settings)) continue;
     const preferredName = `pixflow-source-${item.requiredAncestorClass ? `${slugify(item.requiredAncestorClass)}-` : ''}${slugify(item.ancestorClass)}-${slugify(item.tag)}${item.structuralPseudo ? `-${slugify(item.structuralPseudo)}` : ''}${item.excludedClass ? `-except-${slugify(item.excludedClass)}` : ''}${item.state ? `-${slugify(item.state)}` : ''}-style`;
     const planned = classPlanner.claimPreferred(preferredName, {
       kind: 'descendant-style',
@@ -3206,6 +4955,7 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     descendantElementClassIdByKey.set(key, id);
     descendantElementClassRules.push({ ...item, id });
     lateSyntheticGlobalClasses.push({ id, name: planned.name, settings });
+    for (const selector of item.authoredSelectors || []) scopedClassIdsBySelector.set(selector, id);
   }
 
   const structuralClassStyles = buildPixflowStageBStructuralClassStyleMap(rules, cssVariables);
@@ -3218,6 +4968,7 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     structuralClassStyles.set(key, {
       sourceClass: key.slice(0, separator),
       structuralPseudo: key.slice(separator + 1),
+      authoredSelector: responsiveRulesByElement.get(responsiveKey)?.[0]?.selector,
       settings: {},
     });
   }
@@ -3227,6 +4978,7 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
       responsiveRulesByClass: responsiveRulesByElement,
     });
     if (Object.keys(settings).length === 0) continue;
+    if (item.authoredSelector && saveNativeClassSelector(item.previousClass || item.sourceClass, item.authoredSelector, settings)) continue;
     const preferredName = `pixflow-source-${slugify(item.sourceClass)}-${slugify(item.structuralPseudo)}-style`;
     const planned = classPlanner.claimPreferred(preferredName, {
       kind: 'structural-class-style',
@@ -3256,12 +5008,38 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
       settings: {},
     });
   }
+  // An imported class can own the native controls itself if all of its
+  // occurrences, including inline markup, share the selector's ancestor.
+  const occurrencesByClass = new Map();
+  for (const node of flattenPixflowHtmlElements(options.editableSourceRoot)) {
+    for (const name of pixflowStageBHtmlClassList(node)) {
+      if (!occurrencesByClass.has(name)) occurrencesByClass.set(name, []);
+      occurrencesByClass.get(name).push(node);
+    }
+  }
+  const scopedSettingsBySourceClass = new Map();
+  const ownedRelationshipClasses = new Map();
+  const responsiveRelationshipControls = new Map();
   for (const [key, item] of descendantClassStyles.entries()) {
     const settings = objectValue(item.settings);
     applyPixflowStageBResponsiveSettings(settings, [`descendant-class:${key}`], {
       responsiveRulesByClass: responsiveRulesByElement,
     });
     if (Object.keys(settings).length === 0) continue;
+    const selector = `.${encodePixflowCssIdentifier(item.ancestorClass)} .${encodePixflowCssIdentifier(item.descendantClass)}`;
+    const occurrences = occurrencesByClass.get(item.descendantClass);
+    if (occurrences?.every(node => getPixflowStageBAncestorClassNames(node).includes(item.ancestorClass))) {
+      const combined = scopedSettingsBySourceClass.get(item.descendantClass) || {};
+      mergePixflowStageBSettings(combined, settings);
+      scopedSettingsBySourceClass.set(item.descendantClass, combined);
+      ownedRelationshipClasses.set(selector, item.descendantClass);
+      responsiveRelationshipControls.set(selector, combined);
+      continue;
+    }
+    if (saveNativeClassSelector(item.ancestorClass, selector, settings)) {
+      responsiveRelationshipControls.set(selector, settings);
+      continue;
+    }
     const preferredName = `pixflow-source-${slugify(item.ancestorClass)}-${slugify(item.descendantClass)}-style`;
     const planned = classPlanner.claimPreferred(preferredName, {
       kind: 'descendant-class-style',
@@ -3272,18 +5050,54 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     });
     descendantClassIdByKey.set(key, planned.id);
     lateSyntheticGlobalClasses.push({ id: planned.id, name: planned.name, settings });
+    scopedClassIdsBySelector.set(selector, planned.id);
   }
 
-  const workContainerShellSettings = buildPixflowStageBWorkContainerShellSettings(
-    declarationsByClass.get('work'),
-    declarationsByClass.get('section'),
-    declarationsByClass.get('section-dark'),
-    responsiveRulesByClass,
+  const authoredInlineSizing = collectPixflowStageBInlineSizingClasses(options.editableSourceRoot);
+  const responsiveFallbackRulesByClass = extractPixflowStageBResponsiveFallbackRulesByClass(
+    cssText,
+    classNames,
     cssVariables,
-    fontOptions,
+    {
+      ...fontOptions,
+      ...remOptions,
+      breakpoints: bricksBreakpoints,
+      authoredInlineSizing,
+      responsiveRelationshipControls,
+      declarationsByClass,
+      responsiveStateDisplay,
+    },
   );
-  const shouldTransferWorkSectionShell = hasStageBTopBottomPadding(workContainerShellSettings);
-  addLateSyntheticClass('work:container-shell', 'work-container-shell', workContainerShellSettings);
+  for (const [className, fallbackRules] of responsiveFallbackRulesByClass) {
+    const list = customRulesByClass.get(className) || [];
+    list.push(...fallbackRules);
+    customRulesByClass.set(className, list);
+  }
+
+  const containerQueryFallbackRulesByClass = extractPixflowStageBContainerQueryFallbackRulesByClass(
+    cssText,
+    classNames,
+    cssVariables,
+  );
+  for (const [className, fallbackRules] of containerQueryFallbackRulesByClass) {
+    const list = customRulesByClass.get(className) || [];
+    list.push(...fallbackRules);
+    customRulesByClass.set(className, list);
+  }
+
+  let shouldTransferWorkSectionShell = false;
+  if (!options.editableSourceRoot) {
+    const workContainerShellSettings = buildPixflowStageBWorkContainerShellSettings(
+      declarationsByClass.get('work'),
+      declarationsByClass.get('section'),
+      declarationsByClass.get('section-dark'),
+      responsiveRulesByClass,
+      cssVariables,
+      fontOptions,
+    );
+    shouldTransferWorkSectionShell = hasStageBTopBottomPadding(workContainerShellSettings);
+    addLateSyntheticClass('work:container-shell', 'work-container-shell', workContainerShellSettings);
+  }
 
   const universalBorderStyle = firstString(...rules
     .filter((rule) => splitPixflowCssSelectorList(firstString(rule?.selector)).some((selector) => (
@@ -3291,18 +5105,40 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     )))
     .map((rule) => objectValue(rule?.declarations)['border-style']));
 
-  const sourceGlobalClasses = classNames.map((className) => {
+  const nativeClassAlignment = Boolean(options.editableSourceRoot) && hasPixflowBricks25Controls(compatibilityContext);
+  const gridAlignmentClasses = nativeClassAlignment
+    ? collectPixflowGridAlignmentClasses(options.editableSourceRoot, editableDeclarations, cssVariables) : new Map();
+  const backgroundPaint = editableDeclarations
+    .filter(entry => entry.kind === 'declaration' && /^background(?:-image)?$/.test(entry.property))
+    .map(entry => ({
+      selector: entry.selector,
+      value: resolvePixflowStageBCssVariableExpression(entry.value, cssVariables),
+    }))
+    .filter(entry => /(?:gradient|url|image-set)\s*\(/i.test(entry.value));
+  const authoredBackgroundSizing = editableDeclarations.filter(({ property, value }) =>
+    property === 'background-size' || (property === 'background' && splitPixflowCssValueList(value)
+      .some(part => part.includes('/') && !/^[\w-]+\(/.test(part))));
+  const oversizedWidths = new Set(editableDeclarations
+    .filter(({ property, value }) => property.startsWith('--') && isPixflowOversizedWidth(value))
+    .map(({ property }) => property));
+  const inlineOwnership = planPixflowInlineOwnership(options, editableDeclarations, cssVariables, fontOptions);
+  const plannedClasses = new Map();
+  const planSourceClass = (className) => {
     const sourceDeclarations = declarationsByClass.get(className) || {};
-    const declarations = firstString(sourceDeclarations['border-width'])
-      && !firstString(sourceDeclarations['border-style'])
-      && universalBorderStyle
+    const borderSides = Object.keys(sourceDeclarations);
+    const hasBorderStyle = borderSides.some(property => /^border(?:-(?:top|right|bottom|left))?-style$/.test(property));
+    // The editable document already has its authored universal reset. Adding
+    // the style to a width utility makes Bricks emit a border shorthand and
+    // override other utilities that set border colour independently.
+    const declarations = !options.editableSourceRoot && sourceDeclarations['border-width'] && !hasBorderStyle && universalBorderStyle
       ? { ...sourceDeclarations, 'border-style': universalBorderStyle }
       : sourceDeclarations;
     const settings = mapPixflowCssDeclarationsToBricksSettings(declarations, {
       cssVariables,
       ...fontOptions,
       responsiveFallbackSuffix,
-      preferFlexForGridCenter: shouldUsePixflowStageBFlexForInlineGridCenter(usageByClass.get(className), declarations),
+      preferFlexForGridCenter: !options.editableSourceRoot
+        && shouldUsePixflowStageBFlexForInlineGridCenter(usageByClass.get(className), declarations),
     });
     mergePixflowStageBSettings(settings, stateSettingsByClass.get(className));
     applyPixflowStageBInheritedControlTypography(settings, className, usageByClass.get(className), {
@@ -3316,21 +5152,33 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     // `font-size: inherit`, for example, overrides an earlier authored
     // `.text-[2.75rem]` class. Source classes must own only declarations from
     // their own selectors so utility classes remain composable.
-    applyPixflowStageBDefaultSourceDisplay(settings, className, declarations, usageByClass.get(className));
-    applyPixflowStageBMaxWidthBlockFill(settings, declarations, usageByClass.get(className));
-    applyPixflowStageBUtilityDisplayDefaults(settings);
+    if (!options.editableSourceRoot) {
+      applyPixflowStageBDefaultSourceDisplay(settings, className, declarations, usageByClass.get(className));
+      applyPixflowStageBMaxWidthBlockFill(settings, declarations, usageByClass.get(className));
+      applyPixflowStageBUtilityDisplayDefaults(settings);
+    }
+    const widthVariable = firstString(declarations.width).match(/^var\(\s*(--[\w-]+)\s*\)$/)?.[1];
+    const needsIntrinsicWidth = declarations.width === 'max-content' || isPixflowOversizedWidth(declarations.width)
+      || oversizedWidths.has(widthVariable);
+    if (options.editableSourceRoot && needsIntrinsicWidth && !declarations['max-width']) {
+      settings._widthMax = 'none';
+    }
     applyPixflowStageBResponsiveSettings(settings, [className], { responsiveRulesByClass });
-    const singleAxisGapCompatibilityRules = applyPixflowStageBSingleAxisGapCompatibility(
-      settings,
-      declarations,
-      responsiveRulesByClass.get(className),
-      cssVariables,
-    );
+    if (options.editableSourceRoot && settings._background?.image && !settings._background.size
+      && !occurrencesByClass.get(className)?.some(node =>
+        authoredBackgroundSizing.some(item => descendantControlMayCompete(item.selector, node)))) {
+      // The Bricks image control otherwise adds cover. CSS defaults to the
+      // image's intrinsic size, which also keeps authored textures tiled.
+      settings._background.size = 'auto';
+    }
+    const singleAxisGapCompatibilityRules = options.editableSourceRoot && hasPixflowBricks25Controls(compatibilityContext)
+      ? []
+      : applyPixflowStageBSingleAxisGapCompatibility(settings, declarations, responsiveRulesByClass.get(className), cssVariables);
     if (className === 'work' && shouldTransferWorkSectionShell) {
       removePixflowStageBWorkSectionShellSettings(settings);
       applyPixflowStageBWorkSectionWrapperReset(settings);
     }
-    applyPixflowStageBClassStyleHeuristics(settings, [className]);
+    if (!options.editableSourceRoot) applyPixflowStageBClassStyleHeuristics(settings, [className]);
     const customRules = [
       ...(customRulesByClass.get(className) || []),
       ...singleAxisGapCompatibilityRules,
@@ -3353,13 +5201,56 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
       declarationsByClass,
       cssVariables,
     ));
+    const videoClass = options.editableSourceRoot && usageByClass.get(className)?.tags?.includes('video');
+    if (videoClass && (settings._objectFit || settings._objectPosition)) {
+      const mediaFit = serializePixflowCssDeclarations({
+        'object-fit': settings._objectFit,
+        'object-position': settings._objectPosition,
+      }, { cssVariables });
+      if (mediaFit) customRules.push(`%root%:where(.brxe-video) video { ${mediaFit} }`);
+    }
     const uniqueCustomRules = [...new Set(customRules.map((rule) => String(rule || '').trim()).filter(Boolean))];
     if (uniqueCustomRules.length > 0) {
       settings._cssCustom = uniqueCustomRules.join('\n');
     }
-    applyPixflowStageBPolymorphicAlignmentFallback(settings);
+    const selectors = [...(nativeClassSelectors.get(className) || [])];
+    const gridOwners = gridAlignmentClasses.get(className);
+    let needsGridFallback = Boolean(gridOwners?.size);
+    // Bricks emits align-items:initial with display:grid. A native compound
+    // selector wins over that reset regardless of the order of first use.
+    // Keep flex alignment independent and honour explicit authored variants.
+    if (gridOwners?.size && settings._alignItems && !settings._display && !gridOwners.has('')) {
+      const layouts = [...gridOwners].map(name => plannedClasses.get(name));
+      if (layouts.every(layout => layout && /^[a-z_][\w-]*$/i.test(layout.name))) {
+        needsGridFallback = false;
+        for (const layout of layouts) {
+          if (!Object.entries(layout.settings).some(([key, value]) => /^_display(?:$|:)/.test(key) && value === 'grid')) continue;
+          const selector = '&.' + layout.name;
+          if (selectors.some(row => row.selector === selector && (row.settings._alignItemsGrid || row.settings._alignItems))) continue;
+          selectors.push({
+            id: deterministicBricksId('editable-html-grid-alignment:' + className + ':' + layout.id),
+            selector,
+            settings: { _alignItemsGrid: settings._alignItems },
+          });
+        }
+      }
+    }
+    applyPixflowStageBPolymorphicAlignmentFallback(settings, nativeClassAlignment, needsGridFallback);
+    mergePixflowStageBSettings(settings, scopedSettingsBySourceClass.get(className));
+    if (videoClass && hasPixflowBricks25Controls(compatibilityContext)) {
+      const mediaSize = Object.fromEntries(Object.entries(settings)
+        .filter(([key]) => /^_(?:height|width)(?:Min|Max)?(?::[\w-]+)?$/.test(key)));
+      if (Object.keys(mediaSize).length) selectors.push({
+        id: deterministicBricksId('editable-html-video-size:' + className),
+        selector: '&:where(.brxe-video) video',
+        settings: mediaSize,
+      });
+    }
+    const sharedInline = inlineOwnership.byClass.get(className);
+    if (sharedInline) mergePixflowStageBSettings(settings, sharedInline);
     const planned = classPlanner.claimSourceClass(className, {
       settings,
+      selectors,
       usage: usageByClass.get(className),
       idSeed: `stage-b-html-class:${className}`,
     });
@@ -3367,18 +5258,34 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
       id: planned.id,
       name: planned.name,
       settings,
+      ...(selectors?.length ? { selectors } : {}),
     };
-  });
+  };
+  // Resolve the actual grid class names before referring to them. Keep
+  // the original output order, including when a site class was renamed.
+  const gridNames = new Set([...gridAlignmentClasses.values()].flatMap(names => [...names]));
+  for (const name of classNames) if (gridNames.has(name)) plannedClasses.set(name, planSourceClass(name));
+  const sourceGlobalClasses = classNames.map(name => plannedClasses.get(name) ?? planSourceClass(name));
   const globalClasses = [...syntheticGlobalClasses, ...sourceGlobalClasses, ...lateSyntheticGlobalClasses];
   const sourceClassIdByName = new Map(classNames.map((className, index) => [className, sourceGlobalClasses[index].id]));
   const sourceClassNameByClassId = new Map(classNames.map((className, index) => [sourceGlobalClasses[index].id, className]));
-  const sourceIdGlobalClasses = idNames.map((idName) => {
+  const sourceIdSettingsByName = new Map();
+  const sourceIdClassIdByName = new Map();
+  const sourceIdGlobalClasses = [];
+  for (const idName of idNames) {
     const declarations = declarationsById.get(idName) || {};
     const settings = mapPixflowCssDeclarationsToBricksSettings(declarations, { cssVariables, ...fontOptions });
     const customRules = [...(customRulesById.get(idName) || [])];
     const uniqueCustomRules = [...new Set(customRules.map((rule) => String(rule || '').trim()).filter(Boolean))];
     if (uniqueCustomRules.length > 0) {
       settings._cssCustom = uniqueCustomRules.join('\n');
+    }
+    if (Object.keys(settings).length === 0) continue;
+    if (options.editableSourceRoot && /^[a-z_][\w-]*$/i.test(idName)) {
+      // An ID selector has a single element owner. A global class creates
+      // a second, reusable style record without any authored class name.
+      sourceIdSettingsByName.set(idName, settings);
+      continue;
     }
     const preferredName = `pixflow-source-id-${slugify(idName)}`;
     const planned = classPlanner.claimPreferred(preferredName, {
@@ -3387,24 +5294,17 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
       sourceName: idName,
       settings,
       idSeed: `stage-b-html-id:${idName}`,
+      // Token reconciliation can change initially identical source settings.
+      allowExistingReuse: !options.editableSourceRoot,
     });
-    return {
+    sourceIdClassIdByName.set(idName, planned.id);
+    sourceIdGlobalClasses.push({
       id: planned.id,
       name: planned.name,
       settings,
-    };
-  }).filter((classItem) => Object.keys(objectValue(classItem.settings)).length > 0);
-  globalClasses.splice(syntheticGlobalClasses.length + sourceGlobalClasses.length, 0, ...sourceIdGlobalClasses);
-  const sourceIdClassIdByName = new Map(sourceIdGlobalClasses.map((classItem) => [
-    firstString(classItem.name).replace(/^(?:stage-a|pixflow-source)-id-/, ''),
-    classItem.id,
-  ]));
-  for (const idName of idNames) {
-    const id = deterministicBricksId(`stage-b-html-id:${idName}`);
-    if (sourceIdGlobalClasses.some((classItem) => classItem.id === id)) {
-      sourceIdClassIdByName.set(idName, id);
-    }
+    });
   }
+  globalClasses.splice(syntheticGlobalClasses.length + sourceGlobalClasses.length, 0, ...sourceIdGlobalClasses);
 
   return {
     usage,
@@ -3416,13 +5316,17 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     allowedUtilityClasses: [...allowedUtilityClassSet],
     utilityClassTargetByName,
     usageByClass,
+    inlineOwnership,
     globalClasses,
     declarationsByClass,
     declarationsById,
     responsiveRulesByClass,
+    authoredInlineSizing,
     customRulesByClass,
+    pageLayoutCss: [],
     customRulesById,
     cssVariables,
+    fontOptions,
     tagDeclarationsByTag,
     inheritedTextDeclarations,
     syntheticClassIdByKey,
@@ -3435,11 +5339,112 @@ function buildPixflowStageBHtmlClassInfo(html, cssText, rules, options = {}) {
     classOwnershipPlan: classPlanner.toPlan(),
     sourceClassNameByClassId,
     classIdByName: sourceClassIdByName,
+    idSettingsByName: sourceIdSettingsByName,
     idClassIdByName: sourceIdClassIdByName,
+    nativeIdSelectors,
     compatibilityContext,
     compatibilityDiagnostics,
     cascadeDecisions: simpleClassCascade.decisions,
+    nativeClassCascade,
+    editableDeclarations,
+    authoredBackgroundSizing,
+    responsiveIdChildPadding,
+    responsiveStateDisplay,
+    labelVisibilityClasses: new Set(editableDeclarations
+      .filter(item => item.property === 'display' && (item.media || item.value === 'none'))
+      .flatMap(item => extractPixflowCssClassNames(item.selector))),
+    inlineFlexGutters: editableDeclarations.filter(item => /^margin-(?:left|right|inline(?:-start|-end)?)$/.test(item.property)
+      && /^-\d*\.?\d+(?:px|r?em|%)$/i.test(item.value)),
+    authoredMaxWidths: editableDeclarations.filter(item => item.property === 'max-width' || item.property === 'max-inline-size'),
+    directChildFlexCascade: indexPixflowDirectChildFlexCascade(editableDeclarations),
+    backgroundPaint,
+    scopedClassNativeOwners: new Map([
+      ...scopedClassIdsBySelector,
+      ...[...ownedRelationshipClasses].map(([selector, name]) => [selector, sourceClassIdByName.get(name)]),
+    ]),
+    nativeSelectorOwners: new Map([...nativeSelectorOwnerNames].map(([selector, owner]) => [
+      selector, { id: sourceClassIdByName.get(owner.name), selector: owner.selector },
+    ])),
   };
+}
+
+function preservePixflowUtilityLineHeight(root, cascade, responsiveRules, selectorsByClass) {
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const names = pixflowStageBHtmlClassList(node);
+    const declarations = names.map(name => cascade.get(name)?.get('line-height')).filter(Boolean);
+    if (declarations.length < 2 || declarations.some(declaration => declaration.tag) || names.some(name => responsiveRules.get(name)
+      ?.some(rule => rule.settings?._typography?.['line-height']))) continue;
+    declarations.sort((left, right) => left.sourceOrder - right.sourceOrder);
+    const winner = declarations.pop();
+    if (!/^leading-[\w-]+$/.test(winner.className)) continue;
+    const selectors = selectorsByClass.get(winner.className) || [];
+    for (const competitor of declarations) {
+      if (!/^text-/.test(competitor.className) || competitor.value === winner.value) continue;
+      const selector = `&.${encodePixflowCssIdentifier(competitor.className)}`;
+      if (selectors.some(entry => entry.selector === selector)) continue;
+      // Bricks emits global CSS in first-use order. Keep the winning native
+      // control scoped to the utility combination that needs its precedence.
+      selectors.push({
+        id: deterministicBricksId(`editable-html-leading:${winner.className}:${selector}`),
+        selector,
+        settings: { _typography: { 'line-height': winner.value } },
+      });
+    }
+    if (selectors.length) selectorsByClass.set(winner.className, selectors);
+  }
+}
+
+function isPixflowOversizedWidth(value) {
+  return /^\d+(?:\.\d+)?(?:%|vw|svw|lvw|dvw)$/.test(firstString(value)) && parseFloat(value) > 100;
+}
+
+export function materializePixflowTaggedMedia(html) {
+  // Some uploaded documents declare a tagged asset directory and populate
+  // native media attributes at runtime. Resolve its static references without
+  // executing the source script or accepting an arbitrary asset origin.
+  if (!/window\.__A\s*=/.test(html) || !/\bdata-c\s*=/i.test(html)) return html;
+  const nodes = flattenPixflowHtmlElements(parsePixflowStageBHtmlDocument(html));
+  const carrier = nodes.find(node => pixflowStageBAttr(node, 'id') === 'cdn');
+  const repository = pixflowStageBAttr(carrier, 'data-r');
+  const ref = pixflowStageBAttr(carrier, 'data-t');
+  const directory = pixflowStageBAttr(carrier, 'data-p');
+  if (!/^[\w-]+\/[\w-]+$/.test(repository) || !/^[\w-]+(?:\.[\w-]+)*$/.test(ref)
+    || !/^[\w-]+$/.test(directory)) return html;
+  const resolve = (token) => {
+    if (!/^(?:[\w-]+\/)*[\w-]+\|(?:avif|gif|jpe?g|png|webp|mp4|webm)$/i.test(token)) return '';
+    return `https://cdn.jsdelivr.net/gh/${repository}@${ref}/${directory}/${token.replace('|', '.')}`;
+  };
+  const edits = [];
+  for (const node of nodes) {
+    const attribute = { img: 'src', source: 'srcset', video: 'src' }[node.tag];
+    const marker = { img: 'data-c', source: 'data-c-srcset', video: 'data-src' }[node.tag];
+    if (!attribute || pixflowStageBAttr(node, attribute)) continue;
+    const url = resolve(pixflowStageBAttr(node, marker));
+    if (!url) continue;
+    const start = node.contentStart - node.openTag.length;
+    // Keep the original data hook as an editable attribute for CSS and JS.
+    const tag = node.openTag;
+    edits.push({ start, end: node.contentStart, tag: tag.replace(/(\s*\/?>)$/, ` ${attribute}="${url}"$1`) });
+  }
+  for (const { start, end, tag } of edits.reverse()) {
+    html = html.slice(0, start) + tag + html.slice(end);
+  }
+  return html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => script.replace(
+    /(?<![.\w$])__A\(\s*(['"])([^'"\s]+)\1\s*\)/g,
+    (call, _quote, token) => {
+      const url = resolve(token);
+      return url ? JSON.stringify(url) : call;
+    },
+  ).replace(
+    /\bquerySelectorAll\((['"])\[(data-c(?:-srcset)?)\]\1\)(?=\.forEach\(function\((\w+)\)\s*\{\s*\3\.src(?:set)?\s*=\s*__A\()/g,
+    (_match, quote, name) => {
+      // A static bootstrap may populate an empty slot but must not overwrite
+      // an edited Bricks image or responsive source on every page load.
+      const attr = name === 'data-c' ? 'src' : 'srcset';
+      return `querySelectorAll(${quote}[${name}]:not([${attr}]):not([data-${attr}])${quote})`;
+    },
+  ).replace(/\b__A\(([\w$]+\.dataset\.src)\)/g, (call, token) =>
+    `(/^(?:https?:)?\\//i.test(${token}) ? ${token} : ${call})`));
 }
 
 function parsePixflowStageBHtmlDocument(html) {
@@ -3641,17 +5646,101 @@ function createPixflowStageBHtmlCompilerContext({
   };
 }
 
-function isPixflowStageBFlattenedMainBoundary(node) {
+function isPixflowStageBFlattenedMainBoundary(node, plan = {}) {
   if (firstString(node?.tag).toLowerCase() !== 'main') return false;
+  if (isPixflowEditableHtmlImport(plan)) {
+    const id = pixflowStageBAttr(node, 'id');
+    // Bricks already supplies the main landmark. Retain a styled source
+    // boundary as an editable wrapper so navigation cannot inherit its layout.
+    if (id !== 'brx-content' && (id || pixflowStageBAttr(node, 'class') || pixflowStageBAttr(node, 'style'))) return false;
+  }
   const parentTag = firstString(node?.parent?.tag).toLowerCase();
   return ['html', 'body'].includes(parentTag) || isPixflowStageBPageWrapper(node?.parent);
+}
+
+// Flex and grid never create an anonymous item for whitespace alone.
+// A desktop measurement alone is insufficient: inline mobile layouts
+// can need exactly this space. Keep it if evidence is incomplete.
+function isPixflowMeasuredItemGap(node, snapshot) {
+  if (snapshot?.captureMode !== 'script-disabled-import' || !node.parent) return false;
+  const samples = arrayValue(snapshot.nodesBySourceId?.[pixflowStageBAttr(node.parent, 'data-pf-source-id')]);
+  if (!samples.length || !samples.every(item => /^(?:inline-)?(?:flex|grid)$/.test(item.styles?.display))) return false;
+  const siblings = node.parent.children;
+  const index = siblings.indexOf(node);
+  if (siblings[index - 1]?.type !== 'element' || siblings[index + 1]?.type !== 'element') return false;
+  const measured = new Set(samples.map(item => item.provenance?.viewport));
+  return ['desktop', 'bricks_base', 'mobile'].every(id => measured.has(id));
+}
+
+// Highlighted lines stay independently editable. Store a pure line ending
+// in the previous inline text control, never inside a link or block.
+function foldPixflowPreformattedBreak(node, parentId, context, html) {
+  if (!/^[\r\n]+$/.test(node.text)) return false;
+  const siblings = node.parent.children;
+  const index = siblings.indexOf(node);
+  const previous = siblings[index - 1];
+  const next = siblings[index + 1];
+  if (previous?.tag !== 'span' || next?.tag !== 'span') return false;
+  const parent = context.elementsById.get(parentId);
+  const line = context.elementsById.get(parent?.children.at(-1));
+  if (line?.name !== 'text-basic' || line.settings.tag !== 'span' || !line.settings.text) return false;
+  for (const span of [previous, next]) {
+    const { display, position } = resolvePixflowStageBNodeLayoutDeclaration(span, context);
+    if ((display && display !== 'inline') || /^(absolute|fixed)$/.test(position)) return false;
+    const snapshot = context.plan.sourceEvidence?.renderedSnapshot;
+    const samples = arrayValue(snapshot?.nodesBySourceId?.[pixflowStageBAttr(span, 'data-pf-source-id')]);
+    if (samples.some(item => item.styles?.display !== 'inline')) return false;
+  }
+  line.settings.text += html;
+  context.structureRecorder.recordDisposition(node, 'folded_into_editable_leaf', 'source_preformatted_line_break', line.id);
+  return true;
 }
 
 function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
   if (!node) return '';
   if (node.type === 'text') {
-    const decodedText = decodeHtmlEntities(node.text);
-    const normalizedText = normalizeWhitespace(decodedText);
+    // Bricks concatenates its rendered children. A whitespace-only HTML
+    // element emits the original text node without adding a DOM wrapper
+    // that would change :nth-child(), clipping, wrapping or JS selectors.
+    if (parentId && /^[\t\n\f\r ]+$/.test(node.text)) {
+      const editable = isPixflowEditableHtmlImport(context.plan);
+      const preformatted = editable && (node.parent?.tag === 'pre'
+        || (node.parent?.tag === 'code' && node.parent.parent?.tag === 'pre'));
+      if (editable && !preformatted && !options.headingParts
+        && isPixflowMeasuredItemGap(node, context.plan.sourceEvidence?.renderedSnapshot)) {
+        context.structureRecorder.recordDisposition(node, 'omitted', 'source_layout_ignores_whitespace');
+        return '';
+      }
+      // Comment boundaries can split one inline text run into text, whitespace and a link.
+      const inlineGap = editable && isPixflowStageBInlineTextParentNode(node.parent)
+        && node.parent.children[0] !== node && node.parent.children.at(-1) !== node;
+      // A generated inline suffix (for example a dropdown caret) makes
+      // space after the final image an interword space, not indentation.
+      const beforeSuffix = editable && node.parent?.tag === 'a' && node.parent.children.at(-1) === node
+        && node.parent.children.at(-2)?.tag === 'img'
+        && context.classInfo.editableDeclarations.some(rule => rule.property === 'content'
+          && /::?after$/.test(rule.selector) && !/^(?:none|normal)$/.test(rule.value)
+          && pixflowStageBHtmlClassList(node.parent).some(name => extractPixflowCssClassNames(rule.selector).includes(name)));
+      const afterPrefix = editable && node.parent?.children[0] === node && node.parent.children[1]?.type === 'element'
+        && context.classInfo.inlinePrefixes?.some(selector => descendantControlMayCompete(selector, node.parent));
+      const keep = preformatted || options.headingParts || afterPrefix || beforeSuffix || inlineGap || (editable && isPixflowStageBListItemGap(node));
+      const boundaries = !keep && editable ? findPixflowStageBAdjacentInlineBoundaries(node, context) : null;
+      if (keep || (boundaries?.before && boundaries.after)) {
+        // Match HTML newline normalisation before encoding character references.
+        const text = preformatted ? node.text.replace(/\r\n?/g, '\n') : node.text;
+        const html = Array.from(text, char => '&#' + char.charCodeAt(0) + ';').join('');
+        if (preformatted && foldPixflowPreformattedBreak(node, parentId, context, html)) return '';
+        const id = addPixflowStageBHtmlElement(context, `word-space:${node.sourceIndex}`, 'html', { html }, parentId,
+          { node, reason: 'source_interword_whitespace' });
+        context.elementsById.get(id).label = 'Word spacing';
+        return id;
+      }
+    }
+    const editableText = isPixflowEditableHtmlImport(context.plan);
+    const decodedText = decodeHtmlEntities(editableText ? node.text.replace(/&nbsp;|&#x0*a0;/gi, '\u00a0') : node.text);
+    // Bricks parses the text control as inline HTML. A source text node
+    // cannot contain real tags, including examples written as &lt;tag&gt;.
+    const normalizedText = normalizeWhitespace(editableText ? decodedText.replace(/\u00a0/g, '&#160;') : decodedText).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     if (!normalizedText) return '';
     if (!parentId) {
       context.structureRecorder.recordDisposition(
@@ -3662,19 +5751,43 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
       return '';
     }
     const inlineTextParent = isPixflowStageBInlineTextParentNode(options.parentNode);
-    const text = inlineTextParent
-      // Bricks trims leading/trailing whitespace from individual text controls
-      // during persistence. Keep authored inline word boundaries as numeric
-      // space entities so the browser restores normal collapsible spaces after
-      // the adjacent native button/link controls are rendered.
-      ? `${/^\s/.test(decodedText) ? '&#32;' : ''}${normalizedText}${/\s$/.test(decodedText) ? '&#32;' : ''}`
-      : normalizedText;
+    // Bricks trims text controls during persistence. Encode authored word
+    // boundaries so the browser can still collapse them during inline layout.
+    const leadingSpace = (inlineTextParent && !editableText ? /^\s/ : /^[\t\n\f\r ]/).test(decodedText);
+    const trailingSpace = (inlineTextParent && !editableText ? /\s$/ : /[\t\n\f\r ]$/).test(decodedText);
+    const boundaries = !inlineTextParent && (leadingSpace || trailingSpace)
+      ? findPixflowStageBAdjacentInlineBoundaries(node, context)
+      : null;
+    const before = leadingSpace && (inlineTextParent || boundaries?.before) ? '&#32;' : '';
+    const after = trailingSpace && (inlineTextParent || boundaries?.after) ? '&#32;' : '';
     // Bricks requires text to live in an editable element even when the
     // source authored a bare text node. Render that unavoidable projection as
     // a span: a default text-basic div adds block wrappers that did not exist
     // in the source DOM and can change flex/grid sizing and descendant CSS.
-    const settings = { text, tag: 'span' };
-    if (inlineTextParent) {
+    const settings = { text: `${before}${normalizedText}${after}`, tag: 'span' };
+    // Within a div, turning bare text into a span can accidentally apply the
+    // authored description style to its neighbouring name. Prefer an inline
+    // div when the source targets spans here and leaves divs unstyled.
+    const parent = options.parentNode;
+    const hasAuthoredStyleForTag = (tag) => {
+      const target = { tag, parent };
+      if (!isPixflowEditableHtmlImport(context.plan)) {
+        return resolvePixflowStageBDescendantElementClassIds(target, context.classInfo).length > 0;
+      }
+      return context.classInfo.rules.some(rule => splitPixflowCssSelectorList(rule.selector).some(selector =>
+        /^[a-z0-9_#\.\s>:-]+$/i.test(selector)
+        && selector.split(/[\s>]+/).at(-1) === tag
+        && descendantControlMayCompete(selector, target)));
+    };
+    // An anchor inherits its parent's content model. In a flow container
+    // its generated text can also use an inline div, avoiding a match on
+    // ancestor span selectors without changing an authored span or counter.
+    const flowLink = context.classInfo.measuredImport && parent?.tag === 'a'
+      && /^(?:div|section|nav|header|footer|aside|li|main|article)$/.test(parent.parent?.tag);
+    const useInlineDiv = (flowLink || (parent?.tag === 'div' && parent.children.some(child => child.tag === 'span')))
+      && hasAuthoredStyleForTag('span') && !hasAuthoredStyleForTag('div');
+    if (useInlineDiv) settings.tag = 'div';
+    if (useInlineDiv || (inlineTextParent && !isPixflowEditableHtmlImport(context.plan))) {
       settings._display = 'inline';
     }
     return addPixflowStageBHtmlElement(
@@ -3692,7 +5805,10 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
   }
 
   const tag = node.tag;
-  if (isPixflowStageBIncidentalNonVisualNode(node)) {
+  const inertFrame = context.classInfo.frozenSource && tag === 'iframe'
+    && /^cid:/i.test(pixflowStageBAttr(node, 'src')) && isPixflowEditableDomId(pixflowStageBAttr(node, 'id'))
+    && /(?:^|;)\s*display\s*:\s*none\s*(?:!important\s*)?(?:;|$)/i.test(pixflowStageBAttr(node, 'style'));
+  if (!inertFrame && isPixflowStageBIncidentalNonVisualNode(node)) {
     context.structureRecorder.recordSubtreeDisposition(
       node,
       'omitted_nonvisual_runtime_node',
@@ -3704,7 +5820,7 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
   }
   if (
     ['html', 'body'].includes(tag)
-    || (tag === 'main' && isPixflowStageBFlattenedMainBoundary(node))
+    || (tag === 'main' && isPixflowStageBFlattenedMainBoundary(node, context.plan))
     || (tag !== 'main' && isPixflowStageBPageWrapper(node))
   ) {
     context.structureRecorder.recordDisposition(
@@ -3738,7 +5854,7 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
     );
     return '';
   }
-  if (tag === 'img' && isPixflowStageBEmptyRuntimeImageNode(node)) {
+  if (tag === 'img' && !isPixflowStageBScriptPopulatedImage(node, context) && isPixflowStageBEmptyRuntimeImageNode(node)) {
     context.structureRecorder.recordDisposition(
       node,
       'omitted_empty_runtime_media',
@@ -3746,25 +5862,82 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
     );
     return '';
   }
+  const sourceLucideId = context.classInfo.sourceLucide ? pixflowStageBNamedLucideIcon(node) : '';
+  if (sourceLucideId) {
+    return addPixflowStageBHtmlIconElement(node, parentId || addPixflowStageBRootLeafSection(context, node), context, {
+      ...options,
+      sourceIcon: {
+        id: pixflowLucideCatalogId(sourceLucideId),
+        className: 'lucide-' + sourceLucideId,
+        setId: 'lucide-icons',
+        strokeWidth: context.classInfo.sourceLucideStrokeWidth,
+      },
+    });
+  }
   if (tag === 'svg') {
     const svgParentId = parentId || addPixflowStageBRootLeafSection(context, node);
-    if (isPixflowStageBArtworkSvgNode(node)) {
+    if (isPixflowEditableLiteralSvg(node, context.plan) || isPixflowStageBArtworkSvgNode(node)) {
       return addPixflowStageBHtmlArtworkSvgElement(node, svgParentId, context, options);
     }
     return addPixflowStageBHtmlIconElement(node, svgParentId, context, options);
   }
 
   const classNames = pixflowStageBHtmlClassList(node);
-  const settings = buildPixflowStageBElementBaseSettings(node, context, options, parentId);
-  const resolved = resolvePixflowStageBBricksElement(node, settings, context);
-  const structuralName = resolvePixflowStageBStructuralElementName(node, resolved.name, settings, context);
-  const requiresRootLeafSection = resolved.wholeNode || firstString(settings.tag).toLowerCase() === 'button';
+  const settings = buildPixflowStageBElementBaseSettings(node, context,
+    inertFrame ? { ...options, inlineStyle: '' } : options, parentId);
+  if (inertFrame) {
+    // A Chrome archive's cid: URL has no addressable document. Keep the
+    // original DOM anchor, never a frame, transport URL or executable body.
+    settings._display = 'none';
+    settings._attributes = arrayValue(settings._attributes).filter(a => /^(?:role|aria-[\w-]+|data-pf-source-id)$/.test(a.name));
+  }
+  if (tag === 'main' && isPixflowEditableHtmlImport(context.plan)) {
+    settings._attributes = [...arrayValue(settings._attributes), {
+      id: deterministicBricksId(`source-main:${node.sourceIndex}`), name: 'data-pixflow-source-main', value: '1',
+    }];
+  }
+  if (isPixflowEditableHtmlImport(context.plan) && !settings._position && classNames.length
+    && context.classInfo.relativeContainers?.some(rule => descendantControlMayCompete(rule.selector, node))
+    && node.children.some(child => child.type === 'element'
+      && context.classInfo.absoluteArtwork.some(rule => descendantControlMayCompete(rule.selector, child)))
+    && !context.classInfo.editableDeclarations.some(rule => rule.property === 'position' && rule.value !== 'relative'
+      && descendantControlMayCompete(rule.selector, node))) {
+    settings._position = 'relative';
+  }
+  const splitMask = context.classInfo.frozenSource && /^(?:p|h[1-6])$/.test(tag)
+    && node.children.every(child => child.type === 'element' || !child.text.trim())
+    && findFirstPixflowHtmlElement(node, child => child !== node && child.tag === 'div' && hasPixflowStageBAttr(child, 'aria-hidden'))
+    && flattenPixflowHtmlElements(node).every(child => child === node || /^(?:div|span|em|strong|i|b|small|mark)$/.test(child.tag));
+  const nestedArtwork = context.classInfo.frozenSource && /^h[1-6]$/.test(tag)
+    && node.children.every(child => child.type === 'element' || !child.text.trim())
+    && findFirstPixflowHtmlElement(node, child => isPixflowEditableLiteralSvg(child, context.plan));
+  // A saved animation may have already split the text into lines,
+  // words or characters. Do not bury their controls in a rich text string.
+  const styledParts = !options.headingParts && context.classInfo.frozenSource
+    && /^(?:p|h[1-6])$/.test(tag)
+    && (tag === 'p' || node.children.every(child => child.type === 'element' || !child.text.trim()))
+    && findFirstPixflowHtmlElement(node, child => child !== node
+      && ['style', 'class', 'id'].some(attr => pixflowStageBAttr(child, attr)))
+    && flattenPixflowHtmlElements(node).every(child => child === node || headingInlineTags.has(child.tag)
+      || (tag !== 'p' && (child.tag === 'div' || child.tag === 'p')));
+  const startsHeadingParts = !options.headingParts && (styledParts || nestedArtwork || splitMask || isPixflowSegmentedText(node, isPixflowEditableHtmlImport(context.plan))
+    || (/^h[1-6]$/.test(tag) && node.children.some(child => isPixflowEditableLiteralSvg(child, context.plan))));
+  const headingParts = options.headingParts || (startsHeadingParts ? tag : '');
+  const resolved = inertFrame ? { name: 'div', wholeNode: true }
+    : headingParts ? projectPixflowHeadingPart(node, settings, context, headingParts) : resolvePixflowStageBBricksElement(node, settings, context);
+  const structuralName = headingParts ? resolved.name : resolvePixflowStageBStructuralElementName(node, resolved.name, settings, context);
+  const requiresRootLeafSection = startsHeadingParts || resolved.wholeNode || firstString(settings.tag).toLowerCase() === 'button';
   const effectiveParentId = parentId || (requiresRootLeafSection ? addPixflowStageBRootLeafSection(context, node) : '');
   const name = shouldPromotePixflowStageBRootToSection(effectiveParentId, context, resolved, structuralName)
     ? 'section'
     : structuralName;
   const wholeNode = resolved.wholeNode;
   if (name === 'section') {
+    // An editable Bricks Section can render the original root tag. A source
+    // div promoted for the builder tree must not match `main > section`.
+    if (structuralName !== 'section' && tag === 'div' && isPixflowEditableHtmlImport(context.plan)) {
+      settings.tag = 'div';
+    }
     const sectionResetClassId = context.classInfo.syntheticClassIdByKey?.get('tag:section');
     if (sectionResetClassId) {
       settings._cssGlobalClasses = uniqueStrings([
@@ -3773,10 +5946,19 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
       ]);
     }
   }
-  if (name === 'block') {
+  const editableImport = isPixflowEditableHtmlImport(context.plan);
+  if (editableImport && ['section', 'container', 'block', 'div'].includes(name)
+    && hasPixflowBricks25Controls(context.classInfo.compatibilityContext)
+    && (pixflowStageBHasOnlyLocalGradientBackground(node, context.classInfo)
+      || (context.classInfo.frozenSource && hasPixflowStageBAttr(node, 'data-src')))) {
+    // The Bricks observer hides background images until it runs. A CSS-only
+    // gradient can paint immediately without fetching a background asset.
+    settings.disableLazyLoad = true;
+  }
+  if (name === 'block' && !editableImport) {
     applyPixflowStageBBlockElementWidthDefaults(node, settings, context);
   }
-  if (name === 'container' && !hasPixflowStageBExplicitSourceWidth(node, context)) {
+  if (name === 'container' && !editableImport && !hasPixflowStageBExplicitSourceWidth(node, context)) {
     // Pixflow-owned: a native Bricks container otherwise inherits the theme's
     // max width even when Stage A used it only as a flex/layout wrapper. Keep
     // source-auto sizing for direct flex-row children; forcing 100% there
@@ -3785,7 +5967,9 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
       settings._width,
       isPixflowStageBFlexRowChildNode(node, context) ? 'auto' : '100%',
     );
-    settings._widthMax = firstString(settings._widthMax, '100%');
+    if (!hasPixflowStageBExplicitSourceMaxWidth(node, context)) {
+      settings._widthMax = firstString(settings._widthMax, '100%');
+    }
   }
   const gridItemProjection = applyPixflowBuildInBricksGridItemProjectionDefaults(
     node,
@@ -3793,6 +5977,13 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
     settings,
     context,
   );
+  if (isPixflowEditableHtmlImport(context.plan) && settings._background?.image && !settings._background.size
+    && !context.classInfo.authoredBackgroundSizing?.some(item => descendantControlMayCompete(item.selector, node))) {
+    settings._background.size = 'auto';
+  }
+  for (const sibling of resolved.formHead || []) {
+    compilePixflowStageBHtmlNode(sibling, effectiveParentId, context, { ...options, parentNode: node.parent });
+  }
   const elementId = addPixflowStageBHtmlElement(
     context,
     `${context.scope}:${tag}:${node.sourceIndex}:${classNames.join('.')}`,
@@ -3824,7 +6015,7 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
     // and provenance for identical HTML, so retain the authored parent here.
     const childParentId = elementId;
     for (const child of node.children || []) {
-      compilePixflowStageBHtmlNode(child, childParentId, context, { ...options, parentNode: node });
+      compilePixflowStageBHtmlNode(child, childParentId, context, { ...options, parentNode: node, headingParts });
     }
   } else {
     context.structureRecorder.recordSubtreeDisposition(
@@ -3841,7 +6032,133 @@ function compilePixflowStageBHtmlNode(node, parentId, context, options = {}) {
       false,
     );
   }
+  for (const sibling of resolved.formTail || []) {
+    const siblingId = compilePixflowStageBHtmlNode(sibling, effectiveParentId, context, { ...options, parentNode: node.parent });
+    const buttonType = sibling.tag === 'button' ? pixflowStageBAttr(sibling, 'type').toLowerCase() : '';
+    if (buttonType === 'submit' || buttonType === 'button') {
+      // A native Bricks button beside its form still needs its HTML form
+      // owner. Preserve explicit associations and never promote it to submit.
+      const form = context.elementsById.get(elementId);
+      const action = context.elementsById.get(siblingId);
+      if (!action || form?.name !== 'form') throw new Error('Unable to associate secondary form action.');
+      const explicitOwner = hasPixflowStageBAttr(sibling, 'form');
+      if (!explicitOwner) form.settings._cssId ||= 'form-' + elementId;
+      const ownerId = explicitOwner ? pixflowStageBAttr(sibling, 'form') : form.settings._cssId;
+      action.settings._attributes = [
+        ...arrayValue(action.settings._attributes).filter(attr => attr.name !== 'form' && attr.name !== 'type'),
+        buildPixflowStageBManualAttribute(sibling.sourceIndex, 'form', ownerId),
+        buildPixflowStageBManualAttribute(sibling.sourceIndex, 'type', buttonType),
+      ];
+    }
+  }
   return elementId;
+}
+
+const headingInlineTags = new Set(['span', 'i', 'em', 'b', 'strong', 'small', 'mark', 'sup', 'sub']);
+
+// A plain line break belongs to the text it separates. A styled or
+// addressable break, or one between editable children, has its own position.
+function isPixflowTextWithPlainBreaks(node) {
+  return node.children.some(child => child.type === 'text')
+    && node.children.some(child => child.tag === 'br')
+    && node.children.every(child => child.type === 'text'
+      || (child.tag === 'br' && child.attrList.every(attr => attr.name === 'data-pf-source-id')));
+}
+
+function isPixflowSegmentedText(node, editableImport) {
+  const heading = /^h[1-6]$/.test(node.tag);
+  if (!heading && !(editableImport && ['p', 'span', 'figcaption', 'address'].includes(node.tag))) return false;
+  const parts = node.children.filter(child => child.type === 'element');
+  if (editableImport && parts.some(pixflowStageBNamedLucideIcon)) return false;
+  const inlineAsset = child => child.tag === 'img' || child.tag === 'iconify-icon';
+  const isInline = child => child.type === 'text' || (editableImport && (child.tag === 'br' || inlineAsset(child)))
+    || (headingInlineTags.has(child.tag) && child.children.every(isInline));
+  // The editable importer must expose even unstyled text runs. Mixing
+  // literal text or line breaks into the sentence does not make them markup.
+  if (editableImport && parts.some(child => headingInlineTags.has(child.tag) || inlineAsset(child)) && parts.every(isInline)) return true;
+  if (!heading) return false;
+  // Some animated headings wrap each inline line in a block mask. Keep
+  // each mask as an editable Bricks child of the original heading tag.
+  const isHeadingPart = child => isInline(child) || (editableImport && child.tag === 'div'
+    && hasPixflowStageBElementChildren(child) && child.children.every(isInline));
+  return parts.length > 0 && node.children.every(isHeadingPart)
+    && node.children.every(child => child.type !== 'text' || !child.text.trim())
+    && (parts.length > 1 || parts.some(part => hasPixflowStageBElementChildren(part)
+      || ['style', 'class', 'id'].some(attr => pixflowStageBAttr(part, attr))));
+}
+
+function projectPixflowHeadingPart(node, settings, context, rootTag) {
+  if (node.tag === 'img' || node.tag === 'iconify-icon') return resolvePixflowStageBBricksElement(node, settings, context);
+  // A bare break must stay a direct sibling. A span around it changes
+  // adjacent selectors and creates a spurious target for animation scripts.
+  if (node.tag === 'br') {
+    if (node.attrList.some(attr => attr.name !== 'data-pf-source-id')) return resolvePixflowStageBBricksElement(node, settings, context);
+    settings.html = '<br>';
+    return { name: 'html', wholeNode: true };
+  }
+  if (node.tag === rootTag && /^h[1-6]$/.test(rootTag)) preservePixflowQuirksAnimatedHeadingLines(node, settings, context);
+  settings.tag = 'custom';
+  settings.customTag = node.tag;
+  // Block tags close a paragraph when the browser parses the saved page.
+  if (node.tag === 'div' && node.parent?.tag === 'p') {
+    settings.customTag = 'span';
+    settings._display ||= 'block';
+  }
+  if (hasPixflowStageBElementChildren(node) && !isPixflowTextWithPlainBreaks(node)) {
+    const parts = node.children.filter(child => child.type === 'element' || normalizeWhitespace(child.text));
+    if (node.tag === 'span' && context.classInfo.quirksDocument && parts.length === 1 && parts[0].tag === 'span') {
+      const styles = collectPixflowStageBNativeFormControlDeclarations(parts[0], context);
+      const own = collectPixflowStageBNativeFormControlDeclarations(node, context);
+      if (!own['line-height'] && styles['line-height']) {
+        // One formatted word in quirks mode has no parent line strut.
+        const sourceClasses = new Set(settings._cssGlobalClasses || []);
+        const classInfo = context.classInfo;
+        const owner = isPixflowEditableHtmlImport(context.plan) && hasPixflowBricks25Controls(classInfo.compatibilityContext)
+          ? classInfo.globalClasses.find(entry => sourceClasses.has(entry.id)) : null;
+        if (owner) {
+          const childClasses = pixflowStageBHtmlClassList(parts[0]).map(name => '.' + encodePixflowCssIdentifier(name)).join('');
+          addPixflowQuirksSelectorControls(owner, `&:has(> span${childClasses}:only-child)`, {
+            _typography: { 'line-height': '0' },
+          });
+        } else {
+          settings._typography = { 'line-height': '0', ...settings._typography };
+        }
+      }
+    }
+    return { name: 'div', wholeNode: false };
+  }
+  // Keep significant whitespace inside a leaf, even when Bricks trims
+  // leading and trailing literal spaces from text controls on save.
+  const html = pixflowStageBNodeInnerHtml(node);
+  // Empty text and heading controls disappear on the frontend. Preserve the
+  // authored tag for decorative shapes, animation targets and dynamic text.
+  if (html === '' && isPixflowEditableHtmlImport(context.plan)) return { name: 'div', wholeNode: true };
+  settings.text = sanitizePixflowStageBInlineHtml(html.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, spaces =>
+    Array.from(spaces, char => `&#${char.charCodeAt(0)};`).join('')));
+  return { name: /^h[1-6]$/.test(rootTag) ? 'heading' : 'text-basic', wholeNode: true };
+}
+
+function preservePixflowQuirksAnimatedHeadingLines(node, settings, context) {
+  const { classInfo } = context;
+  if (!classInfo.quirksDocument || !isPixflowEditableHtmlImport(context.plan)
+    || !hasPixflowBricks25Controls(classInfo.compatibilityContext)) return;
+  const pieces = node.children.filter(child => child.type === 'element' || normalizeWhitespace(child.text));
+  if (pieces.length < 3 || pieces.length % 2 === 0) return;
+  const marker = pieces[0].attrList?.find(attribute => classInfo.runtimeMarkerAttributes?.has(attribute.name))?.name;
+  if (!marker || !pieces.every((piece, index) => index % 2 === 0
+    ? piece.tag === 'span' && hasPixflowStageBAttr(piece, marker)
+    : piece.tag === 'br')) return;
+  if (pieces.some(piece => resolvePixflowStageBNodeLayoutDeclaration(piece, context).display)) return;
+  const classIds = new Set(settings._cssGlobalClasses || []);
+  const owner = classInfo.globalClasses.find(entry => classIds.has(entry.id));
+  if (!owner) return;
+  // The source lays out each animated line independently in quirks mode.
+  // Use native display controls to match that geometry without changing
+  // the authored spans or the script that fills them.
+  const line = `span[${marker}]`;
+  const selector = `&:has(> ${line} + br + ${line})`;
+  addPixflowQuirksSelectorControls(owner, `${selector} > ${line}`, { _display: 'block' });
+  addPixflowQuirksSelectorControls(owner, `${selector} > br`, { _display: 'none' });
 }
 
 function shouldPromotePixflowStageBRootToSection(parentId, context, resolved, name) {
@@ -4025,11 +6342,17 @@ function isPixflowStageBFlexRowChildNode(node, context = {}) {
 
 function addPixflowStageBRootLeafSection(context, node) {
   const sectionClassId = context.classInfo.syntheticClassIdByKey?.get('tag:section');
+  const settings = sectionClassId ? { _cssGlobalClasses: [sectionClassId] } : {};
+  if (isPixflowEditableHtmlImport(context.plan)) {
+    settings.tag = 'div';
+    // A required synthetic wrapper must not create an extra grid or flex item.
+    if (node?.tag === 'svg') settings._display = 'contents';
+  }
   return addPixflowStageBHtmlElement(
     context,
     `${context.scope}:root-leaf-section:${node?.sourceIndex}`,
     'section',
-    sectionClassId ? { _cssGlobalClasses: [sectionClassId] } : {},
+    settings,
     '',
     { syntheticReason: 'bricks_root_leaf_section_contract' },
   );
@@ -4057,6 +6380,7 @@ function resolvePixflowStageBNodeLayoutDeclaration(node, context = {}) {
   return {
     display: firstString(mapped._display, declarations.display).toLowerCase(),
     direction: firstString(mapped._direction, declarations['flex-direction']).toLowerCase(),
+    position: firstString(mapped._position, declarations.position).toLowerCase(),
   };
 }
 
@@ -4100,16 +6424,103 @@ function hasPixflowStageBExplicitSourceMaxWidth(node, context = {}) {
   return Boolean(firstString(inlineDeclarations['max-width']));
 }
 
+function pixflowSourceImageOverhangsParent(node, context) {
+  const snapshot = context.plan.sourceEvidence?.renderedSnapshot;
+  if (snapshot?.captureMode !== 'script-disabled-import') return false;
+  const evidence = snapshot.nodesBySourceId;
+  const source = arrayValue(evidence?.[pixflowStageBAttr(node, 'data-pf-source-id')]);
+  const parent = arrayValue(evidence?.[pixflowStageBAttr(node.parent, 'data-pf-source-id')]);
+  if (source.length === 0 || source.some(item => item.styles?.['max-width'] !== 'none')) return false;
+  return source.some(item => {
+    const container = parent.find(entry => entry.provenance?.viewport === item.provenance?.viewport);
+    const width = container?.rect?.width;
+    return width > 0 && item.rect?.width > width + 0.5;
+  }) && !context.classInfo.authoredMaxWidths.some(item => item.value !== 'none'
+    && descendantControlMayCompete(item.selector, node));
+}
+
 function resolvePixflowStageBBricksElement(node, settings, context = {}) {
   const tag = node.tag;
-  if (isPixflowStageBInlineProseChildNode(node)) {
-    settings._display = firstString(settings._display, tag === 'button' ? 'inline-flex' : 'inline');
+  const headingInline = isPixflowEditableHtmlImport(context.plan) && /^h[1-6]$/.test(node.parent?.tag)
+    && /^(?:em|strong|i|b|small|mark)$/.test(tag) && hasPixflowStageBElementChildren(node)
+    && !resolvePixflowStageBNodeLayoutDeclaration(node, context).display;
+  const inlineIcon = isPixflowEditableHtmlImport(context.plan) && node.parent?.tag === 'button'
+    && tag === 'i' && !resolvePixflowStageBNodeLayoutDeclaration(node, context).display;
+  if (inlineIcon || headingInline || isPixflowStageBInlineProseChildNode(node)) {
+    const classDisplay = isPixflowEditableHtmlImport(context.plan) && pixflowStageBHtmlClassList(node)
+      .some(name => firstString(context.classInfo.declarationsByClass.get(name)?.display));
+    if (!classDisplay) settings._display = firstString(settings._display, tag === 'button' ? 'inline-flex' : 'inline');
     if (['a', 'button'].includes(tag)) {
       settings._width = firstString(settings._width, 'auto');
     }
   }
+  // Only expose inert, well-formed media nodes. A real fallback subtree
+  // or an unsupported source list must remain intact as a unit.
+  if (context.classInfo.measuredImport && hasPixflowBricks25Controls(context.classInfo.compatibilityContext)) {
+    // Resolved Iconify assets arrive as SVG. An unresolved web component
+    // is not an allowed Bricks tag. Keep its original lookup key editable
+    // and flag it in verification instead of silently emitting a block.
+    if (tag === 'iconify-icon' && !pixflowStageBNodeInnerHtml(node).trim()) {
+      settings.tag = 'custom';
+      settings.customTag = 'span';
+      if (!resolvePixflowStageBNodeLayoutDeclaration(node, context).display) {
+        // An empty icon in its own row has no text baseline. A generic
+        // inline-block above a block of copy would add the font descender
+        // to the gap the author already provided on the icon.
+        const siblings = arrayValue(node.parent?.children).filter(child =>
+          child.type === 'element' || (child.type === 'text' && normalizeWhitespace(child.text)));
+        const separateRow = siblings[0] === node && /^(?:h[1-6]|p|div|section|article|ul|ol)$/.test(siblings[1]?.tag)
+          && pixflowStageBHtmlClassList(node).some(name => context.classInfo.declarationsByClass?.get(name)?.['margin-bottom'])
+          && !resolvePixflowStageBNodeLayoutDeclaration(siblings[1], context).display.startsWith('inline');
+        settings._display ||= separateRow ? 'block' : 'inline-block';
+        if (separateRow && !hasPixflowStageBExplicitSourceWidth(node, context)) settings._width ||= 'fit-content';
+      }
+      const icon = pixflowStageBAttr(node, 'icon');
+      if (/^[a-z0-9-]+:[a-z0-9-]+$/i.test(icon)) {
+        (settings._attributes ||= []).push(buildPixflowStageBManualAttribute(node.sourceIndex, 'icon', icon));
+      }
+      return { name: 'div', wholeNode: true };
+    }
+    if (tag === 'canvas' && !pixflowStageBNodeInnerHtml(node).trim()) {
+      settings.tag = 'custom';
+      settings.customTag = tag;
+      return { name: 'div', wholeNode: true };
+    }
+    if (tag === 'img' && isPixflowStageBScriptPopulatedImage(node, context)) {
+      settings.tag = 'custom';
+      settings.customTag = 'img';
+      // An empty authored src can be a selector hook. Never synthesize
+      // one for slots that have no src or restore an untrusted URL here.
+      if (hasPixflowStageBAttr(node, 'src') && pixflowStageBAttr(node, 'src') === '') {
+        (settings._attributes ||= []).push(buildPixflowStageBManualAttribute(node.sourceIndex, 'src', ''));
+      }
+      for (const key of ['alt', 'decoding', 'loading', 'fetchpriority']) {
+        if (hasPixflowStageBAttr(node, key)) {
+          (settings._attributes ||= []).push(buildPixflowStageBManualAttribute(node.sourceIndex, key, pixflowStageBAttr(node, key)));
+        }
+      }
+      return { name: 'div', wholeNode: true };
+    }
+    if (tag === 'picture' && canProjectPixflowPicture(node)) {
+      if (!resolvePixflowStageBNodeLayoutDeclaration(node, context).display) settings._display ||= 'inline';
+      settings.tag = 'custom';
+      settings.customTag = tag;
+      return { name: 'div', wholeNode: false };
+    }
+    if (tag === 'source' && node.parent?.tag === 'picture' && canProjectPixflowPicture(node.parent)) {
+      settings.tag = 'custom';
+      settings.customTag = tag;
+      settings._display ||= 'none';
+      for (const key of ['media', 'srcset', 'sizes']) {
+        const value = pixflowStageBAttr(node, key);
+        if (value) (settings._attributes ||= []).push(buildPixflowStageBManualAttribute(node.sourceIndex, key, value));
+      }
+      return { name: 'div', wholeNode: true };
+    }
+  }
   if (
     shouldPixflowStageBUseExactHtmlFallback(node)
+    || isPixflowStageBScriptPopulatedImage(node, context)
     || isPixflowStageBCssStateControlIsland(node, context)
   ) {
     // Responsive picture source selection, embedded documents, canvas
@@ -4119,11 +6530,27 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
     applyPixflowStageBExactHtmlFallbackSettings(settings, node);
     return { name: 'html', wholeNode: true };
   }
-  if (tag === 'hr' || isPixflowStageBDividerLikeNode(node)) {
+  if (tag === 'hr' || (!isPixflowEditableHtmlImport(context.plan) && isPixflowStageBDividerLikeNode(node))) {
+    if (tag === 'hr' && isPixflowEditableHtmlImport(context.plan)
+      && !applyPixflowHorizontalRuleControls(node, settings, context.classInfo)) {
+      // A Bricks Divider renders a div with an inner line. Keep the semantic
+      // tag when its appearance depends on authored hr selectors.
+      settings.tag = 'custom';
+      settings.customTag = 'hr';
+      return { name: 'div', wholeNode: true };
+    }
     return { name: 'divider', wholeNode: true };
   }
   if (tag === 'div' && isPixflowStageBStructuralContainerNode(node)) {
     return { name: 'container', wholeNode: false };
+  }
+  if (/^(?:p|h[1-6])$/.test(tag) && context.classInfo.runtimeElementIds?.has(pixflowStageBAttr(node, 'id'))
+    && !hasPixflowStageBElementChildren(node) && !normalizeWhitespace(pixflowStageBNodeText(node))) {
+    // Bricks text controls omit an empty value. Keep the addressable semantic
+    // element when the page's visual script supplies its content after load.
+    settings.tag = 'custom';
+    settings.customTag = tag;
+    return { name: 'div', wholeNode: false };
   }
   if (/^h[1-6]$/.test(tag)) {
     if (pixflowStageBNodeHasDescendantInteractiveContent(node)) {
@@ -4136,21 +6563,42 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
       delete settings.text;
       return { name: 'div', wholeNode: false, mappingReason: 'semantic_heading_control_container' };
     }
+    preservePixflowQuirksAnimatedHeadingLines(node, settings, context);
     settings.tag = tag;
     settings.text = sanitizePixflowStageBInlineHtml(pixflowStageBNodeInnerHtml(node));
     return { name: 'heading', wholeNode: true };
   }
   if (tag === 'img') {
-    // Runtime data-image slots are authored media references even when their
-    // concrete data URI is held in a script map. Carry the key through the
-    // structure gate so the workspace materialiser can resolve it. An image
-    // with no source/data reference remains empty and still fails validation.
-    const src = firstString(
-      pixflowStageBAttr(node, 'src'),
-      pixflowStageBAttr(node, 'data-src'),
-      pixflowStageBAttr(node, 'srcset'),
-      pixflowStageBAttr(node, 'data-img'),
-    );
+    applyPixflowStageBMediaPresentationDimensions(node, settings, context);
+    if (isPixflowEditableHtmlImport(context.plan) && !settings._width && !pixflowStageBAttr(node, 'width')
+      && !pixflowStageBAttr(node, 'height')) {
+      const sizing = context.classInfo.editableDeclarations.filter(item => /^(?:(?:min-|max-)?height|width|inline-size)$/.test(item.property)
+        && !/[+~(\\]/.test(item.selector) && descendantControlMayCompete(item.selector, node));
+      // WordPress adds intrinsic dimensions as HTML attributes. Keep an
+      // authored automatic axis so CSS height constraints can scale the image.
+      if (sizing.some(item => /^(?:min|max)-height$/.test(item.property) && !/^(?:none|0(?:px)?)$/.test(item.value))
+        && !sizing.some(item => /^(?:width|inline-size)$/.test(item.property) && item.value !== 'auto')) {
+        settings._width = 'auto';
+        if (!settings._height && sizing.some(item => item.property === 'min-height')
+          && !sizing.some(item => item.property === 'height' && item.value !== 'auto')) settings._height = 'auto';
+      }
+    }
+    const src = pixflowStageBImageSource(node);
+    if (!src && context.classInfo.frozenSource) {
+      // Inert captures can contain an image slot with no backing asset. Keep
+      // the authored tag and editable layout without inventing a media URL.
+      settings.tag = 'custom';
+      settings.customTag = 'img';
+      if (hasPixflowStageBAttr(node, 'alt')) {
+        settings._attributes = [...arrayValue(settings._attributes), {
+          id: deterministicBricksId(`stage-b-empty-image-alt:${node.sourceIndex}`),
+          name: 'alt',
+          value: pixflowStageBAttr(node, 'alt'),
+        }];
+      }
+      return { name: 'div', wholeNode: true };
+    }
+    // Keep runtime data-image keys available to the workspace materialiser.
     settings.image = { url: src };
     if (/^https?:\/\//i.test(src)) {
       // Bricks' image control stores URL-mode images with the URL in both
@@ -4162,6 +6610,43 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
       settings.image.size = 'full';
     }
     settings.altText = pixflowStageBAttr(node, 'alt');
+    if (isPixflowEditableHtmlImport(context.plan)) {
+      const loading = firstString(pixflowStageBAttr(node, 'loading')).toLowerCase();
+      if (loading === 'lazy' || loading === 'eager') settings.loading = loading;
+    }
+    // WP adds intrinsic width/height attributes even when the source has
+    // none. With padding and border-box they would shrink the image itself.
+    if (isPixflowEditableHtmlImport(context.plan) && !pixflowStageBAttr(node, 'width') && !settings._width
+      && !pixflowStageBAttr(node, 'style') && !pixflowStageBHtmlClassList(node).length
+      && context.classInfo.rules.some(rule => rule.declarations?.padding
+        && splitPixflowCssSelectorList(rule.selector).some(selector =>
+          /\simg$/.test(selector) && descendantControlMayCompete(selector, node)))) {
+      settings._width = 'auto';
+    }
+    // Bricks caps images at their parent width. The source may deliberately
+    // overhang a clipped link or frame, and its authored width stays editable.
+    if (!settings._widthMax && pixflowSourceImageOverhangsParent(node, context)) settings._widthMax = 'none';
+    if (isPixflowEditableHtmlImport(context.plan)
+      && !pixflowStageBAttr(node, 'srcset') && !pixflowStageBAttr(node, 'data-srcset')) {
+      const usesBundledSource = /^\.\/pixflow-import\/\d+\.[\w]+$/i.test(src);
+      const classIds = new Set(arrayValue(settings._cssGlobalClasses));
+      // A saved bundle points at an exact image. WordPress-generated variants
+      // can change its aspect ratio or sampling even when the image box matches.
+      if (usesBundledSource || settings._objectFit === 'cover'
+        || arrayValue(context.classInfo?.globalClasses).some(item => classIds.has(item.id) && item.settings?._objectFit === 'cover')
+        || arrayValue(context.classInfo?.rules).some(rule => rule.declarations?.['object-fit'] === 'cover'
+          && splitPixflowCssSelectorList(rule.selector).some(selector =>
+            /^[\w.#\s>-]*\bimg[\w.#-]*$/i.test(selector) && descendantControlMayCompete(selector, node)))) {
+        settings._attributes = [...arrayValue(settings._attributes), {
+          id: deterministicBricksId(`stage-b-image-source-resolution:${node.sourceIndex}`),
+          name: 'data-pixflow-image-resolution',
+          value: 'source',
+        }];
+        if (usesBundledSource) {
+          settings._attributes.push(buildPixflowStageBManualAttribute(node.sourceIndex, 'data-pixflow-bundled-original', '1'));
+        }
+      }
+    }
     return { name: 'image', wholeNode: true };
   }
   if (tag === 'video') {
@@ -4171,14 +6656,27 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
       pixflowStageBAttr(node, 'src'),
       ...arrayValue(node.children)
         .filter((child) => firstString(child?.tag).toLowerCase() === 'source')
-        .map((child) => pixflowStageBAttr(child, 'src'))
+        .map((child) => pixflowStageBAttr(child, 'src')),
+      pixflowStageBAttr(node, 'data-src'),
     );
     settings.videoType = 'file';
     if (src) settings.fileUrl = src;
     if (hasPixflowStageBAttr(node, 'autoplay')) settings.fileAutoplay = true;
     if (hasPixflowStageBAttr(node, 'loop')) settings.fileLoop = true;
-    if (hasPixflowStageBAttr(node, 'muted')) settings.fileMuted = true;
+    if (hasPixflowStageBAttr(node, 'muted')) settings.fileMute = true;
     if (hasPixflowStageBAttr(node, 'playsinline')) settings.fileInline = true;
+    if (hasPixflowStageBAttr(node, 'controls')) settings.fileControls = true;
+    if (isPixflowEditableHtmlImport(context.plan)) settings.pixflowHtmlImportedVideo = true;
+    // Bricks swaps src for data-src until intersection. If a source selector
+    // shows the video only once src exists, the hidden video never intersects.
+    if (context.classInfo.measuredImport && pixflowStageBAttr(node, 'src')
+      && context.classInfo.rules.some(rule => /\[\s*src\s*\]/i.test(rule.selector)
+        && splitPixflowCssSelectorList(rule.selector).some(selector =>
+          /\[\s*src\s*\]$/i.test(selector.trim()) && descendantControlMayCompete(selector, node)))) {
+      settings.disableLazyLoad = true;
+    }
+    const preload = pixflowStageBAttr(node, 'preload').toLowerCase();
+    if (['none', 'metadata', 'auto'].includes(preload)) settings.filePreload = preload;
     const poster = pixflowStageBAttr(node, 'poster');
     if (poster) settings.videoPoster = { url: poster };
     return { name: 'video', wholeNode: true };
@@ -4205,13 +6703,66 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
   }
   if (tag === 'a') {
     const href = pixflowStageBAttr(node, 'href');
+    if (!settings._widthMax && context.classInfo.inlineFlexGutters?.length
+      && resolvePixflowStageBNodeLayoutDeclaration(node.parent, context).display === 'inline-flex'
+      && context.classInfo.inlineFlexGutters.some(item => descendantControlMayCompete(item.selector, node))
+      && !context.classInfo.authoredMaxWidths.some(item => descendantControlMayCompete(item.selector, node))) {
+      // Bricks caps an intrinsic flex item's width at its parent's box even
+      // when a negative margin deliberately makes the item wider.
+      settings._widthMax = 'none';
+    }
+    if (!settings._display && context.classInfo.contextualLinkDisplayRules) {
+      const matchingRules = context.classInfo.contextualLinkDisplayRules.filter(item =>
+        descendantControlMayCompete(item.selector, node, context.classInfo.runtimeClassHooks));
+      const display = matchingRules.find(item => !item.media && !item.condition && !item.important
+        && /^(?:[a-z][\w-]*\s+(?:>\s*)?)+a$/i.test(item.selector))?.value;
+      // Text Link has its own display default. Use the native control for a
+      // consistent authored value and retain the HTML hidden state above it.
+      const visibilityReset = item => !item.media && !item.condition && item.value === 'none'
+        && /^\[hidden\](?::where\(:not\(\[hidden=(?:"until-found"|'until-found'|until-found)\]\)\))?$/i.test(item.selector);
+      if (/^(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid)$/.test(display || '')
+        && matchingRules.every(item => item.value === display || visibilityReset(item))) {
+        settings._display = display;
+        const hiddenRules = matchingRules.filter(visibilityReset).map(item =>
+          `%root%${item.selector} {\n  display: none${item.important ? ' !important' : ''};\n}`);
+        if (hiddenRules.length) settings._cssCustom = [settings._cssCustom, ...hiddenRules].filter(Boolean).join('\n');
+      }
+    }
+    if (isPixflowEditableHtmlImport(context.plan) && findFirstPixflowHtmlElement(node, child =>
+      child !== node && (isPixflowEditableLiteralSvg(child, context.plan)
+        || (context.classInfo.measuredImport && (headingInlineTags.has(child.tag) || child.tag === 'iconify-icon')
+          && !pixflowStageBNamedLucideIcon(child))
+        || (context.classInfo.frozenSource && child.tag === 'span'
+          && child.attrList?.some(attribute => /^(?:aria-|data-v-)/i.test(attribute.name)))
+        || (child.tag === 'img' && isPixflowStageBCtaNode(node))
+        // A button leaf flattens mutually exclusive text variants and
+        // discards aria-hidden text glyphs. Keep those nodes editable.
+        || (isPixflowStageBCtaNode(node) && ['span', 'div', 'i'].includes(child.tag)
+          && (pixflowStageBAttr(child, 'aria-hidden') === 'true'
+            || pixflowStageBHtmlClassList(child).some(name => context.classInfo.labelVisibilityClasses.has(name))))
+        || (context.classInfo.sourceLucide && pixflowStageBNamedLucideIcon(child))
+        || (child.tag === 'i' && !normalizeWhitespace(pixflowStageBNodeText(child))
+          && pixflowStageBHtmlClassList(child).some(name =>
+            context.classInfo.customRulesByClass.get(name)?.some(rule =>
+              /::?before\s*\{[^}]*\bcontent\s*:\s*(?!none\b|normal\b|["']{2})[^;{}]/.test(rule))))
+        || child.attrList?.some(attribute => context.classInfo.runtimeMarkerAttributes?.has(attribute.name))))
+      && !pixflowStageBNodeHasDescendantInteractiveContent(node)) {
+      applyPixflowStageBStructuralAnchorSettings(settings, node, href);
+      return { name: 'div', wholeNode: false, mappingReason: 'editable_link_with_runtime_descendants' };
+    }
     if (isPixflowStageBCtaNode(node)) {
-      settings.text = normalizeWhitespace(pixflowStageBNodeVisibleText(node));
+      const keepInlineMarks = isPixflowEditableHtmlImport(context.plan)
+        && hasPixflowStageBElementChildren(node) && isPixflowStageBInlineTextOnlyAnchorNode(node);
+      settings.text = keepInlineMarks
+        ? sanitizePixflowStageBInlineHtml(pixflowStageBNodeInnerHtml(node))
+        : normalizeWhitespace(pixflowStageBNodeVisibleText(node));
       if (href) {
         applyPixflowStageBExternalLinkSettings(settings, node, href);
+      } else if (isPixflowEditableHtmlImport(context.plan)) {
+        settings.tag = 'a';
       }
       applyPixflowStageBNativeButtonSettings(settings, node, { context });
-      if (shouldPixflowStageBButtonUseActionIcon(node)) {
+      if (!keepInlineMarks && shouldPixflowStageBButtonUseActionIcon(node)) {
         settings.icon = buildPixflowStageBActionIconSetting(node);
       }
       return { name: 'button', wholeNode: true };
@@ -4255,6 +6806,15 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
   }
   if (tag === 'button') {
     if (hasPixflowStageBElementChildren(node)) {
+      if (isPixflowEditableHtmlImport(context.plan) && findFirstPixflowHtmlElement(node, child => child.tag === 'form')) {
+        // Even a form without a submit gets a hidden Bricks button. The HTML
+        // parser closes an enclosing button early, displacing later siblings.
+        settings.tag = 'div';
+        return { name: 'div', wholeNode: false, diagnostic: {
+          code: 'nested_form_button_normalized', severity: 'warning',
+          message: 'A button containing a form became a non-interactive wrapper to preserve the form and surrounding layout.',
+        } };
+      }
       // Native Bricks button elements are leaf controls. Converting an
       // authored button with image/icon/span children to that leaf silently
       // drops its visual affordance (including hamburger lines and image-only
@@ -4262,6 +6822,13 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
       // editable and preserves the source attributes/interactions.
       settings.tag = 'button';
       delete settings.text;
+      if (isPixflowEditableHtmlImport(context.plan)) {
+        const sourceId = pixflowStageBAttr(node, 'id');
+        if (isPixflowEditableDomId(sourceId)) {
+          settings._cssId = sourceId;
+          settings._attributes = arrayValue(settings._attributes).filter(attribute => attribute.name !== 'id');
+        }
+      }
       return { name: 'block', wholeNode: false };
     }
     settings.text = normalizeWhitespace(pixflowStageBNodeVisibleText(node));
@@ -4278,9 +6845,45 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
   if (tag === 'form') {
     // Pixflow-owned: Bricks has no standalone input element. Preserve source
     // forms as native Bricks form elements instead of flattening fields to divs.
-    if (canPixflowStageBUseNativeForm(node)) {
-      applyPixflowStageBFormSettings(settings, node, { hideSubmitWhenMissing: false, context });
-      return { name: 'form', wholeNode: true };
+    const method = pixflowStageBAttr(node, 'method').toLowerCase();
+    const editable = isPixflowEditableHtmlImport(context.plan);
+    if (editable && method === 'dialog' && node.parent?.tag === 'dialog'
+      && !hasPixflowStageBAttr(node, 'action')
+      && collectPixflowStageBFormControls(node).every(child => child.tag === 'button'
+        && !child.attrList.some(attr => attr.name.startsWith('form')))) {
+      // A dialog close action never posts or needs a synthetic text field.
+      settings.tag = 'custom';
+      settings.customTag = 'form';
+      settings.pixflowHtmlDialogClose = true;
+      settings._attributes = [buildPixflowStageBManualAttribute(node.sourceIndex, 'method', 'dialog')];
+      return { name: 'div', wholeNode: false };
+    }
+    // A frozen capture is a design, not permission to send visitor data
+    // to the original site. Keep its native fields with no configured action.
+    const captured = context.classInfo.frozenSource && ['', 'get', 'post'].includes(method);
+    if (canPixflowStageBUseNativeForm(node, editable, captured)) {
+      // Bricks creates a text field for an empty fields array. An action-only
+      // form needs just its semantic wrapper and editable button subtree.
+      const controls = collectPixflowStageBFormControls(node);
+      if (editable && controls.length === 1 && controls[0].tag === 'button'
+        && findPixflowStageBFormSubmit(controls) && !pixflowStageBAttr(node, 'action')
+        && !method && !controls[0].attrList.some(attr => attr.name.startsWith('form'))) {
+        settings.tag = 'custom';
+        settings.customTag = 'form';
+        settings.pixflowHtmlActionOnly = true;
+        return { name: 'div', wholeNode: false };
+      }
+      if (captured && Array.isArray(settings._attributes)) {
+        settings._attributes = settings._attributes.filter(attribute => !['action', 'method'].includes(attribute.name));
+      }
+      const { formHead, formTail } = applyPixflowStageBFormSettings(settings, node, {
+        hideSubmitWhenMissing: isPixflowEditableHtmlImport(context.plan), context,
+      });
+      const detached = captured && pixflowStageBAttr(node, 'action') && pixflowStageBAttr(node, 'action') !== '#';
+      return { name: 'form', wholeNode: true, formHead, formTail, ...(detached ? {
+        diagnostic: { code: 'form_destination_detached', severity: 'warning',
+          message: 'Configure the imported form’s actions in Bricks before collecting submissions.' },
+      } : {}) };
     }
     // A mixed form cannot be represented by one Bricks form control without
     // changing its fields, selected options, auxiliary controls, or layout.
@@ -4289,16 +6892,53 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
     return { name: 'html', wholeNode: true };
   }
   if (['input', 'textarea', 'select'].includes(tag)) {
-    // Pixflow-owned: standalone source controls, such as search inputs, need a
-    // real frontend field. Wrap them in a one-field Bricks form and hide the
-    // submit wrapper when the source did not include a submit action.
+    const type = pixflowStageBAttr(node, 'type').toLowerCase();
+    if (tag === 'input' && isPixflowEditableHtmlImport(context.plan) && ['button', 'submit', 'reset'].includes(type)) {
+      const label = pixflowStageBAttr(node, 'value') || (type === 'button' ? '' : type[0].toUpperCase() + type.slice(1));
+      settings.text = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      settings.tag = 'button';
+      settings.pixflowHtmlInputButtonType = type;
+      return { name: 'button', wholeNode: true };
+    }
+    // Bricks uses a form as the editing surface for a standalone field.
+    // On the frontend, a text input can render with its authored boundary.
     applyPixflowStageBFormSettings(settings, node, { hideSubmitWhenMissing: true, context });
+    if (isPixflowEditableHtmlImport(context.plan) && !hasPixflowStageBAttr(node, 'form')
+      && (tag === 'select' || tag === 'textarea' || ['', 'text', 'email', 'radio', 'checkbox', 'file'].includes(type))) {
+      settings.pixflowHtmlStandaloneInput = true;
+      if (hasPixflowStageBAttr(node, 'disabled') && !arrayValue(settings._attributes).some(attr => attr.name === 'disabled')) {
+        settings._attributes = [...arrayValue(settings._attributes),
+          buildPixflowStageBManualAttribute(node.sourceIndex, 'disabled', 'disabled')];
+      }
+      const id = settings.fields[0]?.sourceId;
+      if (id && isPixflowEditableDomId(id)) settings._cssId = id;
+      if (!settings._padding && settings.fieldPadding) settings._padding = settings.fieldPadding;
+      const alignment = settings.fieldTypography?.['text-align'];
+      if (alignment && !settings._typography?.['text-align']) {
+        settings._typography = { ...settings._typography, 'text-align': alignment };
+      }
+    }
     return { name: 'form', wholeNode: true };
   }
   if (['p', 'figcaption', 'address'].includes(tag)) {
+    if (tag === 'figcaption' && findFirstPixflowHtmlElement(node, child =>
+      /^(?:img|picture|video|div|p|h[1-6]|ul|ol|figure|section|blockquote)$/.test(child.tag))) {
+      settings.tag = 'custom';
+      settings.customTag = 'figcaption';
+      // WordPress gives media captions a trailing margin. An explicit source
+      // reset must survive the projection from a rich-text caption to a wrapper.
+      const reset = extractPixflowStageBPageRuleDeclarations(context.classInfo.rules, '*').margin;
+      const classes = new Set(settings._cssGlobalClasses || []);
+      if (reset === '0' && !context.classInfo.globalClasses.some(entry => classes.has(entry.id)
+        && Object.entries(entry.settings).some(([key, value]) => key.startsWith('_margin') && value?.bottom !== undefined))) {
+        settings._margin = { bottom: '0', ...settings._margin };
+      }
+      return { name: 'div', wholeNode: false };
+    }
     if (
       (tag === 'p' && pixflowStageBNodeHasDescendantInteractiveContent(node))
       || (tag !== 'p' && pixflowStageBNodeHasDescendantAnchor(node))
+      || (context.classInfo.sourceLucide && node.children.some(pixflowStageBNamedLucideIcon))
     ) {
       // Pixflow-owned: Bricks text-basic content does not expose nested source
       // controls as editable Bricks controls. Keep the semantic wrapper and
@@ -4306,11 +6946,21 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
       // buttons/links. This preserves one flowing sentence without placing raw
       // form controls in a Bricks text setting or generating invalid block
       // descendants that the browser reparses outside the paragraph.
-      settings.tag = tag;
+      const standaloneField = tag === 'p' && isPixflowEditableHtmlImport(context.plan)
+        && findFirstPixflowHtmlElement(node, child => ['select', 'textarea'].includes(child.tag)
+          || (child.tag === 'input' && !/^(?:button|reset|submit)$/i.test(pixflowStageBAttr(child, 'type'))));
+      // Bricks wraps standalone inputs in a form. Paragraphs close before
+      // forms in HTML, moving the field out of its authored layout item.
+      settings.tag = standaloneField ? 'div' : tag;
       delete settings.text;
       return { name: 'div', wholeNode: false, mappingReason: 'semantic_inline_control_container' };
     }
     settings.tag = tag;
+    if (tag === 'p' && isPixflowEditableHtmlImport(context.plan) && !node.children.length) {
+      // Bricks suppresses empty Text elements. An authored paragraph can
+      // still contribute margin or affect the selectors of its siblings.
+      return { name: 'div', wholeNode: false };
+    }
     settings.text = sanitizePixflowStageBInlineHtml(pixflowStageBNodeInnerHtml(node));
     return { name: 'text-basic', wholeNode: true };
   }
@@ -4342,13 +6992,35 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
     // instead of converting to a plain div so descendant CSS remains valid.
     settings.tag = 'custom';
     settings.customTag = 'i';
+    if (isPixflowEditableHtmlImport(context.plan) && normalizeWhitespace(pixflowStageBNodeText(node))) {
+      settings.text = sanitizePixflowStageBInlineHtml(pixflowStageBNodeInnerHtml(node));
+      return { name: 'text-basic', wholeNode: true };
+    }
     return { name: 'div', wholeNode: true };
+  }
+  if (['b', 's', 'strong', 'em', 'small'].includes(tag) && isPixflowEditableHtmlImport(context.plan)) {
+    settings.tag = 'custom';
+    settings.customTag = tag;
+    if (hasPixflowStageBElementChildren(node)) return { name: 'div', wholeNode: false };
+    if (!normalizeWhitespace(pixflowStageBNodeText(node))) return { name: 'div', wholeNode: true };
+    settings.text = sanitizePixflowStageBInlineHtml(pixflowStageBNodeInnerHtml(node));
+    return { name: 'text-basic', wholeNode: true };
+  }
+  // Syntax highlighters often use one span for the separator alone.
+  // Bricks trims text controls, so encode the whitespace before saving.
+  if (tag === 'span' && isPixflowEditableHtmlImport(context.plan) && !hasPixflowStageBElementChildren(node)
+    && ['code', 'pre'].includes(node.parent?.tag) && /[\t\n\f\r ]/.test(pixflowStageBNodeText(node))) {
+    settings.tag = 'span';
+    settings.text = sanitizePixflowStageBInlineHtml(pixflowStageBNodeInnerHtml(node)
+      .replace(/[\t\n\f\r ]/g, char => '&#' + char.charCodeAt(0) + ';'));
+    return { name: 'text-basic', wholeNode: true };
   }
   if (tag === 'span' && isPixflowStageBEmptyDecorativeInlineNode(node)) {
     settings.tag = 'span';
     return { name: 'div', wholeNode: false };
   }
-  if (isPixflowStageBCollapsibleInlineTextNode(node)) {
+  if (isPixflowStageBCollapsibleInlineTextNode(node)
+    || (tag === 'span' && isPixflowEditableHtmlImport(context.plan) && isPixflowTextWithPlainBreaks(node))) {
     // Pixflow-owned: the live Bricks text-basic schema accepts the native
     // inline `span` tag but does not expose `customTag`. Preserve emphasis
     // through the source global class instead of handing Stage B a known
@@ -4369,14 +7041,28 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
     settings.text = sanitizePixflowStageBInlineHtml(pixflowStageBNodeInnerHtml(node));
     return { name: 'text-basic', wholeNode: true };
   }
-  if (tag === 'code' && firstString(node?.parent?.tag).toLowerCase() === 'pre' && !hasPixflowStageBElementChildren(node)) {
+  const preformattedCode = tag === 'code' && node.parent?.tag === 'pre';
+  const editablePreformatted = ['pre', 'code'].includes(tag) && isPixflowEditableHtmlImport(context.plan);
+  if ((preformattedCode || editablePreformatted) && !hasPixflowStageBElementChildren(node)) {
     // Pixflow-owned: whitespace is content inside pre/code. The general inline
     // sanitizer deliberately collapses it, which turns readable commands and
     // configuration into one long line on the Bricks canvas.
-    settings.tag = 'span';
-    delete settings.customTag;
+    settings.tag = editablePreformatted ? 'custom' : 'span';
     settings.text = sanitizePixflowStageBPreformattedInlineHtml(pixflowStageBNodeInnerHtml(node));
+    if (editablePreformatted) {
+      settings.customTag = tag;
+      // Code samples are literal text, including braces that Bricks would
+      // otherwise consider dynamic data tags.
+      settings.text = settings.text.replaceAll('{', '&#123;').replaceAll('}', '&#125;');
+    } else {
+      delete settings.customTag;
+    }
     return { name: 'text-basic', wholeNode: true };
+  }
+  if (preformattedCode && editablePreformatted) {
+    settings.tag = 'custom';
+    settings.customTag = 'code';
+    return { name: 'div', wholeNode: false };
   }
   if (['small', 'strong', 'b', 'em', 'code'].includes(tag) && !hasPixflowStageBElementChildren(node)) {
     settings.tag = 'span';
@@ -4399,18 +7085,25 @@ function resolvePixflowStageBBricksElement(node, settings, context = {}) {
     settings.tag = tag;
     return { name: 'div', wholeNode: false };
   }
-  if (['details', 'dialog', 'fieldset', 'legend'].includes(tag)) {
+  // Standalone choices are rendered as inputs. Their surrounding
+  // label owns the accessible name and the whole card's click target.
+  const labelTarget = tag === 'label' && pixflowStageBAttr(node, 'for');
+  const choiceLabel = tag === 'label' && (labelTarget
+    || findFirstPixflowHtmlElement(node, isPixflowStageBStandaloneStateControl));
+  if (['details', 'dialog', 'fieldset', 'legend'].includes(tag)
+    || ((tag === 'summary' || choiceLabel) && isPixflowEditableHtmlImport(context.plan))) {
     settings.tag = 'custom';
     settings.customTag = tag;
     return { name: 'div', wholeNode: false };
   }
-  if (['blockquote', 'dl', 'dt', 'dd', 'pre', 'table', 'caption', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'progress', 'meter', 'output'].includes(tag)) {
+  if (['blockquote', 'dl', 'dt', 'dd', 'pre', 'table', 'caption', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'progress', 'meter', 'output', 's'].includes(tag)) {
     settings.tag = 'custom';
     settings.customTag = tag;
     return { name: 'div', wholeNode: false };
   }
   if (tag === 'br') {
-    settings.text = '';
+    settings.text = isPixflowEditableHtmlImport(context.plan) ? '<br>' : '';
+    if (settings.text) settings.tag = 'span';
     return { name: 'text-basic', wholeNode: true };
   }
   if (tag.includes('-')) {
@@ -4478,6 +7171,17 @@ function isPixflowStageBCssStateControlIsland(node, context = {}) {
     && controlIds.has(firstString(pixflowStageBAttr(item, 'for')))
   ));
   if (!hasAssociatedLabel) return false;
+  // A field with its own adjacent label needs no opaque CSS island.
+  // Standalone fields render as inputs, preserving the sibling selectors.
+  // Keep the fallback for state machines controlling separate panels.
+  if (isPixflowEditableHtmlImport(context.plan) && matchingGroup.every(control => {
+    const siblings = control.parent.children.filter(child => child.type === 'element');
+    const label = siblings[siblings.indexOf(control) + 1];
+    return label?.tag === 'label' && pixflowStageBAttr(control, 'id')
+      && pixflowStageBAttr(label, 'for') === pixflowStageBAttr(control, 'id');
+  }) && flattenPixflowHtmlElements(node).every(child => child === node
+    || ['input', 'label', 'span', 'strong', 'em', 'small', 'b', 'i'].includes(child.tag)
+    || (child.tag === 'div' && child.children.some(part => matchingGroup.includes(part))))) return false;
 
   const controlTokens = uniqueStrings(matchingGroup.flatMap((control) => [
     ...pixflowStageBHtmlClassList(control).map((className) => `.${className}`),
@@ -4492,6 +7196,15 @@ function isPixflowStageBCssStateControlIsland(node, context = {}) {
 function pixflowStageBNodeHasDescendantAnchor(node) {
   return flattenPixflowHtmlElements(node)
     .some((item) => item !== node && firstString(item?.tag).toLowerCase() === 'a');
+}
+
+function canProjectPixflowPicture(node) {
+  const children = node.children.filter(item => item.type === 'element' || item.text?.trim());
+  const image = children.at(-1);
+  if (image?.tag !== 'img' || !pixflowStageBAttr(image, 'src') || hasPixflowStageBAttr(image, 'srcset')) return false;
+  return children.slice(0, -1).every(source => source.tag === 'source'
+    && pixflowStageBAttr(source, 'srcset').split(',').every(candidate =>
+      /^(?:\.\/pixflow-import\/\d+\.[\w]+|https?:\/\/[^\s<>"'\x60,\\]+)(?:\s+(?:\d+w|\d+(?:\.\d+)?x))?$/i.test(candidate.trim())));
 }
 
 function shouldPixflowStageBUseExactHtmlFallback(node) {
@@ -4533,19 +7246,24 @@ function canPixflowStageBUseNativeAudio(node) {
   return !['muted', 'crossorigin', 'controlslist', 'disableremoteplayback'].some((name) => hasPixflowStageBAttr(node, name));
 }
 
-function canPixflowStageBUseNativeForm(node) {
+function canPixflowStageBUseNativeForm(node, editableImport = false, ignoreDestination = false) {
   const formMethod = firstString(pixflowStageBAttr(node, 'method')).toLowerCase();
   const formAction = firstString(pixflowStageBAttr(node, 'action')).trim();
+  const linkAction = editableImport ? findPixflowStageBFormLinkAction(node) : null;
   // `action="#"` is a common design-source placeholder, not a portable
   // submission destination. Treat it like an omitted action so ordinary Build
   // can project the authored controls to an editable native Bricks form. Real
   // relative/absolute destinations still use the exact-fidelity fallback.
-  const hasAuthoredDestination = Boolean(formAction && formAction !== '#');
+  // A saved page may expand an authored action="#" into the same absolute
+  // URL as its action link, with an empty fragment. Retain the link only.
+  const savedPlaceholder = linkAction && /^https?:\/\//i.test(formAction)
+    && formAction === `${pixflowStageBAttr(linkAction, 'href')}#`;
+  const hasAuthoredDestination = Boolean(formAction && formAction !== '#' && !savedPlaceholder && !ignoreDestination);
   const unsupportedMethod = formMethod && !['get', 'post'].includes(formMethod);
   if (
     hasAuthoredDestination
     || unsupportedMethod
-    || ['enctype', 'target', 'novalidate', 'accept-charset', 'rel'].some((name) => hasPixflowStageBAttr(node, name))
+    || ['enctype', 'target', 'accept-charset', 'rel'].some((name) => hasPixflowStageBAttr(node, name))
   ) {
     // The current native Bricks form projection owns editable fields and
     // presentation, not arbitrary authored submission/navigation behaviour.
@@ -4562,7 +7280,7 @@ function canPixflowStageBUseNativeForm(node) {
     const type = firstString(pixflowStageBAttr(control, 'type'), tag === 'button' ? 'submit' : 'text').toLowerCase();
     return (tag === 'button' && type === 'submit') || (tag === 'input' && ['submit', 'image'].includes(type));
   });
-  if (submitControls.length > 1) return false;
+  if (submitControls.length > 1 && !(editableImport && pixflowAlternativeFormActions(node, submitControls[0]).length)) return false;
   if (controls.some((control) => {
     const tag = firstString(control?.tag).toLowerCase();
     const type = firstString(pixflowStageBAttr(control, 'type'), tag === 'button' ? 'submit' : 'text').toLowerCase();
@@ -4575,12 +7293,40 @@ function canPixflowStageBUseNativeForm(node) {
     // on the exact-fallback path until Bricks can model them safely.
     if (tag === 'button' && type === 'button') return false;
     if (tag === 'button' && type !== 'submit') return true;
-    if (tag === 'input' && ['date', 'datetime-local', 'month', 'week', 'time', 'range', 'color', 'image'].includes(type)) return true;
+    if (tag === 'input' && type === 'date' && !editableImport) return true;
+    if (tag === 'input' && ['datetime-local', 'month', 'week', 'time', 'color', 'image'].includes(type)) return true;
+    if (tag === 'input' && type === 'range' && !editableImport) return true;
     if (tag === 'select' && (hasPixflowStageBAttr(control, 'multiple') || hasPixflowStageBAttr(control, 'size'))) return true;
     if (tag === 'textarea' && hasPixflowStageBAttr(control, 'wrap')) return true;
     return ['list', 'formaction', 'formenctype', 'formmethod', 'formnovalidate', 'formtarget'].some((name) => hasPixflowStageBAttr(control, name));
   })) return false;
-  if (elements.some((item) => ['fieldset', 'legend', 'datalist', 'optgroup', 'output'].includes(firstString(item?.tag).toLowerCase()))) return false;
+  if (elements.some(item => ['datalist', 'optgroup', 'output'].includes(item.tag)
+    || (!editableImport && ['fieldset', 'legend'].includes(item.tag)))) return false;
+  return true;
+}
+
+function applyPixflowHorizontalRuleControls(node, settings, classInfo) {
+  const base = (selector) => Object.fromEntries(classInfo.editableDeclarations
+    .filter(item => item.selector === selector && !item.media && !item.condition && !item.important)
+    .map(item => [item.property, item.value]));
+  const reset = base('*');
+  const rule = base('hr');
+  const thickness = normalizePixflowCssBorderWidthValue(rule['border-top-width']);
+  if (!/^0(?:px)?$/.test(reset['border-width'] || '') || !/^\d*\.?\d+(?:px|rem|em)?$/.test(thickness)
+    || Number.parseFloat(thickness) <= 0) return;
+
+  const own = Object.assign({}, ...pixflowStageBHtmlClassList(node).map(name => classInfo.declarationsByClass.get(name)),
+    parseStageBCssDeclarations(pixflowStageBAttr(node, 'style')));
+  const border = mapPixflowCssDeclarationsToBricksSettings(own, { cssVariables: classInfo.cssVariables })._border;
+  const style = firstString(border?.style, rule['border-top-style'], rule['border-style'], reset['border-style'], 'solid');
+  if (Object.hasOwn(border?.width || {}, 'top') || /^(?:none|hidden)$/.test(style) || settings._height) return;
+
+  // A source reset draws the <hr> with a top border. Bricks renders a
+  // divider's border on its inner line, which the same reset otherwise clears.
+  settings.height = thickness;
+  settings.style = style;
+  const color = firstString(border?.color?.raw, rule['border-top-color'], rule['border-color'], reset['border-color']);
+  if (isPixflowCssColorValue(color)) settings.color = { raw: color };
   return true;
 }
 
@@ -4619,7 +7365,8 @@ function applyPixflowStageBFormSettings(settings, node, options = {}) {
       },
     ];
   }
-  const fields = buildPixflowStageBFormFields(controls, node, { context: options.context });
+  const sourceFields = new Map();
+  const fields = buildPixflowStageBFormFields(controls, node, { context: options.context, sourceFields });
 
   if (fields.length === 0) {
     fields.push({
@@ -4630,21 +7377,75 @@ function applyPixflowStageBFormSettings(settings, node, options = {}) {
     });
   }
 
-  const submit = controls.find((control) => {
-    const tag = firstString(control?.tag).toLowerCase();
-    const type = firstString(pixflowStageBAttr(control, 'type'), tag === 'button' ? 'submit' : 'text').toLowerCase();
-    return (tag === 'button' && type === 'submit') || (tag === 'input' && type === 'submit');
-  });
+  const submit = findPixflowStageBFormSubmit(controls);
   settings.fields = fields;
   settings.actions = [];
-  settings.showLabels = hasPixflowStageBVisibleFormLabels(node);
-  settings.requiredAsterisk = true;
+  if (hasPixflowStageBAttr(node, 'novalidate')) settings.disableBrowserValidation = true;
+  const sourceId = pixflowStageBAttr(node, 'id');
+  const editableImport = isPixflowEditableHtmlImport(options.context?.plan);
+  const trailingButton = editableImport && !submit && node.tag === 'form'
+    ? getPixflowStageBTrailingFormButton(node, controls) : null;
+  if (editableImport) {
+    settings.disableRequiredAsteriskInPlaceholder = true;
+    // The user can add an ID or attributes in the Bricks repeater after
+    // insertion. Keep the field renderer available even for plain controls.
+    settings.pixflowHtmlImportedFields = true;
+  }
+  if (editableImport && node.tag === 'input' && fields[0]?.sourceType === 'range') {
+    const projectedAttributes = new Set(['type', 'min', 'max', 'step', 'value']);
+    const attributes = arrayValue(settings._attributes).filter(attribute => !projectedAttributes.has(attribute.name));
+    if (attributes.length) settings._attributes = attributes;
+    else delete settings._attributes;
+  }
+  if (editableImport && isPixflowEditableDomId(sourceId)) {
+    if (node.tag === 'form') settings._cssId = sourceId;
+    else delete settings._cssId;
+    const attributes = arrayValue(settings._attributes).filter(attribute => attribute.name !== 'id');
+    if (attributes.length) settings._attributes = attributes;
+    else delete settings._attributes;
+  }
+  const showLabels = hasPixflowStageBVisibleFormLabels(node);
+  // Bricks checks whether the checkbox key exists. For an unchecked control
+  // it expects an omitted key, not a false value.
+  if (showLabels || !editableImport) settings.showLabels = showLabels;
+  if (!editableImport) settings.requiredAsterisk = true;
+  if (editableImport && submit && options.context.classInfo.sourceLucide) {
+    const children = arrayValue(submit.children);
+    const iconNode = children.find(pixflowStageBNamedLucideIcon);
+    if (iconNode) {
+      const iconId = pixflowLucideCatalogId(pixflowStageBNamedLucideIcon(iconNode));
+      const setId = 'lucide-icons';
+      ensurePixflowStageBIconSystemIcon(options.context.iconSystem, {
+        id: iconId, setId, roles: ['button_icon'], reason: 'Preserves the source form submit icon.',
+      });
+      settings.submitButtonIcon = buildPixflowStageBIconControlSetting({ iconId, setId, node: iconNode, context: options.context });
+      settings.submitButtonIconPosition = children.slice(0, children.indexOf(iconNode))
+        .some(child => normalizeWhitespace(pixflowStageBNodeText(child))) ? 'right' : 'left';
+    }
+  }
   applyPixflowStageBFormNativeVisualSettings(settings, controls, node, submit, options.context);
-  const internalLayoutCss = buildPixflowStageBFormInternalLayoutCss(controls, node, options.context, settings);
-  if (internalLayoutCss) {
+  const groupedLayout = editableImport && buildPixflowGroupedFormLayout(node, submit, sourceFields, options.context, trailingButton, settings.placeholderTypography);
+  const projectedRows = groupedLayout ? '' : preservePixflowStageBFormGridRows(settings, controls, node, options.context);
+  const internalLayoutCss = groupedLayout ? '' : buildPixflowStageBFormInternalLayoutCss(controls, node, options.context, settings);
+  if (editableImport && !groupedLayout && pixflowAlternativeFormActions(node, submit).length) {
+    throw new Error('The secondary form actions could not be mapped safely.');
+  }
+  if (groupedLayout) {
+    // Visually hidden labels are still required as accessible DOM slots.
+    if (groupedLayout.hasLabelSlots) settings.showLabels = true;
+    settings.pixflowHtmlGroupedLayout = { id: groupedLayout.id, nodes: groupedLayout.nodes };
+    options.context.classInfo.pageLayoutCss.push(groupedLayout.css);
+  }
+  if (editableImport && (projectedRows || internalLayoutCss)) {
+    const css = [projectedRows, internalLayoutCss].filter(Boolean).join('\n');
+    const marker = deterministicBricksId(`source-form-css:${css}`);
+    const name = 'data-pixflow-source-form';
+    settings._attributes = [...arrayValue(settings._attributes), { id: marker, name, value: marker }];
+    options.context.classInfo.pageLayoutCss.push(css.replaceAll('%root%', `form.brxe-form[${name}="${marker}"]`));
+  } else if (internalLayoutCss) {
     settings._cssCustom = [firstString(settings._cssCustom), internalLayoutCss].filter(Boolean).join('\n');
   }
-  if (!settings.showLabels) {
+  if (!showLabels && !editableImport) {
     const hiddenLabelsClassId = options.context?.classInfo?.syntheticClassIdByKey?.get('form:hidden-labels');
     if (hiddenLabelsClassId) {
       settings._cssGlobalClasses = uniqueStrings([
@@ -4660,7 +7461,10 @@ function applyPixflowStageBFormSettings(settings, node, options = {}) {
       || pixflowStageBAttr(submit, 'value')
       || pixflowStageBAttr(submit, 'aria-label')
     );
-    if (submitText) {
+    if ((settings.submitButtonIcon || groupedLayout?.submitGlyph) && !normalizeWhitespace(pixflowStageBNodeText(submit))) {
+      settings.submitButtonText = '';
+      settings.submitButtonAriaLabel = firstString(pixflowStageBAttr(submit, 'aria-label'), pixflowStageBAttr(submit, 'title'), submitText, 'Submit');
+    } else if (submitText) {
       settings.submitButtonText = submitText;
     }
     applyPixflowStageBNativeButtonSettings(settings, submit, {
@@ -4683,7 +7487,9 @@ function applyPixflowStageBFormSettings(settings, node, options = {}) {
     }
   } else {
     settings.submitButtonText = '';
-    if (options.hideSubmitWhenMissing) {
+    if ((options.hideSubmitWhenMissing || trailingButton) && editableImport) {
+      settings.pixflowHtmlHideGeneratedSubmit = true;
+    } else if (options.hideSubmitWhenMissing) {
       const hiddenSubmitClassId = options.context?.classInfo?.syntheticClassIdByKey?.get('form:hidden-submit');
       if (hiddenSubmitClassId) {
         settings._cssGlobalClasses = uniqueStrings([
@@ -4693,12 +7499,56 @@ function applyPixflowStageBFormSettings(settings, node, options = {}) {
       }
     }
   }
+  if (!editableImport) return {};
+  const tail = trailingButton ? [trailingButton] : collectPixflowStageBSubmitNotes(submit)
+    .filter(note => !groupedLayout || note.tag !== 'small');
+  if (tail.length) preservePixflowQuirksFormTailMargin(settings, node, tail, options.context);
+  return {
+    formHead: groupedLayout?.introduction ?? collectPixflowStageBFormIntroduction(node),
+    formTail: [...tail, ...(groupedLayout?.alternatives || [])],
+  };
+}
+
+function preservePixflowQuirksFormTailMargin(settings, form, tail, context) {
+  const { classInfo } = context;
+  if (!classInfo.quirksDocument || settings._margin?.bottom !== '1em' || !hasPixflowBricks25Controls(classInfo.compatibilityContext)) return;
+  const formClasses = new Set(arrayValue(settings._cssGlobalClasses));
+  const owner = classInfo.globalClasses.find(entry => formClasses.has(entry.id));
+  if (!owner) return;
+  const controlsSetBottom = styles => ['margin', 'margin-bottom', 'margin-block', 'margin-block-end']
+    .some(property => styles[property]);
+  if (controlsSetBottom(collectPixflowStageBNativeFormControlDeclarations(form, context))
+    || controlsSetBottom(collectPixflowStageBNativeFormControlDeclarations(tail.at(-1), context))) return;
+  let fontSize = '';
+  for (let node = form; node?.type === 'element' && !fontSize; node = node.parent) {
+    const declarations = collectPixflowStageBNativeFormControlDeclarations(node, context);
+    fontSize = firstString(declarations['font-size'], splitPixflowStageBFontShorthand(declarations.font).size);
+    if (/^(?:inherit|unset)$/.test(fontSize)) fontSize = '';
+  }
+  const margin = firstString(fontSize, classInfo.inheritedTextDeclarations['font-size'], '1rem');
+  if (!/^(?:\d*\.)?\d+(?:px|rem)$/.test(margin)) return;
+
+  // Detached source controls and notes become native siblings. Keep the
+  // browser's form bottom margin after them on the existing authored class.
+  const attributes = arrayValue(settings._attributes);
+  const name = 'data-pixflow-source-form';
+  const existing = attributes.find(attribute => attribute.name === name);
+  const marker = existing?.value || deterministicBricksId(`source-form-tail:${form.sourceIndex}:${margin}`);
+  if (!existing) settings._attributes = [...attributes, { id: marker, name, value: marker }];
+  const siblings = tail.map(node => `+ ${node.tag}`).join(' ');
+  addPixflowQuirksSelectorControls(owner, `&[${name}="${marker}"] ${siblings}`, { _margin: { bottom: margin } });
+  delete settings._margin.bottom;
+  if (!Object.keys(settings._margin).length) delete settings._margin;
 }
 
 function applyPixflowStageBFormRootLayoutSettings(settings, node, context = {}) {
   if (!node || firstString(node.tag).toLowerCase() !== 'form') {
     return;
   }
+  // Editable imports keep each authored layout declaration on its class.
+  // Copying one class at a time adds implicit flex defaults that can win
+  // over the direction and spacing supplied by other source classes.
+  if (isPixflowEditableHtmlImport(context.plan)) return;
   const layoutKeys = [
     '_display',
     '_direction',
@@ -4761,6 +7611,68 @@ function collectPixflowStageBFormControls(node) {
   return controls;
 }
 
+function findPixflowStageBFormSubmit(controls) {
+  return controls.find((control) => {
+    const tag = firstString(control?.tag).toLowerCase();
+    const type = firstString(pixflowStageBAttr(control, 'type'), tag === 'button' ? 'submit' : 'text').toLowerCase();
+    return (tag === 'button' || tag === 'input') && type === 'submit';
+  });
+}
+
+function findPixflowStageBFormLinkAction(form) {
+  return flattenPixflowHtmlElements(form).find(node => node.tag === 'a'
+    && (pixflowStageBAttr(node, 'role') === 'button' || pixflowStageBHtmlClassList(node).includes('submit'))
+    && readPixflowStageBFormLayoutLink(node));
+}
+
+function readPixflowStageBFormLayoutLink(node) {
+  const href = pixflowStageBAttr(node, 'href');
+  return href.length <= 2048 && /^(?:https?:\/\/|\/(?!\/)|[?#])/i.test(href) ? href : '';
+}
+
+function getPixflowStageBTrailingFormButton(form, controls) {
+  const buttons = controls.filter(control => control.tag === 'button');
+  const lastElement = arrayValue(form.children).filter(node => node.type === 'element').at(-1);
+  if (buttons.length !== 1 || buttons[0] !== lastElement || pixflowStageBAttr(lastElement, 'type').toLowerCase() !== 'button') return null;
+  return lastElement;
+}
+
+// Only split anonymous presentation actions at the end of a form.
+// Distinct submission values or destinations must never be collapsed.
+function pixflowAlternativeFormActions(form, submit) {
+  if (!submit || submit.parent !== form || submit.tag !== 'button') return [];
+  const siblings = form.children.slice(form.children.indexOf(submit) + 1).filter(node => node.type === 'element');
+  const index = siblings.findIndex(node => node.tag === 'button');
+  if (index < 0 || !siblings.slice(0, index).every(node => ['small', 'hr', 'h2', 'h3', 'p'].includes(node.tag))) return [];
+  const actions = siblings.slice(index);
+  return [submit, ...actions].every(node => node.tag === 'button'
+    && pixflowStageBAttr(node, 'type').toLowerCase() === 'submit'
+    && !['form', 'name', 'value', 'formaction', 'formmethod', 'formtarget'].some(name => hasPixflowStageBAttr(node, name)))
+    && flattenPixflowHtmlElements(form).filter(node => node.tag === 'button').length === actions.length + 1
+    && !flattenPixflowHtmlElements(form).some(node => node.tag === 'input' && /^(submit|image)$/i.test(pixflowStageBAttr(node, 'type')))
+    ? actions : [];
+}
+
+function collectPixflowStageBSubmitNotes(submit) {
+  if (!submit?.parent) return [];
+  const siblings = arrayValue(submit.parent.children);
+  return siblings.slice(siblings.indexOf(submit) + 1).filter((node) =>
+    ['p', 'small'].includes(node.tag) && normalizeWhitespace(pixflowStageBNodeText(node))
+    && !findFirstPixflowHtmlElement(node, (child) => child.attrList?.some((attribute) =>
+      /^(?:id|hidden|role|aria-live|data-|on)/i.test(attribute.name) && attribute.name !== 'data-pf-source-id')));
+}
+
+function collectPixflowStageBFormIntroduction(form) {
+  const introduction = [];
+  for (const child of form.children) {
+    if (child.type === 'text' && !normalizeWhitespace(child.text)) continue;
+    if (!/^(?:h[1-6]|p|small|img|picture)$/.test(child.tag)
+      || collectPixflowStageBFormControls(child).length) break;
+    introduction.push(child);
+  }
+  return introduction;
+}
+
 function buildPixflowStageBFormFields(controls, formNode, options = {}) {
   const source = arrayValue(controls)
     .filter((control) => ['input', 'textarea', 'select'].includes(firstString(control?.tag).toLowerCase()));
@@ -4783,7 +7695,10 @@ function buildPixflowStageBFormFields(controls, formNode, options = {}) {
       group.forEach((item) => consumed.add(item));
     }
     const field = buildPixflowStageBFormField(control, index, { formNode, group, context: options.context });
-    if (field) fields.push(field);
+    if (field) {
+      fields.push(field);
+      group.forEach((item, option) => options.sourceFields?.set(item, { field, option }));
+    }
   }
   return fields;
 }
@@ -4796,7 +7711,8 @@ function buildPixflowStageBFormField(control, index, options = {}) {
   if (['submit', 'button', 'reset', 'image'].includes(rawType)) {
     return null;
   }
-  const supportedType = rawType === 'search' ? 'text' : rawType;
+  const importedDate = rawType === 'date' && isPixflowEditableHtmlImport(options.context?.plan);
+  const supportedType = importedDate ? 'datepicker' : rawType === 'search' ? 'text' : rawType;
   const type = ['email', 'number', 'text', 'tel', 'url', 'datepicker', 'password', 'file', 'hidden', 'textarea', 'select', 'checkbox', 'radio'].includes(supportedType)
     ? supportedType
     : 'text';
@@ -4804,7 +7720,8 @@ function buildPixflowStageBFormField(control, index, options = {}) {
   const sourceName = firstString(pixflowStageBAttr(control, 'name'), sourceId, `field-${index + 1}`);
   const ariaLabel = firstString(pixflowStageBAttr(control, 'aria-label'));
   const placeholder = firstString(pixflowStageBAttr(control, 'placeholder'));
-  const associatedLabel = findPixflowStageBFormControlLabel(control, options.formNode);
+  const editableImport = isPixflowEditableHtmlImport(options.context?.plan);
+  const associatedLabel = findPixflowStageBFormControlLabel(control, options.formNode, editableImport);
   const decorativeWrappingLabel = findPixflowStageBDecorativeWrappingFormLabel(control, options.formNode);
   const field = {
     id: deterministicBricksId(`stage-b-form-field:${control?.sourceIndex || index}:${sourceName}:${type}`),
@@ -4816,7 +7733,7 @@ function buildPixflowStageBFormField(control, index, options = {}) {
     field.placeholder = firstString(placeholder, associatedLabel);
   }
   const value = firstString(pixflowStageBAttr(control, 'value'));
-  if (value && type !== 'file') field.value = value;
+  if (value && !['file', 'checkbox', 'radio'].includes(type)) field.value = value;
   if (hasPixflowStageBAttr(control, 'required')) field.required = true;
   const autocomplete = firstString(pixflowStageBAttr(control, 'autocomplete'));
   if (autocomplete) field.autocomplete = autocomplete;
@@ -4837,6 +7754,13 @@ function buildPixflowStageBFormField(control, index, options = {}) {
   if (type === 'select') {
     applyPixflowStageBSelectFieldOptions(field, control);
   }
+  if (type === 'textarea' && editableImport) {
+    const sourceRows = parsePixflowStageBPositiveIntegerAttribute(control, 'rows');
+    if (sourceRows > 0) field.sourceRows = sourceRows;
+    const declarations = collectPixflowStageBNativeFormControlDeclarations(control, options.context);
+    const resize = nativePixflowTextareaResize(declarations.resize);
+    if (resize) field.resize = resize;
+  }
   if (['checkbox', 'radio'].includes(type)) {
     applyPixflowStageBChoiceFieldOptions(field, arrayValue(options.group).length > 0 ? options.group : [control], options.formNode);
   }
@@ -4844,7 +7768,29 @@ function buildPixflowStageBFormField(control, index, options = {}) {
   // Pixflow-owned: preserve source ids for downstream script rewriting and
   // handoff QA, even though Bricks generates frontend input ids at render time.
   if (sourceId) field.sourceId = sourceId;
+  if (editableImport && options.formNode !== control) {
+    const passive = buildPixflowStageBHtmlBricksAttributes(control, field.id)
+      .filter(attr => /^(?:aria-[\w-]+|data-(?!pixflow-|pf-|brx-)[\w-]+|role|dir|lang|title|tabindex)$/i.test(attr.name));
+    if (passive.length) field.sourceAttributes = passive;
+  }
   if (rawType === 'search') field.sourceType = 'search';
+  if (rawType === 'range' && editableImport) {
+    field.sourceType = 'range';
+    field.sourceRange = {};
+    for (const name of ['min', 'max', 'step']) {
+      const limit = pixflowStageBAttr(control, name);
+      if ((name === 'step' && limit === 'any') || /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(limit)) {
+        field.sourceRange[name] = limit;
+      }
+    }
+  }
+  if (importedDate) {
+    field.sourceType = 'date';
+    for (const name of ['min', 'max']) {
+      const date = pixflowStageBAttr(control, name);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(date)) field[name] = date;
+    }
+  }
   return field;
 }
 
@@ -4862,6 +7808,52 @@ function applyPixflowStageBFormFieldWidth(field, control, formNode, context = {}
   }
 }
 
+function nativePixflowTextareaResize(value) {
+  const resize = firstString(value).toLowerCase();
+  return /^(?:none|vertical|horizontal|both)$/.test(resize) ? resize : '';
+}
+
+// Bricks applies placeholderTypography to every placeholder AND every select.
+// Move only shared, unconditional properties. Keep per-field rules in their
+// original cascade when a single form control cannot represent them.
+function commonPixflowPlaceholderTypography(controls, classInfo) {
+  if (controls.some(field => field.tag === 'select')) return;
+  const fields = controls.filter(field => pixflowStageBAttr(field, 'placeholder'));
+  if (!fields.length) return;
+  const rules = arrayValue(classInfo.editableDeclarations).filter(rule =>
+    rule.selector?.endsWith('::placeholder') && rule.value);
+  if (!rules.length) return;
+  const properties = ['color', 'font-style', 'font-weight', 'font-size', 'font-family', 'line-height', 'letter-spacing'];
+  const conditional = new Set();
+  const resolved = fields.map(field => {
+    const names = pixflowStageBHtmlClassList(field);
+    const values = {};
+    const ranks = new Map();
+    for (const rule of rules) {
+      const key = rule.property;
+      if (!properties.includes(key) && key !== 'font') continue;
+      const subject = rule.selector.slice(0, -'::placeholder'.length);
+      const rank = !subject || subject === '*' ? 0 : subject === field.tag ? 1
+        : subject.startsWith('.') && names.some(name => isPixflowStageBSimpleClassSelector(subject, name)) ? 2 : -1;
+      if (rank < 0 && !descendantControlMayCompete(subject, field)) continue;
+      if (key === 'font') return {};
+      if (rank < 0 || rule.media || rule.condition || rule.important) {
+        conditional.add(key);
+      } else if ((ranks.get(key) ?? -1) <= rank) {
+        ranks.set(key, rank);
+        values[key] = rule.value;
+      }
+    }
+    return values;
+  });
+  const common = Object.fromEntries(Object.entries(resolved[0]).filter(([key, value]) =>
+    !conditional.has(key) && resolved.every(field => field[key] === value)));
+  if (!Object.keys(common).length) return;
+  return mapPixflowCssDeclarationsToBricksSettings(common, {
+    ...classInfo.fontOptions, cssVariables: classInfo.cssVariables,
+  })._typography;
+}
+
 function applyPixflowStageBFormNativeVisualSettings(settings, controls, formNode, submit, context = {}) {
   const classInfo = objectValue(context?.classInfo);
   const descendantStyles = buildPixflowStageBDescendantElementStyleMap(
@@ -4876,6 +7868,62 @@ function applyPixflowStageBFormNativeVisualSettings(settings, controls, formNode
       && !['hidden', 'checkbox', 'radio', 'file'].includes(type);
   });
   const commonFieldStyle = commonPixflowStageBFormDescendantStyle(visualFieldControls, descendantStyles);
+  if (isPixflowEditableHtmlImport(context.plan)) {
+    // Standalone inputs replace their form wrapper on the frontend. The
+    // native form descendant selector would miss the actual placeholder.
+    const placeholder = formNode.tag === 'form' && commonPixflowPlaceholderTypography(visualFieldControls, classInfo);
+    if (placeholder) settings.placeholderTypography = placeholder;
+    const formStyles = collectPixflowStageBNativeFormControlDeclarations(formNode, context);
+    const standaloneField = formNode.tag !== 'form';
+    const authoredSiblingSpacing = pixflowStageBHtmlClassList(formNode).some((name) =>
+      arrayValue(classInfo.customRulesByClass?.get(name)).some((rule) =>
+        /%root%\s*>\s*:not\(\[hidden\]\)\s*~\s*:not\(\[hidden\]\)\s*\{[^}]*\bmargin(?:-top|-bottom|-block(?:-start|-end)?)?\s*:/.test(rule)),
+    );
+    if (!standaloneField && classInfo.quirksDocument && !formStyles.margin && !formStyles['margin-bottom']) {
+      // Chrome gives forms a one-em bottom margin in quirks mode.
+      settings._margin = { bottom: '1em', ...settings._margin };
+    }
+    const flexForm = !standaloneField && /^(?:inline-)?flex$/.test(formStyles.display);
+    if (flexForm) delete settings._flexWrap;
+    if (standaloneField || authoredSiblingSpacing || flexForm
+      || (formStyles.display === 'grid' && (formStyles.gap || formStyles['row-gap']))) {
+      // A synthetic form around one field has no source field gutter. In
+      // regular forms the author can supply spacing with gaps or sibling margins.
+      settings.fieldMargin = { top: '0', right: '0', bottom: '0', left: '0' };
+    }
+    const wrapperMargins = visualFieldControls.map(control => {
+      const { declarations } = collectPixflowStageBFormControlWrapperDeclarations(control, formNode, context);
+      return firstString(declarations['margin-bottom'],
+        declarations.margin ? parsePixflowCssBoxValue(declarations.margin).bottom : '');
+    });
+    const bottomMargin = wrapperMargins[0];
+    if (bottomMargin && !CSS_IMPORTANT_SUFFIX.test(bottomMargin)
+      && wrapperMargins.length === settings.fields.length && wrapperMargins.every(margin => margin === bottomMargin)) {
+      settings.fieldMargin = { top: '0', right: '0', left: '0', ...settings.fieldMargin, bottom: bottomMargin };
+    }
+    const nativeFields = visualFieldControls.map(control => mapPixflowCssDeclarationsToBricksSettings(
+      collectPixflowStageBNativeFormControlDeclarations(control, context),
+      { ...classInfo.fontOptions, cssVariables: classInfo.cssVariables },
+    ));
+    const commonKeys = ['_padding', '_background', '_border'];
+    for (const key of commonKeys) {
+      const value = nativeFields[0]?.[key];
+      if (value && nativeFields.every(field => JSON.stringify(field[key]) === JSON.stringify(value))) {
+        mergePixflowStageBSettings(commonFieldStyle, { [key]: value });
+      }
+    }
+    const commonTypography = Object.fromEntries(Object.entries(objectValue(nativeFields[0]?._typography))
+      .filter(([key, value]) => nativeFields.every(field => JSON.stringify(field._typography?.[key]) === JSON.stringify(value))));
+    if (Object.keys(commonTypography).length) {
+      mergePixflowStageBSettings(commonFieldStyle, { _typography: commonTypography });
+    }
+  }
+  if (visualFieldControls.length === 1 && isPixflowEditableHtmlImport(context.plan)) {
+    commonFieldStyle._typography = {
+      'text-align': 'start',
+      ...commonFieldStyle._typography,
+    };
+  }
   if (commonFieldStyle._padding) settings.fieldPadding = commonFieldStyle._padding;
   if (objectValue(commonFieldStyle._background).color) settings.fieldBackgroundColor = commonFieldStyle._background.color;
   if (commonFieldStyle._border) settings.fieldBorder = commonFieldStyle._border;
@@ -4885,6 +7933,17 @@ function applyPixflowStageBFormNativeVisualSettings(settings, controls, formNode
     .filter((item) => firstString(item?.tag).toLowerCase() === 'label');
   const commonLabelStyle = commonPixflowStageBFormLabelStyle(labels, descendantStyles, classInfo);
   if (commonLabelStyle._typography) settings.labelTypography = commonLabelStyle._typography;
+  if (isPixflowEditableHtmlImport(context.plan) && settings.showLabels && !settings.labelTypography?.['font-weight']) {
+    const baseWeight = classInfo.rules?.findLast(rule => splitPixflowCssSelectorList(rule.selector).includes('label')
+      && rule.declarations['font-weight'])?.declarations['font-weight'];
+    const labelWeights = labels.map(label => firstString(
+      collectPixflowStageBNativeFormControlDeclarations(label, context)['font-weight'], baseWeight, 'inherit',
+    ));
+    const weight = labelWeights[0];
+    if (weight && labelWeights.every(value => value === weight) && !CSS_IMPORTANT_SUFFIX.test(weight)) {
+      settings.labelTypography = { ...settings.labelTypography, 'font-weight': weight };
+    }
+  }
   const decorativeLabels = labels.filter((label) => isPixflowStageBDecorativeFormControlLabel(label));
   const decorativeFieldStyle = pixflowStageBDecorativeFormFieldStyle(
     formNode,
@@ -4910,12 +7969,14 @@ function applyPixflowStageBFormNativeVisualSettings(settings, controls, formNode
   for (const className of pixflowStageBHtmlClassList(submit)) {
     mergePixflowStageBSettings(submitStyle, mapPixflowCssDeclarationsToBricksSettings(
       objectValue(classInfo.declarationsByClass?.get?.(className)),
-      { cssVariables: classInfo.cssVariables },
+      { ...classInfo.fontOptions, cssVariables: classInfo.cssVariables },
     ));
   }
   mergePixflowStageBSettings(submitStyle, mapPixflowCssDeclarationsToBricksSettings(
-    parseStageBCssDeclarations(firstString(pixflowStageBAttr(submit, 'style'))),
-    { cssVariables: classInfo.cssVariables },
+    isPixflowEditableHtmlImport(context.plan) && submit
+      ? collectPixflowStageBNativeFormControlDeclarations(submit, context)
+      : parseStageBCssDeclarations(firstString(pixflowStageBAttr(submit, 'style'))),
+    { ...classInfo.fontOptions, cssVariables: classInfo.cssVariables },
   ));
   if (submitStyle._margin) settings.submitButtonMargin = submitStyle._margin;
   if (submitStyle._typography) settings.submitButtonTypography = submitStyle._typography;
@@ -4981,9 +8042,11 @@ function commonPixflowStageBFormLabelStyle(labels, descendantStyles, classInfo =
       );
     }
     return merged;
-  }).filter((style) => Object.keys(style).length > 0);
+  });
   if (styles.length === 0) return {};
   const result = {};
+  // An unstyled label inherits from its container. It must participate when
+  // deciding whether another label's style can be shared across the form.
   for (const key of ['_padding', '_background', '_border', '_boxShadow', '_typography']) {
     const first = styles[0][key];
     if (first !== undefined && styles.every((style) => JSON.stringify(style[key]) === JSON.stringify(first))) {
@@ -5004,7 +8067,7 @@ function pickPixflowStageBRepeatedContainerDeclarations(classInfo, declarationsB
   return result;
 }
 
-function pickPixflowStageBThemeStyleLink(declarations, cssVariables, fontOptions, templateOwnership) {
+function pickPixflowStageBThemeStyleLink(declarations, cssVariables, fontOptions, templateOwnership, editableImport) {
   const mapped = mapPixflowCssDeclarationsToBricksSettings(declarations, { cssVariables, ...fontOptions });
   const result = {};
   const typography = removePixflowStageBInheritOnlyTypography(mapped._typography);
@@ -5016,12 +8079,15 @@ function pickPixflowStageBThemeStyleLink(declarations, cssVariables, fontOptions
   const roots = ['#brx-content'];
   if (templateOwnership?.header === 'source_owned') roots.push('#brx-header');
   if (templateOwnership?.footer === 'source_owned') roots.push('#brx-footer');
-  result.cssSelectors = roots.map((root) => `${root} a`).join(', ');
+  result.cssSelectors = roots.map((root) => editableImport ? `:where(${root}) a` : `${root} a`).join(', ');
   return Object.keys(result).length === 1 ? {} : result;
 }
 
 function collectPixflowStageBFoundationBrowserDocumentDefaults(plan) {
   const snapshot = objectValue(objectValue(plan?.sourceEvidence).renderedSnapshot || plan?.renderedSnapshot);
+  // An inert preview records document metrics for comparison. The source
+  // stylesheet remains the authority for the imported page's root cascade.
+  if (snapshot.captureMode === 'script-disabled-import') return { viewportId: '', html: {}, body: {} };
   const viewports = arrayValue(snapshot.viewports);
   const base = viewports.find((viewport) => firstString(viewport?.id) === 'desktop')
     || viewports.find((viewport) => firstString(viewport?.id) === 'bricks_base')
@@ -5105,7 +8171,8 @@ function buildPixflowStageBFoundationBrowserDeclarationOwnership({
 function buildPixflowStageBFoundationDeclarationOwnership({ cssText, semanticDefaults, nativeGlobalScopeSafe }) {
   const result = [];
   for (const declaration of parsePixflowStylesheetDeclarations(cssText)) {
-    const property = firstString(declaration?.property).toLowerCase();
+    const key = firstString(declaration?.property);
+    const property = key.startsWith('--') ? key : key.toLowerCase();
     if (declaration?.kind !== 'declaration'
       || declaration?.media) {
       continue;
@@ -5139,6 +8206,9 @@ function buildPixflowStageBFoundationDeclarationOwnership({ cssText, semanticDef
         control: native.control,
         nativeSupported: nativeGlobalScopeSafe && native.supported && declaration.important !== true,
         provenance: 'authored_page_wide_source_rule',
+        // Ungrouping a layered field reset makes it beat every utility.
+        ...(/^(?:input|select|button|textarea)$/.test(selector) && /^@layer\s+[\w.-]+$/i.test(declaration.condition || '')
+          ? { fieldLayer: declaration.condition } : {}),
       });
     }
   }
@@ -5147,6 +8217,35 @@ function buildPixflowStageBFoundationDeclarationOwnership({ cssText, semanticDef
 
 function isPixflowStageBDirectFoundationSelector(selector) {
   return /^(?::root|html|body|a|h[1-6]|section|button|input|textarea|select|:focus-visible)$/.test(firstString(selector));
+}
+
+function rebasePixflowImportedBodyFontSize(declarations, cssText) {
+  const bodySizes = declarations.filter(item => item.selector === 'body' && item.property === 'font-size');
+  if (!bodySizes.length) return;
+  const valuesByVariable = new Map();
+  const rootVariables = new Set();
+  if (bodySizes.some(item => /^var\(--[\w-]+\)$/.test(item.value))) {
+    for (const item of parsePixflowStylesheetDeclarations(cssText)) {
+      if (!item.property.startsWith('--')) continue;
+      if (!item.media && !item.condition && [':root', 'html', 'body'].includes(item.selector)) {
+        rootVariables.add(item.property);
+      }
+      const values = valuesByVariable.get(item.property) || new Set();
+      values.add(item.value);
+      valuesByVariable.set(item.property, values);
+    }
+  }
+  for (const item of bodySizes) {
+    const variable = item.value.match(/^var\((--[\w-]+)\)$/)?.[1];
+    const values = valuesByVariable.get(variable);
+    const size = rootVariables.has(variable) && values?.size === 1 ? [...values][0] : item.value;
+    const relative = size.match(/^(\d*\.?\d+)(em|%)$/i);
+    if (!relative) continue;
+    // Source body em and percentages inherit from HTML. The flattened
+    // content root otherwise inherits the WordPress theme's body size.
+    const scale = Number(relative[1]) / (relative[2] === '%' ? 100 : 1);
+    item.value = `${scale}rem`;
+  }
 }
 
 function pixflowStageBFoundationNativeControl(selector, property, semanticDefaults) {
@@ -5199,37 +8298,204 @@ function pixflowStageBFoundationNativeControl(selector, property, semanticDefaul
   return { supported: false, group: 'css', control: 'stylesheet' };
 }
 
-function buildPixflowStageBFoundationStylesheet(declarations, templateOwnership) {
+function buildPixflowStageBFoundationStylesheet(declarations, templateOwnership, options = {}) {
+  const sourceMargin = options.editableImport && options.universalMargin;
+  const headingLineHeight = options.editableImport ? 'inherit' : 'normal';
+  const headingSelector = tag => pixflowStageBFoundationHeadingSelector(tag, options.editableImport);
+  const sectionPaddingSelector = options.editableImport ? ':where(.brxe-section)' : '.brxe-section';
+  const sectionPaddingReset = `:where(#brx-content.pixflow-generated-page) ${sectionPaddingSelector} { padding: 0; }`;
+  const layoutReset = `:${options.editableImport ? 'where' : 'is'}(.brxe-section, .brxe-container, .brxe-block, .brxe-div)`;
+  // Tables are editable Bricks wrappers with semantic tags. Retain the
+  // browser's table layout instead of applying the block wrapper default.
+  const blockReset = options.editableImport && options.hasSourceTable
+    ? layoutReset + ':not(:where(table,caption,colgroup,col,thead,tbody,tfoot,tr,th,td))' : layoutReset;
+  // The browser's automatic inline minimum affects the width of real grid
+  // and flex children. Editable imports already retain authored min-width.
+  const layoutMinimum = options.editableImport ? '' : ' min-width: 0;';
+  const nativeParagraph = options.editableImport
+    ? 'p:where(.brxe-text, .brxe-text-basic, .brxe-div)' : 'p:is(.brxe-text, .brxe-text-basic)';
+  const linkClasses = '.brxe-text-link, .brxe-button, .brxe-block, .brxe-div, .brxe-text-basic';
+  const linkRoot = ':where(#brx-content.pixflow-generated-page)';
+  const linkReset = options.editableImport
+    ? `${linkRoot} a:is(${linkClasses}) { display: inline; }\n${linkRoot} a:where(${linkClasses}) { color: #0000ee; text-decoration: underline; }`
+    : `${linkRoot} a:is(${linkClasses}) { display: inline; color: #0000ee; text-decoration: underline; }`;
+  const quoteRoot = ':where(#brx-content.pixflow-generated-page) blockquote';
+  const quoteBorderReset = options.hasUniversalBorderStyle ? 'border-width: 0;' : 'border: 0;';
+  const quoteTypeReset = options.editableImport ? ' font-size: inherit; font-family: inherit;' : '';
+  const quoteMargin = options.blockquoteMargin || sourceMargin || '1em 40px';
+  const quoteDefaults = `{ position: static;${options.hasLayeredMargin ? '' : ' margin: ' + quoteMargin + ';'} padding: 0; ${quoteBorderReset} font-weight: inherit;${quoteTypeReset} }`;
+  const quoteReset = options.editableImport
+    ? `${quoteRoot} ${quoteDefaults}`
+    : `${quoteRoot}:is(.brxe-block, .brxe-div, .brxe-text, .brxe-text-basic) ${quoteDefaults}\n${quoteRoot} ${quoteDefaults}`;
+  // A negative layer in the source body paints above the document
+  // background. Preserve that boundary when its background moves to Bricks.
+  const isolation = options.isolateContent ? ' isolation: isolate;' : '';
+  const textElementClasses = '.brxe-heading, .brxe-text, .brxe-text-basic, .brxe-text-link, .brxe-button';
+  const nativeText = `:where(#brx-content.pixflow-generated-page) :is(${textElementClasses})`;
+  // Preformatted text has its own font, supplied by the source or browser.
+  // The Bricks element class must not give inheritance precedence over it.
+  const nativeTextReset = options.editableImport
+    ? `:where(#brx-content.pixflow-generated-page) :where(${textElementClasses}) { color: inherit; }\n:where(#brx-content.pixflow-generated-page) :where(${textElementClasses}):where(:not(pre, code)) { font-family: inherit; }`
+    : `${nativeText} { color: inherit; font-family: inherit; }`;
+  // Let a layered universal reset win without demoting the independent
+  // heading typography and blockquote border compatibility declarations.
+  const marginRule = (selector, value, typography = '') => {
+    const target = `${linkRoot} ${selector}`;
+    if (!options.hasLayeredMargin) return `${target} { margin: ${value};${typography} }`;
+    const margin = `@layer bricks { ${target} { margin: ${value}; } }`;
+    return typography ? `${margin}\n${target} {${typography} }` : margin;
+  };
+  const headings = ['.67em', '.83em', '1em', '1.33em', '1.67em', '2.33em'].map((margin, index) =>
+    marginRule(headingSelector('h' + (index + 1)), sourceMargin || margin + ' 0',
+      ` font-size: ${['2em', '1.5em', '1.17em', '1em', '.83em', '.67em'][index]}; font-weight: 700; line-height: ${headingLineHeight};`));
   const reset = `/* Pixflow page-foundation compatibility reset: only neutralises Bricks defaults inside the converted content root. */
-#brx-content.pixflow-generated-page { min-width: 0; padding: 0; font-size: 16px; line-height: normal; }
-:where(#brx-content.pixflow-generated-page) :is(.brxe-section, .brxe-container, .brxe-block, .brxe-div) { display: block; min-width: 0; }
-:where(#brx-content.pixflow-generated-page) .brxe-section { padding: 0; }
-:where(#brx-content.pixflow-generated-page) :is(.brxe-heading, .brxe-text, .brxe-text-basic, .brxe-text-link, .brxe-button) { color: inherit; font-family: inherit; }
-:where(#brx-content.pixflow-generated-page) h1.brxe-heading { margin: .67em 0; font-size: 2em; font-weight: 700; line-height: normal; }
-:where(#brx-content.pixflow-generated-page) h2.brxe-heading { margin: .83em 0; font-size: 1.5em; font-weight: 700; line-height: normal; }
-:where(#brx-content.pixflow-generated-page) h3.brxe-heading { margin: 1em 0; font-size: 1.17em; font-weight: 700; line-height: normal; }
-:where(#brx-content.pixflow-generated-page) h4.brxe-heading { margin: 1.33em 0; font-size: 1em; font-weight: 700; line-height: normal; }
-:where(#brx-content.pixflow-generated-page) h5.brxe-heading { margin: 1.67em 0; font-size: .83em; font-weight: 700; line-height: normal; }
-:where(#brx-content.pixflow-generated-page) h6.brxe-heading { margin: 2.33em 0; font-size: .67em; font-weight: 700; line-height: normal; }
-:where(#brx-content.pixflow-generated-page) p:is(.brxe-text, .brxe-text-basic) { margin: 1em 0; }
-:where(#brx-content.pixflow-generated-page) blockquote:is(.brxe-block, .brxe-div, .brxe-text, .brxe-text-basic) { position: static; margin: 1em 40px; padding: 0; border: 0; font-weight: inherit; }
-:where(#brx-content.pixflow-generated-page) blockquote { position: static; margin: 1em 40px; padding: 0; border: 0; font-weight: inherit; }
-:where(#brx-content.pixflow-generated-page) a:is(.brxe-text-link, .brxe-button, .brxe-block, .brxe-div, .brxe-text-basic) { display: inline; color: #0000ee; text-decoration: underline; }
+#brx-content.pixflow-generated-page { min-width: 0; padding: 0; font-size: ${options.editableImport ? 'inherit' : '16px'}; line-height: ${options.editableImport ? 'inherit' : 'normal'};${isolation} }
+:where(#brx-content.pixflow-generated-page) ${blockReset} { display: block;${layoutMinimum} }
+${options.hasLayeredPadding ? `@layer bricks { ${sectionPaddingReset} }` : sectionPaddingReset}
+${nativeTextReset}
+${options.editableImport ? ':where(#brx-content.pixflow-generated-page) li { display: list-item; }' : ''}
+${headings.join('\n')}
+${marginRule(nativeParagraph, sourceMargin || '1em 0')}
+${options.hasLayeredMargin ? marginRule('blockquote', quoteMargin) : ''}
+${quoteReset}
+${linkReset}
 :where(#brx-content.pixflow-generated-page) :is(button, input, textarea, select) { font: inherit; }`;
   const blocks = [];
+  const inheritedTypography = /^(?:color|font(?:-[a-z-]+)?|line-height|letter-spacing|word-spacing|text-align|text-transform)$/;
+  const bodyProperties = new Set();
+  if (options.editableImport) {
+    for (const item of declarations) {
+      if (item.selector !== 'body' || /^\s*(?:inherit|unset)\s*$/i.test(item.value)) continue;
+      bodyProperties.add(item.property);
+      if (item.property === 'font') {
+        for (const property of ['font-family', 'font-size', 'font-style', 'font-weight', 'line-height']) bodyProperties.add(property);
+      }
+    }
+  }
+  if (options.editableImport) {
+    const parts = ['header', 'footer'].filter(part => templateOwnership?.[part] === 'source_owned');
+    const roots = ['#brx-content.pixflow-generated-page', ...parts.map(part => '#brx-' + part)];
+    blocks.push(`:where(${roots.join(', ')}) :where(.brxe-heading) { text-align: inherit; max-width: none; }`);
+    // A transparent text overlay can inherit pointer-events:none so a
+    // canvas behind it receives input. Only the editor's draggable text
+    // needs a hit target. Leave preview and frontend event routing intact.
+    blocks.push(`#brx-content.pixflow-generated-page.bricks-draggable-root .bricks-draggable-item[data-id]:is(${textElementClasses}) { pointer-events: auto !important; }`);
+    // Highlighted code and its empty lines are structural elements in Bricks.
+    // Override the block reset at zero specificity, below authored display rules.
+    blocks.push(`:where(${roots.join(', ')}) :where(pre code.brxe-div, pre span.brxe-div) { display: inline; }`);
+    // A custom-tag Div around editable words must retain the browser's
+    // inline default without overriding authored block masks or flex layouts.
+    const inlineWrappers = [...headingInlineTags].map(tag => tag + '.brxe-div').join(', ');
+    blocks.push(`:where(${roots.join(', ')}) :where(${inlineWrappers}) { display: inline; }`);
+    // Only the builder wraps standalone spaces and breaks in an HTML
+    // element. Keep those separators in the same line as the editable words.
+    blocks.push('#brx-content.pixflow-generated-page.bricks-draggable-root :where(h1,h2,h3,h4,h5,h6,p,span,figcaption,address) > .brxe-html { display: inline; }');
+    // Complex source selectors can preclude an unconditional native maximum.
+    // Neutralize only the builder default, below authored sizing rules.
+    blocks.push(`@layer bricks { :where(${roots.join(', ')}) svg.brxe-svg { max-width: none; } }`);
+    // Bricks' global label style dims even enabled choice cards.
+    blocks.push(`@layer bricks { :where(${roots.join(', ')}) label.brxe-div { color: inherit; font-weight: inherit; margin-bottom: 0; display: inline; } }`);
+    blocks.push(`:where(${roots.join(', ')}) :where(details) > :where(summary.brxe-div, summary.brxe-text-basic) { display: list-item; }`);
+    // A semantic rule keeps browser margins unless the source changes them.
+    blocks.push(`@layer bricks { :where(${roots.join(', ')}) hr.brxe-div { margin-block: revert; } }`);
+    // A theme's icon-font scale must not double em-sized inline SVGs.
+    if (!declarations.some(item => /^(?:font|font-size)$/.test(item.property) && /\bsvg\b/.test(item.selector))) {
+      blocks.push(`:where(${roots.join(', ')}) svg:where(.brxe-svg) { font-size: inherit; }`);
+    }
+    blocks.push(`@layer bricks { :where(${roots.join(', ')}) input.brxe-form:is([type="checkbox"], [type="radio"]) { padding: 0; display: inline-block; } }`);
+    const anchorButton = `:where(${roots.join(', ')}) a:where(.brxe-button)`;
+    blocks.push(`@layer bricks { :where(${roots.join(', ')}) a.brxe-button { text-align: inherit; } }`);
+    blocks.push(`@layer bricks { :where(${roots.join(', ')}) img.brxe-image { vertical-align: baseline; } }`);
+    if (options.hasLayeredPadding) {
+      blocks.push('@layer bricks { ' + anchorButton + ' { padding: 0; } }');
+      blocks.push(anchorButton + ' { letter-spacing: inherit; }');
+    } else {
+      blocks.push(anchorButton + ' { padding: 0; letter-spacing: inherit; }');
+    }
+    if (options.browserControlChrome) {
+      const scope = ':where(' + roots.join(', ') + ')';
+      blocks.push(scope + ' :is(button.brxe-block, button.brxe-button, form[data-pixflow-grouped-form] :is(button, input:where([type="email"], [type="text"], [type="tel"], [type="password"], [type="url"], :not([type])))) { color: revert; appearance: revert; border: revert; border-radius: revert; width: revert; height: revert; min-height: revert; }');
+      blocks.push(scope + ' form[data-pixflow-grouped-form] fieldset { border: revert; }');
+    }
+    // A partial control reset (family/size/line-height) leaves the UA
+    // button weight intact, even when the button sits inside a heading.
+    const partialButtonFont = declarations.some(item => item.selector === 'button' && item.property === 'font-size' && item.value === 'inherit')
+      && !declarations.some(item => item.selector === 'button' && /^(?:font|font-weight)$/.test(item.property));
+    blocks.push(`:where(${roots.join(', ')}) button:where(.brxe-button) { letter-spacing: inherit;${partialButtonFont ? ' font-weight: revert;' : ''} }`);
+    blocks.push(`:where(${roots.join(', ')}) pre { background-color: transparent; color: inherit; font-size: revert; margin: revert; padding: 0; white-space: pre; }`);
+    // Undo Bricks' block citation and icon gap defaults before source styles.
+    blocks.push(marginRule('blockquote cite:where(.brxe-text-basic)', '0', ' display: inline; font: inherit; font-style: italic;'));
+    blocks.push(`:where(${roots.join(', ')}) :is(.brxe-text-link, .brxe-button) { gap: normal; }`);
+    // An image inside a single editable heading has no image control.
+    // Preserve declared intrinsic dimensions below authored class rules.
+    blocks.push(`:where(${roots.join(', ')}) :where(.brxe-heading) img:where([width][height]) { height: attr(height px, auto); }`);
+    // Bricks styles all figcaptions as image captions. Imported semantic
+    // captions use browser defaults unless the source specifies otherwise.
+    blocks.push(`:where(${roots.join(', ')}) figcaption:where(:not(.bricks-image-caption, .bricks-image-caption-custom)) { color: inherit; font-size: inherit; margin: 0; text-align: inherit; }`);
+    blocks.push(`:where(${roots.join(', ')}) ${layoutReset} { flex-direction: row; flex-wrap: nowrap; align-items: normal; }`);
+    blocks.push(`:where(${roots.join(', ')}) :is(.brxe-section, .brxe-container, .brxe-block) { width: auto; }`);
+    blocks.push(`:where(${roots.join(', ')}) ${layoutReset} { max-width: none; }`);
+    blocks.push(`:where(${roots.join(', ')}) :is(.brxe-section, .brxe-container) { margin-inline: 0; }`);
+    for (const part of parts) {
+      blocks.push(`:where(#brx-${part}) :is(h1,h2,h3,h4,h5,h6).brxe-heading { line-height: inherit; }`);
+    }
+  }
   for (const item of arrayValue(declarations)) {
     if (item.nativeSupported) continue;
+    // Document elements share one Bricks content root. Inherited values
+    // specified on the source body take precedence over those on its parent.
+    if (options.editableImport && ['html', ':root'].includes(item.selector)
+      && inheritedTypography.test(item.property)
+      && (bodyProperties.has(item.property) || options.nativeBodyTypography?.[item.property])) continue;
     const selector = scopePixflowStageBFoundationSelector(
       firstString(item.provenance) === 'source_root_rem_baseline' ? 'html' : item.selector,
       templateOwnership,
+      options.editableImport,
     );
     if (!selector || !firstString(item.property) || !firstString(item.value)) continue;
-    blocks.push(`${selector} { ${item.property}: ${item.value}${item.important ? ' !important' : ''}; }`);
+    const value = pixflowStageBProjectedRootValue(item.selector, item.property, item.value, options.editableImport);
+    const block = `${selector} { ${item.property}: ${value}${item.important ? ' !important' : ''}; }`;
+    blocks.push(options.editableImport && item.fieldLayer ? item.fieldLayer + ' { ' + block + ' }' : block);
+  }
+  // A standalone viewport body can start below a collapsed first margin.
+  // Projecting the document's scrollbars onto that body creates a new
+  // formatting context and loses the trailing space. Keep scrolling on
+  // the document and clip horizontal bleed only on the imported wrapper.
+  if (options.editableImport && templateOwnership?.header !== 'source_owned' && templateOwnership?.footer !== 'source_owned'
+    && declarations.some(item => item.selector === 'body' && item.property === 'height' && item.value === '100vh')
+    && declarations.some(item => item.selector === 'html' && item.property === 'overflow-x'
+      && /^(?:hidden|clip|var\()/.test(item.value))
+    && !declarations.some(item => item.selector === 'body' && /^(?:display|overflow(?:-|$))/.test(item.property))) {
+    const root = '#brx-content.pixflow-generated-page';
+    const background = declarations.findLast(item => item.selector === 'body' && /^(?:background|background-color)$/.test(item.property));
+    blocks.push(root + ' { overflow: clip visible; flex: none;' +
+      (background ? ' ' + background.property + ': ' + background.value + ';' : '') + ' }');
+    // A sole auto-sized section starts at the collapsed content offset.
+    // Keep the viewport floor there, without changing the WordPress body.
+    blocks.push(root + ' > :where(section:only-child) { min-height: 100vh; }');
+  }
+  if (options.viewportHeight) {
+    // Flattening the source document removes the percentage-height chain
+    // from html through body. Keep the viewport height as a definite size
+    // when the Bricks theme makes the content wrapper a flexible child.
+    blocks.push(`#brx-content.pixflow-generated-page { height: ${options.viewportHeight}; flex: none; }`);
   }
   return uniqueStrings([reset, ...blocks]).join('\n');
 }
 
-function scopePixflowStageBFoundationSelector(selectorValue, templateOwnership) {
+function pixflowStageBViewportHeightDocument(cssText) {
+  const heights = parsePixflowStylesheetDeclarations(cssText)
+    .filter(item => item.property === 'height' && ['html', ':root', 'body'].includes(item.selector));
+  if (!heights.some(item => item.selector === 'body') || !heights.some(item => item.selector !== 'body')
+    || heights.some(item => item.value !== '100%' || item.media || item.condition)) return '';
+  return heights.some(item => item.important) ? '100vh !important' : '100vh';
+}
+
+function pixflowStageBFoundationHeadingSelector(tag, editableImport) {
+  return editableImport ? `${tag}:where(.brxe-heading, .brxe-div, .brxe-block)` : `${tag}.brxe-heading`;
+}
+
+function scopePixflowStageBFoundationSelector(selectorValue, templateOwnership, editableImport) {
   const selector = firstString(selectorValue).toLowerCase();
   const roots = ['#brx-content.pixflow-generated-page'];
   if (templateOwnership?.header === 'source_owned') roots.push('#brx-header');
@@ -5238,21 +8504,19 @@ function scopePixflowStageBFoundationSelector(selectorValue, templateOwnership) 
   const specificityNeutralRoot = `:where(${roots.join(', ')})`;
   if (selector === ':focus-visible') return `${specificityNeutralRoot} :focus-visible`;
   if (!isPixflowStageBDirectFoundationSelector(selector)) return '';
+  if (/^h[1-6]$/.test(selector)) {
+    return `${specificityNeutralRoot} ${pixflowStageBFoundationHeadingSelector(selector, editableImport)}`;
+  }
+  const elementMatch = editableImport ? 'where' : 'is';
   const bricksElementSelector = {
-    h1: 'h1.brxe-heading',
-    h2: 'h2.brxe-heading',
-    h3: 'h3.brxe-heading',
-    h4: 'h4.brxe-heading',
-    h5: 'h5.brxe-heading',
-    h6: 'h6.brxe-heading',
-    p: 'p:is(.brxe-text, .brxe-text-basic)',
+    p: `p:${elementMatch}(.brxe-text, .brxe-text-basic)`,
     // Exact HTML interaction islands render their semantic descendants
     // without a Bricks wrapper class. Scope authored blockquote defaults to
     // the semantic tag so native projections and exact islands share the
     // same source reset while class-owned component styles still win.
     blockquote: 'blockquote',
-    figcaption: 'figcaption:is(.brxe-text, .brxe-text-basic)',
-    a: 'a:is(.brxe-text-link, .brxe-button, .brxe-block, .brxe-div, .brxe-text-basic)',
+    figcaption: `figcaption:${elementMatch}(.brxe-text, .brxe-text-basic)`,
+    a: `a:${elementMatch}(.brxe-text-link, .brxe-button, .brxe-block, .brxe-div, .brxe-text-basic)`,
   }[selector] || selector;
   // Adding an ID-bearing Bricks root directly would make a source `h2` reset
   // outrank class-owned component typography. :where() constrains the rule to
@@ -5292,21 +8556,417 @@ function pixflowStageBDecorativeFormFieldStyle(formNode, context = {}, descendan
 }
 
 function collectPixflowStageBFormControlWrapperDeclarations(control, formNode, context = {}) {
-  let wrapper = control?.parent;
+  // A standalone field is itself the source form boundary.
+  let wrapper = control === formNode ? null : control?.parent;
   const declarations = {};
   let foundWrapper = false;
+  const editableField = isPixflowEditableHtmlImport(context.plan) && isPixflowStageBVisibleFormField(control);
   while (wrapper && wrapper !== formNode) {
+    // Bricks flattens source rows into individual field groups. A layout
+    // shared by several fields cannot become each field's own label layout.
+    if (editableField && findFirstPixflowHtmlElement(wrapper, item => item !== control && isPixflowStageBVisibleFormField(item))) break;
     foundWrapper = true;
     for (const className of pixflowStageBHtmlClassList(wrapper)) {
       Object.assign(declarations, objectValue(context?.classInfo?.declarationsByClass?.get(className)));
+    }
+    if (wrapper.tag === 'label' && isPixflowEditableHtmlImport(context.plan)) {
+      Object.assign(declarations, collectPixflowStageBNativeFormControlDeclarations(wrapper, context));
     }
     wrapper = wrapper.parent;
   }
   return { declarations, foundWrapper };
 }
 
+function isPixflowStageBVisibleFormField(node) {
+  return ['input', 'textarea', 'select'].includes(node?.tag)
+    && !/^(?:submit|button|reset|image|hidden)$/i.test(pixflowStageBAttr(node, 'type'));
+}
+
+// A literal SVG has no Bricks icon-library ID. Keep the geometry in the
+// grouped slot, without uploading a file or accepting HTML in the label.
+function pixflowFormGlyph(icon, classTokens) {
+  const viewBox = pixflowStageBAttr(icon, 'viewbox');
+  if (!/^(?:-?[\d.]+\s+){3}[\d.]+$/.test(viewBox) || viewBox.length > 96) return null;
+  const attrs = { viewBox };
+  for (const key of ['width', 'height']) {
+    const value = pixflowStageBAttr(icon, key);
+    if (/^\d{1,4}(?:\.\d{1,4})?(?:px|em|rem|%)?$/.test(value)) attrs[key] = value;
+  }
+  const names = pixflowStageBHtmlClassList(icon).map(name => classTokens.get(name)).join(' ');
+  if (names && names.length <= 512) attrs['data-pixflow-form-class'] = names;
+  for (const key of ['data-icon', 'data-icon-author', 'data-icon-license', 'data-icon-license-url']) {
+    const value = pixflowStageBAttr(icon, key);
+    if (value && value.length <= 256) attrs[key] = value;
+  }
+  const allowed = {
+    fill: /^(?:none|currentColor)$/, stroke: /^(?:none|currentColor)$/,
+    'stroke-linejoin': /^(?:round|bevel|miter)$/, 'stroke-linecap': /^(?:round|square|butt)$/,
+    'stroke-width': /^(?:\d{1,2}(?:\.\d{1,4})?|\.\d{1,4})$/, 'fill-rule': /^(?:evenodd|nonzero)$/,
+  };
+  const paths = [];
+  function collect(node, inherited, depth) {
+    if (depth > 4 || paths.length >= 12 || !['svg', 'g', 'path'].includes(node.tag)
+      || ['style', 'transform', 'clip-path', 'mask', 'filter'].some(key => pixflowStageBAttr(node, key))) return false;
+    const paint = { ...inherited };
+    for (const [key, pattern] of Object.entries(allowed)) {
+      const value = pixflowStageBAttr(node, key);
+      if (!value) continue;
+      if (!pattern.test(value)) return false;
+      paint[key] = value;
+    }
+    if (node.tag !== 'path') return node.children.every(child => child.type === 'text'
+      ? !normalizeWhitespace(child.text) : collect(child, paint, depth + 1));
+    const d = pixflowStageBAttr(node, 'd');
+    if (!/^[Mm][MmZzLlHhVvCcSsQqTtAaEe\d.,+\s-]{1,4095}$/.test(d)) return false;
+    paths.push({ ...paint, d });
+    return true;
+  }
+  return collect(icon, {}, 0) && paths.length ? { attrs, paths } : null;
+}
+
+function buildPixflowGroupedFormLayout(form, submit, sourceFields, context, trailingButton, placeholderTypography) {
+  if (form.tag !== 'form' || !sourceFields.size || sourceFields.size > 64) return null;
+  const linkAction = submit ? null : findPixflowStageBFormLinkAction(form);
+  const labels = new Map();
+  let fieldBeforeLabel = false;
+  for (const [control, slot] of sourceFields) {
+    const label = findPixflowStageBFormControlLabelNode(control, form, true);
+    if (!label) continue;
+    labels.set(label, slot);
+    if (label.parent === control.parent && control.sourceIndex < label.sourceIndex) fieldBeforeLabel = true;
+  }
+  const submitNotes = collectPixflowStageBSubmitNotes(submit);
+  const nestedFields = [...sourceFields.keys()].some(control => control.parent?.parent?.parent === form
+    && control.parent.tag === 'div' && control.parent.parent.tag === 'div'
+    && pixflowStageBHtmlClassList(control.parent).length && pixflowStageBHtmlClassList(control.parent.parent).length);
+  const inlineDisclosure = nestedFields && submitNotes.every(note => note.tag === 'small');
+  if (submitNotes.length && ((!fieldBeforeLabel && !inlineDisclosure) || submit.parent !== form)) return null;
+  const alternatives = pixflowAlternativeFormActions(form, submit);
+  // Native forms regenerate labels and submit buttons. Preserve their
+  // authored IDs even when the form otherwise has a single flat row.
+  const needsSlots = alternatives.length > 0 || isPixflowEditableDomId(pixflowStageBAttr(submit, 'id'))
+    || submit?.children?.some(child => child.tag === 'svg')
+    || (context.classInfo.measuredImport && submit?.tag === 'button' && pixflowStageBHtmlClassList(submit).length > 0
+      && hasPixflowStageBElementChildren(submit))
+    || [...labels.keys()].some(label => isPixflowEditableDomId(pixflowStageBAttr(label, 'id')))
+    || flattenPixflowHtmlElements(form).some(node => node.tag === 'fieldset'
+    || (node !== form && Object.keys(node.attrs || {}).some(key => /^(?:lang|dir|aria-labelledby)$/.test(key)
+      || (key === 'title' && node.tag === 'label')))
+    || (node.tag === 'button' && node.parent !== form && pixflowStageBAttr(node, 'type') === 'button'));
+  // A single native showLabels toggle cannot describe a mixture of
+  // nested visible labels and placeholder-only fields.
+  const mixedLabels = labels.size > 0 && labels.size < sourceFields.size
+    && [...labels.keys()].some(label => [...sourceFields.keys()].some(field => field.parent === label));
+  const hasRowMetadata = context.classInfo.frozenSource && form.children.some(child =>
+    child.tag === 'div' && child.attrList?.some(attr => /^data-(?!pf-|pixflow-|brx-)/i.test(attr.name))
+    && [...sourceFields.keys()].some(field => field.parent === child));
+  // Saved search and signup forms sometimes end in a normal hyperlink
+  // rather than a submit control. Preserve the existing action inside
+  // the native form, including its wrapper and text, without submitting.
+  const linkedRow = !submit && context.classInfo.frozenSource && form.children.some(row =>
+    row.tag === 'div' && row.children.some(child => child.tag === 'a' && readPixflowStageBFormLayoutLink(child)));
+  const hasGroup = linkedRow || hasRowMetadata || nestedFields || mixedLabels || needsSlots || linkAction || fieldBeforeLabel || (submit && submit.parent !== form) || form.children.some(child => child.type === 'element'
+    && !sourceFields.has(child) && collectPixflowStageBFormControls(child).filter(control => sourceFields.has(control)).length > 1);
+  if (!hasGroup || [...sourceFields.values()].some(({ field }) => !['text', 'email', 'tel', 'url', 'number', 'password', 'select', 'textarea', 'checkbox', 'radio', 'file'].includes(field.type))) return null;
+  const introduction = fieldBeforeLabel ? collectPixflowStageBFormIntroduction(form) : [];
+  // Keep inline disclosures inside the form's border and padding. A
+  // paragraph outside a grouped layout still gets its own native element.
+  const detached = new Set([...introduction, ...alternatives, ...submitNotes.filter(note => note.tag !== 'small')]);
+  // The native sibling button already has an explicit form association.
+  if (trailingButton) detached.add(trailingButton);
+
+  const allowedTags = new Set(['div', 'section', 'fieldset', 'legend', 'label', 'span', 'p', 'small', 'strong', 'em', 'b', 'i', 'ul', 'ol', 'li', 'hr', 'br', 'h2', 'h3', 'h4', 'h5', 'h6']);
+  // Grouped form slots retain source selectors through a restricted HTML
+  // data attribute. Give escaped CSS class names a safe token in that
+  // attribute, and use the same token in every responsive or state rule.
+  const classNames = new Set(flattenPixflowHtmlElements(form).flatMap(pixflowStageBHtmlClassList));
+  const classTokens = new Map();
+  let tokenIndex = 0;
+  for (const name of classNames) {
+    let token = /^[\w-]{1,64}$/.test(name) ? name : '';
+    if (!token) {
+      do {
+        token = `px-form-${++tokenIndex}`;
+      } while (classNames.has(token));
+    }
+    classTokens.set(name, token);
+  }
+  const targets = [form];
+  const inlineFieldSizing = new Map();
+  const motionStyles = new Map();
+  let submitGlyph = null;
+  let unsupported = false;
+  const build = (node, depth = 0) => {
+    if (node.type === 'text') return decodeHtmlEntities(node.text);
+    if (node.type !== 'element') return null;
+    if (depth > 12 || targets.length >= 180) {
+      unsupported = true;
+      return null;
+    }
+    const id = pixflowStageBAttr(node, 'id');
+    const inlineStyle = pixflowStageBAttr(node, 'style');
+    if (inlineStyle) {
+      const declarations = parsePixflowDeclarationBlock(inlineStyle);
+      const canScopeSizing = sourceFields.has(node) && /^[a-z_][\w-]*$/i.test(id) && declarations.length
+        && declarations.length === inlineStyle.split(';').filter(declaration => declaration.trim()).length
+        && declarations.every(([property, value]) =>
+          /^(?:min-|max-)?(?:height|width)$/.test(property)
+          && /^(?:auto|0|\d*\.?\d+(?:px|em|rem|ch|%|vh|vw))(?:\s*!important)?$/i.test(value));
+      const capturedMotion = context.classInfo.frozenSource && ['div', 'button', 'span'].includes(node.tag)
+        && declarations.length && declarations.length === inlineStyle.split(';').filter(part => part.trim()).length
+        && declarations.every(([key, value]) => key === 'opacity' ? /^(?:0|1|0?\.\d+)$/.test(value)
+          : key === 'transform' && /^(?:none|matrix\(\s*-?[\d.]+(?:,\s*-?[\d.]+){5}\s*\))$/.test(value));
+      if (canScopeSizing) inlineFieldSizing.set(id, declarations);
+      else if (capturedMotion) motionStyles.set(node, declarations);
+      else {
+        unsupported = true;
+        return null;
+      }
+    }
+    targets.push(node);
+    const classes = pixflowStageBHtmlClassList(node).map(name => classTokens.get(name)).join(' ');
+    if (classes.length > 512) {
+      unsupported = true;
+      return null;
+    }
+    const attrs = classes ? { 'data-pixflow-form-class': classes } : {};
+    // The stylesheet still targets the original component scope on each
+    // descendant. Only carry empty markers, never application data.
+    for (const [key, value] of Object.entries(node.attrs || {})) {
+      if (value === '' && /^data-v-[a-z0-9_-]{1,64}$/.test(key)) attrs[key] = true;
+      if (/^(?:title|lang|dir|aria-label|aria-describedby|aria-labelledby)$/.test(key)
+        && typeof value === 'string' && value.length <= 512 && value.trim()) attrs[key] = value;
+    }
+    if (context.classInfo.frozenSource) {
+      for (const attr of arrayValue(node.attrList)) {
+        if (attr.name === 'data-ui' && /^[\w -]{1,512}$/.test(attr.value)) {
+          attrs[attr.name] = attr.value;
+        }
+      }
+      if (motionStyles.has(node)) attrs['data-pixflow-form-motion'] = String(node.sourceIndex);
+    }
+    if (isPixflowEditableDomId(id)) attrs.id = id;
+    if (node === submit) {
+      if (node.tag === 'input') attrs['data-pixflow-form-submit-input'] = '1';
+      const icons = node.children.filter(child => child.type === 'element');
+      const icon = icons[0];
+      if (icons.length === 1 && icon.tag === 'svg' && !normalizeWhitespace(pixflowStageBNodeText(node))) {
+        submitGlyph = pixflowFormGlyph(icon, classTokens);
+        if (submitGlyph) {
+          targets.push(icon);
+          return { part: 'submit', attrs, glyph: submitGlyph };
+        }
+      }
+      if (icons.length === 1 && icon.tag === 'i' && !icon.children.length
+        && pixflowStageBAttr(icon, 'aria-hidden') === 'true' && !pixflowStageBAttr(icon, 'style')) {
+        const names = pixflowStageBHtmlClassList(icon).map(name => classTokens.get(name)).join(' ');
+        if (names && names.length <= 512) {
+          targets.push(icon);
+          const trailing = node.children.slice(0, node.children.indexOf(icon)).some(child => normalizeWhitespace(child.text));
+          return { part: 'submit', attrs, decoration: { classes: names, trailing } };
+        }
+      }
+      return { part: 'submit', attrs };
+    }
+    if (node.tag === 'input' && pixflowStageBAttr(node, 'type').toLowerCase() === 'reset') {
+      attrs.type = 'reset';
+      if (hasPixflowStageBAttr(node, 'value')) attrs.value = pixflowStageBAttr(node, 'value');
+      if (hasPixflowStageBAttr(node, 'disabled')) attrs.disabled = 'disabled';
+      return { tag: 'input', attrs };
+    }
+    if (context.classInfo.frozenSource && node.tag === 'svg') {
+      const parts = node.children.filter(child => child.type === 'element');
+      const ref = parts.length === 1 && parts[0].tag === 'use'
+        ? firstString(pixflowStageBAttr(parts[0], 'href'), pixflowStageBAttr(parts[0], 'xlink:href')) : '';
+      if (/^#[a-z_][\w-]{0,63}$/i.test(ref)) return { tag: 'svg', attrs, symbol: ref };
+    }
+    if (node.tag === 'svg' && !id && pixflowStageBAttr(node, 'aria-hidden') === 'true') {
+      const glyph = pixflowFormGlyph(node, classTokens);
+      if (glyph) return { tag: 'svg', glyph };
+    }
+    if (node.tag === 'svg' && pixflowStageBAttr(node, 'fill') === 'currentColor') {
+      // Keep only geometric decoration. Never transport source SVG markup.
+      const paths = node.children.filter(child => child.type === 'element');
+      const viewBox = pixflowStageBAttr(node, 'viewbox');
+      if (/^(?:-?[\d.]+\s+){3}[\d.]+$/.test(viewBox) && paths.length && paths.length <= 12
+        && paths.every(path => path.tag === 'path' && /^[Mm][MmZzLlHhVvCcSsQqTtAaEe\d.,+\s-]{1,4095}$/.test(pixflowStageBAttr(path, 'd')))) {
+        return { tag: 'svg', attrs: { ...attrs, viewBox }, paths: paths.map(path => pixflowStageBAttr(path, 'd')) };
+      }
+    }
+    if (node.tag === 'fieldset' && hasPixflowStageBAttr(node, 'disabled')) attrs.disabled = 'disabled';
+    if (node.tag === 'button' && pixflowStageBAttr(node, 'type') === 'button' && !hasPixflowStageBElementChildren(node)) {
+      attrs.type = 'button';
+      if (hasPixflowStageBAttr(node, 'disabled')) attrs.disabled = 'disabled';
+      return { tag: 'button', attrs, children: [pixflowStageBNodeText(node)] };
+    }
+    const part = sourceFields.has(node) ? 'field' : labels.has(node) ? 'label' : '';
+    const slot = sourceFields.get(node) || labels.get(node);
+    if (part === 'field') {
+      if (hasPixflowStageBAttr(node, 'disabled')) attrs.disabled = 'disabled';
+      if (hasPixflowStageBAttr(node, 'autofocus') && !hasPixflowStageBAttr(node, 'disabled')) attrs.autofocus = 'autofocus';
+      const help = pixflowStageBAttr(node, 'aria-describedby');
+      if (isPixflowEditableDomId(help)) attrs['aria-describedby'] = help;
+      return { part, field: slot.field.id, option: slot.option, attrs };
+    }
+    const href = node.tag === 'a' ? readPixflowStageBFormLayoutLink(node) : '';
+    if (href) attrs.href = href;
+    else if (!allowedTags.has(node.tag)) {
+      unsupported = true;
+      return null;
+    }
+    const children = node.children.map(child => build(child, depth + 1)).filter(child => child !== null);
+    if (slot) {
+      const target = pixflowStageBAttr(node, 'for');
+      if (isPixflowEditableDomId(target)) attrs.for = target;
+      return { part, field: slot.field.id, option: slot.option, attrs, children };
+    }
+    return { tag: node.tag, attrs, children };
+  };
+  const nodes = form.children.filter(child => !detached.has(child)).map(child => build(child)).filter(child => child !== null);
+  if (unsupported) return null;
+
+  const id = deterministicBricksId(`grouped-form:${context.plan.sourceId}:${form.sourceIndex}`);
+  const root = `[data-pixflow-grouped-form="${id}"]`;
+  const pageScope = `:is(${root}, ${root} *)`;
+  const fallbackRules = [
+    { selector: `form${root}`, declarations: ['display: block;', 'flex-wrap: initial;', 'align-items: normal;'] },
+    // A source grid's direct-child width must not enlarge the generated live region.
+    { selector: `form${root} > .screen-reader-text[data-form-status]`, declarations: ['width: 1px;', 'max-width: 1px;'] },
+    { selector: `input[type="file"]${pageScope}`, declarations: ['height: auto;', 'visibility: visible;', 'opacity: 1;', 'position: static;'] },
+    { selector: `label${pageScope}`, declarations: ['font: inherit;', 'letter-spacing: inherit;', 'text-transform: inherit;', 'margin: 0;'] },
+    { selector: `input:is([type="checkbox"], [type="radio"])${pageScope}`, declarations: ['padding: 0;'] },
+    { selector: `input:where(:not([type="submit"], [type="reset"], [type="button"]))${pageScope}, textarea${pageScope}`, declarations: ['text-align: start;'] },
+    { selector: `button:where([type="submit"])${pageScope}`, declarations: ['letter-spacing: normal;', 'text-transform: none;'] },
+  ];
+  if (context.classInfo.quirksDocument && targets.some(node => node.tag === 'textarea')) {
+    // Standards-mode Bricks would add a text descender under the legacy
+    // inline textarea. Preserve the source line box below authored rules.
+    fallbackRules.push({ selector: `textarea${pageScope}`, declarations: ['vertical-align: top;'] });
+  }
+  const classSelectorCache = new Map();
+  for (const rule of context.classInfo.editableDeclarations) {
+    if (rule.kind !== 'declaration' || !rule.value) continue;
+    if (rule.selector.endsWith('::placeholder') && Object.hasOwn(placeholderTypography || {}, rule.property)) continue;
+    if (!classSelectorCache.has(rule.selector)) {
+      const subject = rule.selector.replace(/::[\w-]+(?:\([^)]*\))?$/, (_pseudo, index, selector) =>
+        !index || /[\s>+~]/.test(selector[index - 1]) ? '*' : '');
+      classSelectorCache.set(rule.selector, targets.some(node => descendantControlMayCompete(subject, node)));
+    }
+    if (!classSelectorCache.get(rule.selector)) continue;
+    let selector = rule.selector;
+    if (submit?.tag === 'input') {
+      // A native button represents this source input. Reuse its input rules,
+      // including generic typography, and keep authored button rules apart.
+      selector = selector.replace(/"[^"]*"|'[^']*'|(^|[\s>+~,(])(input|button)(?![\w-])/gi, (token, before, tag) => {
+        if (!tag) return token;
+        return before + (tag.toLowerCase() === 'input'
+          ? ':is(input, button:where([data-pixflow-form-submit-input]))'
+          : 'button:where(:not([data-pixflow-form-submit-input]))');
+      });
+    }
+    // Bricks appends hidden transport inputs. They do not participate in
+    // the source's positional selectors on the real form children.
+    selector = selector.replace(/:last-child\b/g,
+      ':nth-last-child(1 of :where([data-pixflow-form-source]))');
+    for (const name of extractPixflowCssClassNames(selector)) {
+      const token = classTokens.get(name);
+      if (token) selector = replacePixflowCssClassSelector(selector, name,
+        `:is(.${encodePixflowCssIdentifier(name)}, [data-pixflow-form-class~="${token}"])`);
+    }
+    selector = selector.replace(/(::[\w-]+(?:\([^)]*\))?)?$/, `${pageScope}$1`);
+    const key = JSON.stringify([selector, rule.media, rule.condition]);
+    const declaration = `${rule.property}: ${rule.value}${rule.important ? ' !important' : ''};`;
+    if (fallbackRules.at(-1).key === key) fallbackRules.at(-1).declarations.push(declaration);
+    else fallbackRules.push({ key, selector, media: rule.media, condition: rule.condition, declarations: [declaration] });
+  }
+  // Bricks renders field controls inside the preserved wrapper. Keep safe
+  // authored dimensions on the native field while retaining the label state.
+  for (const [node, declarations] of motionStyles) {
+    fallbackRules.push({ selector: '[data-pixflow-form-motion="' + node.sourceIndex + '"]' + pageScope,
+      declarations: declarations.map(([name, value]) => name + ': ' + value + ';') });
+  }
+  for (const [fieldId, declarations] of inlineFieldSizing) {
+    fallbackRules.push({ selector: `#${fieldId}${pageScope}`, declarations: declarations.map(([name, value]) => `${name}: ${value};`) });
+  }
+  const css = fallbackRules.map(rule => {
+    let block = `${rule.selector} {\n  ${rule.declarations.join('\n  ')}\n}`;
+    if (rule.condition) block = `${rule.condition} {\n${block}\n}`;
+    if (rule.media) block = `@media ${rule.media} {\n${block}\n}`;
+    return block;
+  }).join('\n');
+  return { id, nodes, css, introduction, alternatives, submitGlyph, hasLabelSlots: labels.size > 0 };
+}
+
+function preservePixflowStageBFormGridRows(settings, controls, form, context = {}) {
+  if (form.tag !== 'form' || !isPixflowEditableHtmlImport(context.plan)) return;
+  const classInfo = context.classInfo;
+  const visibleFields = controls.filter(isPixflowStageBVisibleFormField);
+  if (visibleFields.length !== settings.fields.length || visibleFields.length < 2
+    || ['grid', 'inline-grid', 'flex', 'inline-flex'].includes(resolvePixflowStageBNodeLayoutDeclaration(form, context).display)) return;
+  const fieldIndices = new Map(visibleFields.map((control, index) => [control, index]));
+  const rowRules = [];
+  // Adjacent margins on the original form apply between source rows. Within
+  // each row, the grid's own gap supplies the spacing between native fields.
+  const siblingMargin = pixflowStageBFormSiblingMargin(form, classInfo) || '0';
+  for (const row of arrayValue(form.children).filter(node => node.type === 'element')) {
+    const layout = collectPixflowStageBNativeFormControlDeclarations(row, context);
+    if (layout.display !== 'grid') continue;
+    const indices = collectPixflowStageBFormControls(row).filter(isPixflowStageBVisibleFormField).map(control => fieldIndices.get(control));
+    if (indices.length < 2 || indices.length > 4 || indices.some((index, position) => index !== indices[0] + position)) continue;
+    const [rowGap, columnGap = rowGap] = splitPixflowCssValueList(layout.gap || '0');
+    if (!/^(?:0|\d+(?:\.\d+)?(?:px|rem|em))$/i.test(rowGap)
+      || !/^(?:0|\d+(?:\.\d+)?(?:px|rem|em))$/i.test(columnGap)) continue;
+    const classes = pixflowStageBHtmlClassList(row);
+    const variants = new Map([['', layout['grid-template-columns'] || '1fr']]);
+    for (const declaration of classInfo.editableDeclarations) {
+      if (declaration.property !== 'grid-template-columns' || declaration.condition
+        || !/^\((?:min|max)-width:\s*\d+(?:\.\d+)?px\)$/i.test(declaration.media)
+        || !classes.some(name => isPixflowStageBSimpleClassSelector(declaration.selector, name))) continue;
+      variants.set(declaration.media, declaration.value);
+    }
+    const columnsByMedia = [...variants].map(([media, value]) => [media, pixflowStageBEqualGridColumns(value)]);
+    if (columnsByMedia.some(([, columns]) => !columns || columns > indices.length)
+      || !columnsByMedia.some(([, columns]) => columns > 1)) continue;
+    // Bricks emits native field widths under the element ID. If any width
+    // needs scoped CSS, keep the entire width cascade on that same selector.
+    const nativeWidth = columnsByMedia.length === 1 && Number.parseFloat(columnGap) === 0;
+    for (const [media, columns] of columnsByMedia) {
+      const nonzeroGap = columns > 1 && Number.parseFloat(columnGap) > 0;
+      const width = nonzeroGap
+        ? `calc((100% - ${columnGap}${columns > 2 ? ` * ${columns - 1}` : ''}) / ${columns})`
+        : `${100 / columns}%`;
+      const scopedRules = indices.map((index, position) => {
+        const firstColumn = position % columns === 0;
+        const marginTop = position >= columns ? rowGap : (indices[0] > 0 ? siblingMargin : '0');
+        if (nativeWidth) settings.fields[index].width = 100 / columns;
+        const css = `${nativeWidth ? '' : `width: ${width}; `}margin-top: ${marginTop}; margin-inline-start: ${firstColumn ? '0' : columnGap};`;
+        return `%root% > .form-group:nth-child(${index + 1}) { ${css} }`;
+      }).join('\n');
+      rowRules.push(media ? `@media ${media} {\n${scopedRules}\n}` : scopedRules);
+    }
+  }
+  if (!rowRules.length) return;
+  settings.fieldMargin = { top: '0', right: '0', bottom: '0', left: '0', ...settings.fieldMargin };
+  return rowRules.join('\n');
+}
+
+function pixflowStageBFormSiblingMargin(node, classInfo) {
+  return pixflowStageBHtmlClassList(node)
+    .flatMap(name => arrayValue(classInfo.customRulesByClass?.get(name)))
+    .map(rule => rule.match(/%root%\s*>\s*:not\(\[hidden\]\)\s*~\s*:not\(\[hidden\]\)\s*\{[^}]*?\bmargin-top\s*:\s*([^;{}]+)/)?.[1])
+    .filter(Boolean).at(-1)?.replace(/var\(--tw-space-y-reverse\)/g, 'var(--tw-space-y-reverse, 0)') || '';
+}
+
+function pixflowStageBEqualGridColumns(value) {
+  const repeat = firstString(value).match(/^repeat\(\s*([1-4])\s*,\s*(?:1fr|minmax\(\s*0\s*,\s*1fr\s*\))\s*\)$/i);
+  if (repeat) return Number(repeat[1]);
+  const tracks = splitPixflowCssValueList(value);
+  return tracks.length <= 4 && tracks.every(track => /^1fr$/i.test(track)) ? tracks.length : 0;
+}
+
 function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {}, nativeSettings = {}) {
   const chunks = [];
+  const editableImport = isPixflowEditableHtmlImport(context.plan);
   const emittedChunks = new Set();
   const pushChunk = (chunk) => {
     const value = firstString(chunk);
@@ -5314,6 +8974,39 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
     emittedChunks.add(value);
     chunks.push(value);
   };
+  if (formNode.tag === 'form' && editableImport) {
+    if (controls.length === 1 && controls[0].parent === formNode && controls[0].tag === 'input'
+      && pixflowStageBAttr(controls[0], 'type').toLowerCase() === 'search') {
+      pushChunk('%root% .form-group:not(.submit-button-wrapper) { padding-bottom: 0; }');
+    }
+    const layout = collectPixflowStageBNativeFormControlDeclarations(formNode, context);
+    const classes = pixflowStageBHtmlClassList(formNode);
+    const displayRule = context.classInfo.editableDeclarations.findLast(rule => rule.property === 'display'
+      && !rule.media && !rule.condition && classes.some(name => isPixflowStageBSimpleClassSelector(rule.selector, name)));
+    if (/^(?:inline-)?flex$/.test(firstString(layout.display, displayRule?.value).replace(CSS_IMPORTANT_SUFFIX, ''))) {
+      // The native Form element wraps its generated field groups by default.
+      // It has no wrap control. Match the source flex container at its root.
+      const wrapping = firstString(layout['flex-wrap'], 'nowrap');
+      if (/^(?:nowrap|wrap|wrap-reverse)$/.test(wrapping)) pushChunk(`%root% { flex-wrap: ${wrapping}; }`);
+      const direct = formNode.children.filter(child => child.type === 'element');
+      if (direct.length === 2 && direct[0].tag === 'input' && direct[1] === findPixflowStageBFormSubmit(controls)) {
+        const spacing = collectPixflowStageBNativeFormControlDeclarations(direct[0], context);
+        const fieldClasses = pixflowStageBHtmlClassList(direct[0]);
+        for (const rule of context.classInfo.editableDeclarations) {
+          if (!rule.important || rule.media || rule.condition || !/^margin(?:-|$)/.test(rule.property)
+            || !fieldClasses.some(name => isPixflowStageBSimpleClassSelector(rule.selector, name))) continue;
+          spacing[rule.property] = `${rule.value} !important`;
+        }
+        const margin = serializePixflowCssDeclarations(Object.fromEntries(Object.entries(spacing)
+          .filter(([property]) => /^margin(?:-|$)/.test(property))), { cssVariables: context.classInfo.cssVariables });
+        if (!layout.width) nativeSettings._width = 'auto';
+        nativeSettings.fieldMargin = { top: '0', right: '0', bottom: '0', left: '0' };
+        pushChunk(`%root% > .form-group:first-child { width: auto; flex: 0 1 auto; margin: 0; ${margin}}`);
+        pushChunk('%root% > .submit-button-wrapper { width: auto; flex: none; margin: 0; }');
+        pushChunk('%root% > .form-group:first-child > input { margin: 0; }');
+      }
+    }
+  }
   const consumedChoiceNames = new Set();
   let visibleFieldIndex = 0;
   for (const control of arrayValue(controls)) {
@@ -5328,6 +9021,16 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
       if (choiceName) consumedChoiceNames.add(choiceKey);
     }
     visibleFieldIndex += 1;
+    if (editableImport && type === 'checkbox') {
+      const name = pixflowStageBAttr(control, 'name');
+      const singleOption = !name || !controls.some(other => other !== control
+        && pixflowStageBAttr(other, 'type') === 'checkbox' && pixflowStageBAttr(other, 'name') === name);
+      const skin = singleOption && buildPixflowStageBCheckboxSkinCss(control, formNode, context, visibleFieldIndex);
+      if (skin) {
+        pushChunk(skin);
+        continue;
+      }
+    }
     const { declarations } = collectPixflowStageBFormControlWrapperDeclarations(control, formNode, context);
     const layout = {};
     for (const key of [
@@ -5356,10 +9059,41 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
     }
     const css = serializePixflowCssDeclarations(layout, { cssVariables: context?.classInfo?.cssVariables });
     if (css) pushChunk(`%root% .form-group:nth-child(${visibleFieldIndex}) { ${css} }`);
+    if (control.parent?.tag === 'label' && layout.display === 'grid') {
+      pushChunk(`%root% .form-group:nth-child(${visibleFieldIndex}) > label { margin-bottom: 0; }`);
+    }
+    if (editableImport) {
+      const label = findPixflowStageBFormControlLabelNode(control, formNode, true);
+      if (label && label !== control.parent && label.parent === control.parent) {
+        const labelStyle = collectPixflowStageBNativeFormControlDeclarations(label, context);
+        const margin = firstString(labelStyle['margin-bottom'], labelStyle.margin ? parsePixflowCssBoxValue(labelStyle.margin).bottom : '');
+        const siblings = label.parent.children.filter(child => child.type === 'element');
+        const sourceGap = siblings[siblings.indexOf(control) - 1] === label
+          ? pixflowStageBFormSiblingMargin(label.parent, context.classInfo) : '';
+        const field = `%root% .form-group:nth-child(${visibleFieldIndex})`;
+        if (margin || sourceGap) pushChunk(`${field} > label { margin-bottom: ${margin || '0'}; }`);
+        // Bricks' field spacing applies outside the group. A source sibling
+        // gap belongs between the label and input inside that group.
+        if (sourceGap) pushChunk(`${field} > label + ${tag} { margin-top: ${sourceGap}; }`);
+      }
+    }
 
     const controlDeclarations = collectPixflowStageBNativeFormControlDeclarations(control, context);
+    if (!Object.keys(declarations).length && editableImport) {
+      const wrapperLayout = Object.fromEntries(['flex', 'min-width', 'max-width'].filter(key => controlDeclarations[key])
+        .map(key => [key, controlDeclarations[key]]));
+      const wrapperCss = serializePixflowCssDeclarations(wrapperLayout, { cssVariables: context.classInfo.cssVariables });
+      if (wrapperCss) pushChunk(`%root% > .form-group:nth-child(${visibleFieldIndex}) { ${wrapperCss} }`);
+    }
     const controlLayout = {};
-    const nativeFieldPaddingAvailable = Object.keys(objectValue(nativeSettings.fieldPadding)).length > 0;
+    const nativeControl = mapPixflowCssDeclarationsToBricksSettings(controlDeclarations, {
+      cssVariables: context?.classInfo?.cssVariables,
+    });
+    const controlPadding = nativeControl._padding;
+    const nativeFieldPaddingAvailable = controlPadding
+      && JSON.stringify(controlPadding) === JSON.stringify(nativeSettings.fieldPadding);
+    const nativeFieldResizeAvailable = tag === 'textarea' && editableImport
+      && nativePixflowTextareaResize(controlDeclarations.resize);
     for (const key of [
       'height',
       'min-height',
@@ -5373,22 +9107,70 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
         'padding-bottom',
         'padding-left',
       ] : []),
-      'resize',
+      ...(!nativeFieldResizeAvailable ? ['resize'] : []),
     ]) {
       if (firstString(controlDeclarations[key])) controlLayout[key] = controlDeclarations[key];
     }
+    if (editableImport && tag === 'textarea' && !controlLayout['min-height']) {
+      // Bricks' 90px minimum overrides the source textarea's `rows`. There
+      // is no per-field minimum-height control, so remove only that default.
+      controlLayout['min-height'] = '0';
+    }
+    const controlSelector = editableImport ? `%root% .form-group:nth-child(${visibleFieldIndex}) ${tag}` : `%root% ${tag}`;
     const controlCss = serializePixflowCssDeclarations(controlLayout, { cssVariables: context?.classInfo?.cssVariables });
-    if (controlCss) pushChunk(`%root% ${tag} { ${controlCss} }`);
+    if (controlCss) pushChunk(`${controlSelector} { ${controlCss} }`);
+    if (editableImport) {
+      if (tag === 'select') {
+        // Bricks replaces the browser's select with a background chevron.
+        // The Form element has no per-field control for that appearance.
+        const appearance = firstString(controlDeclarations.appearance, controlDeclarations['-webkit-appearance'], 'auto');
+        const background = controlDeclarations.background;
+        const authoredImage = /(?:url|image-set|(?:repeating-)?(?:linear|radial|conic)-gradient)\(/i.test(background || '');
+        const decoration = { appearance };
+        if (authoredImage) decoration.background = background;
+        const image = firstString(controlDeclarations['background-image'], authoredImage ? '' : 'none');
+        if (image) decoration['background-image'] = image;
+        for (const key of ['background-position', 'background-repeat', 'background-size']) {
+          if (controlDeclarations[key]) decoration[key] = controlDeclarations[key];
+        }
+        const selectCss = serializePixflowCssDeclarations(decoration, { cssVariables: context.classInfo.cssVariables });
+        pushChunk(`${controlSelector} { ${selectCss} }`);
+      }
+      if (pixflowStageBAttr(control, 'placeholder')) {
+        const names = pixflowStageBHtmlClassList(control);
+        for (const rule of context.classInfo.editableDeclarations) {
+          if (!rule.selector?.endsWith('::placeholder') || !rule.value
+            || Object.hasOwn(nativeSettings.placeholderTypography || {}, rule.property)
+            || !/^(?:--[\w-]+|color|opacity|font-style|font-weight|font-size|font-family|line-height|letter-spacing)$/.test(rule.property)) continue;
+          const subject = rule.selector.slice(0, -'::placeholder'.length);
+          if (subject !== tag && !names.some(name => isPixflowStageBSimpleClassSelector(subject, name))) continue;
+          let block = `${controlSelector}::placeholder { ${rule.property}: ${rule.value}${rule.important ? ' !important' : ''}; }`;
+          if (rule.condition) block = `${rule.condition} { ${block} }`;
+          if (rule.media) block = `@media ${rule.media} { ${block} }`;
+          pushChunk(block);
+        }
+      }
+      const distinctTypography = Object.fromEntries(Object.entries(controlDeclarations)
+        .filter(([key]) => Object.hasOwn(objectValue(nativeControl._typography), key)
+          && JSON.stringify(nativeControl._typography[key]) !== JSON.stringify(nativeSettings.fieldTypography?.[key])));
+      const distinctTextareaLineHeight = tag === 'textarea' && distinctTypography['line-height'];
+      if (distinctTextareaLineHeight) {
+        // Bricks renders an important textarea line-height from a custom
+        // property. A field-specific value must feed that property as well.
+        distinctTypography['--pixflow-imported-field-line-height'] = distinctTextareaLineHeight;
+        delete distinctTypography['line-height'];
+      }
+      const distinctCss = serializePixflowCssDeclarations(distinctTypography, {
+        ...context.classInfo.fontOptions, cssVariables: context.classInfo.cssVariables,
+      });
+      if (distinctCss) pushChunk(`${controlSelector} { ${distinctCss} }`);
+    }
     for (const stateCss of buildPixflowStageBFormControlStateCss(control, context)) {
       pushChunk(stateCss);
     }
   }
 
-  const submit = arrayValue(controls).find((control) => {
-    const tag = firstString(control?.tag).toLowerCase();
-    const type = firstString(pixflowStageBAttr(control, 'type'), tag === 'button' ? 'submit' : 'text').toLowerCase();
-    return (tag === 'button' && type === 'submit') || (tag === 'input' && type === 'submit');
-  });
+  const submit = findPixflowStageBFormSubmit(arrayValue(controls));
   if (submit) {
     const wrapperDeclarations = collectPixflowStageBFormControlWrapperDeclarations(
       submit,
@@ -5396,6 +9178,34 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
       context,
     ).declarations;
     const controlDeclarations = collectPixflowStageBNativeFormControlDeclarations(submit, context);
+    const submitPadding = Object.fromEntries(Object.entries(controlDeclarations)
+      .filter(([property]) => /^padding(?:$|-)/.test(property) || (editableImport && property.startsWith('--'))));
+    if (editableImport) submitPadding['letter-spacing'] = firstString(controlDeclarations['letter-spacing'], 'inherit');
+    const submitPaddingCss = serializePixflowCssDeclarations(submitPadding, { cssVariables: context?.classInfo?.cssVariables });
+    if (submitPaddingCss) pushChunk(`%root% .submit-button-wrapper > button[type="submit"] { ${submitPaddingCss} }`);
+    if (nativeSettings.submitButtonIcon) {
+      // The Form control sets the glyph and its dimensions. Bricks has no
+      // native form submit icon gap, so target the real button for that spacing.
+      const gap = serializePixflowCssDeclarations({ gap: controlDeclarations['column-gap'] || controlDeclarations.gap }, {
+        cssVariables: context.classInfo.cssVariables,
+      });
+      if (gap) pushChunk(`%root% .submit-button-wrapper > button[type="submit"] { ${gap} }`);
+    }
+    if (isPixflowEditableHtmlImport(context.plan) && controlDeclarations['box-shadow']) {
+      // Bricks has no shadow control for the generated submit button. Keep
+      // the authored shadow, including any variables set on that button.
+      const shadow = { 'box-shadow': controlDeclarations['box-shadow'] };
+      for (const value of Object.values(shadow)) addVariableDependencies(value);
+      function addVariableDependencies(value) {
+        for (const [, name] of value.matchAll(/\bvar\(\s*(--[\w-]+)/g)) {
+          if (shadow[name] || !controlDeclarations[name]) continue;
+          shadow[name] = controlDeclarations[name];
+          addVariableDependencies(shadow[name]);
+        }
+      }
+      const shadowCss = serializePixflowCssDeclarations(shadow, { cssVariables: context.classInfo.cssVariables });
+      pushChunk(`%root% .submit-button-wrapper > button[type="submit"] { ${shadowCss} }`);
+    }
     const declarations = {
       // The native Bricks wrapper replaces the source wrapper but contains the
       // source button. Use the button as a dimensional fallback, while keeping
@@ -5416,10 +9226,15 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
       'z-index',
       'display',
       'justify-content',
+      'justify-self',
       'align-items',
       'width',
       'min-width',
       'max-width',
+      'flex',
+      'flex-grow',
+      'flex-shrink',
+      'flex-basis',
       'height',
       'min-height',
       'max-height',
@@ -5442,6 +9257,27 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
       cssVariables: context?.classInfo?.cssVariables,
     }).replace(/\b(width|height):\s*([^;]+);/g, '$1: $2 !important;');
     if (submitWrapperCss) pushChunk(`%root% .submit-button-wrapper { ${submitWrapperCss} }`);
+    if (isPixflowEditableHtmlImport(context.plan)) {
+      const submitClasses = pixflowStageBHtmlClassList(submit);
+      const breakpoints = normalizePixflowStageBBricksBreakpoints(context.classInfo.compatibilityContext.breakpoints);
+      for (const rule of context.classInfo.editableDeclarations) {
+        if (rule.property !== 'width' || rule.condition || !/^\((?:min|max)-width:\s*[\d.]+(?:px|rem|em)\)$/i.test(rule.media)
+          || !submitClasses.some(name => isPixflowStageBSimpleClassSelector(rule.selector, name))) continue;
+        const percentage = /^(-?(?:\d+\.?\d*|\.\d+))%$/.exec(rule.value);
+        const suffixes = pixflowStageBResponsiveSuffixesForMediaCondition(rule.media, breakpoints, true);
+        if (!rule.important && percentage && suffixes.length) {
+          for (const suffix of suffixes) nativeSettings['submitButtonWidth:' + suffix] = Number(percentage[1]);
+        } else {
+          // The native submit width accepts percentages only. Retain
+          // intrinsic widths and breakpoints outside the Bricks controls.
+          pushChunk(`@media ${rule.media} {\n  %root% .submit-button-wrapper { width: ${rule.value} !important; }\n}`);
+        }
+      }
+      const wrapperPadding = Object.fromEntries(Object.entries(wrapperDeclarations)
+        .filter(([property]) => /^padding(?:$|-)/.test(property)));
+      const wrapperPaddingCss = serializePixflowCssDeclarations(wrapperPadding, { cssVariables: context.classInfo.cssVariables });
+      if (wrapperPaddingCss) pushChunk(`%root% .submit-button-wrapper { ${wrapperPaddingCss} }`);
+    }
     if (firstString(submitWrapperLayout.width) && firstString(submitWrapperLayout.height)) {
       pushChunk('%root% .submit-button-wrapper .bricks-button { width: 100% !important; height: 100% !important; min-height: 0 !important; padding: 0 !important; overflow: hidden; }');
     }
@@ -5470,6 +9306,82 @@ function buildPixflowStageBFormInternalLayoutCss(controls, formNode, context = {
     }
   }
   return chunks.join('\n');
+}
+
+function buildPixflowStageBCheckboxSkinCss(control, form, context, index) {
+  const input = collectPixflowStageBNativeFormControlDeclarations(control, context);
+  if (input.position !== 'absolute' || input.width !== '1px' || input.height !== '1px') return '';
+  const label = findPixflowStageBFormControlLabelNode(control, form);
+  const wrapper = control.parent;
+  if (!label || wrapper?.parent !== label) return '';
+  const siblings = wrapper.children.filter(child => child.type === 'element');
+  const decoration = siblings[siblings.indexOf(control) + 1];
+  const copy = label.children.find(child => child.type === 'element' && child !== wrapper);
+  if (!decoration || !copy) return '';
+  const source = collectPixflowStageBNativeFormControlDeclarations(decoration, context);
+  const matchesSize = value => /^(?:\d+\.?\d*|\.\d+)(?:px|rem|em)$/.test(value || '');
+  if (!matchesSize(source.width) || !matchesSize(source.height) || !(source.border || source['border-width'])) return '';
+
+  // A CSS checkbox can reproduce the box and its state colours. A source
+  // with visible artwork inside the box needs separate artwork handling.
+  if (decoration.children.some(child => child.type === 'element'
+    ? collectPixflowStageBNativeFormControlDeclarations(child, context).opacity !== '0'
+    : normalizeWhitespace(child.text))) return '';
+
+  const { classInfo } = context;
+  const style = (declarations) => {
+    // Bricks' shared native field background uses the generated form ID.
+    // Preserve the checkbox's own background and state within this option.
+    const paint = Object.fromEntries(Object.entries(declarations).map(([property, value]) => [property,
+      /^background(?:-color)?$/.test(property) && !/!important$/i.test(value) ? `${value} !important` : value,
+    ]));
+    return serializePixflowCssDeclarations(paint, { ...classInfo.fontOptions, cssVariables: classInfo.cssVariables });
+  };
+  const skin = Object.fromEntries(Object.entries(source).filter(([property]) =>
+    /^(?:border(?:-(?:width|style|color|radius))?|background(?:-color)?|transition(?:-(?:property|duration|timing-function|delay))?)$/.test(property)));
+  if (!skin.border && !skin['border-style']) {
+    const reset = extractPixflowStageBPageRuleDeclarations(classInfo.rules, '*');
+    skin['border-style'] = firstString(reset['border-style'], 'solid');
+  }
+  if (!skin.background && !skin['background-color']) skin['background-color'] = 'transparent';
+  const labelStyle = collectPixflowStageBNativeFormControlDeclarations(label, context);
+  const wrapperStyle = collectPixflowStageBNativeFormControlDeclarations(wrapper, context);
+  const copyStyle = collectPixflowStageBNativeFormControlDeclarations(copy, context);
+  const base = `%root% .form-group:nth-child(${index}) .options-wrapper`;
+  const option = `${base} > li`;
+  const field = `${option} > input[type="checkbox"]`;
+  const stateRules = [];
+  const decorationClasses = new Set(pixflowStageBHtmlClassList(decoration));
+  const triggerClasses = { checked: pixflowStageBHtmlClassList(control), hover: pixflowStageBHtmlClassList(label) };
+  for (const rule of classInfo.rules) {
+    for (const selector of splitPixflowCssSelectorList(rule.selector)) {
+      const match = /^(\.[\w-]+):(checked|hover)\s*([+~]\s*)?(\.(?:\\.|[^\s])+)$/.exec(selector);
+      if (!match) continue;
+      const [, trigger, state, combinator, target] = match;
+      if ((state === 'checked') !== Boolean(combinator)
+        || !triggerClasses[state].includes(extractPixflowCssClassNames(trigger)[0])
+        || !decorationClasses.has(extractPixflowCssClassNames(target)[0])) continue;
+      const paint = style(Object.fromEntries(Object.entries(rule.declarations)
+        .filter(([property]) => ['border-color', 'background-color'].includes(property))));
+      if (!paint) continue;
+      const stateSelector = state === 'checked' ? `${field}:checked` : `${option}:hover > input[type="checkbox"]`;
+      stateRules.push(`${stateSelector} { ${paint} }`);
+    }
+  }
+  const text = Object.fromEntries(Object.entries(copyStyle).filter(([property]) =>
+    /^(?:color|font-family|font-size|font-weight|font-style|line-height|letter-spacing)$/.test(property)));
+  return [
+    `${base} { width: 100%; margin: 0; padding: 0; list-style: none; }`,
+    `${option} { ${style({ display: 'flex', 'align-items': firstString(labelStyle['align-items'], 'flex-start'), gap: firstString(labelStyle.gap, '0'), margin: '0' })} }`,
+    `${field} { ${style({
+      appearance: 'none', padding: '0 !important', flex: '0 0 auto',
+      width: source.width, height: source.height, 'min-height': '0',
+      margin: firstString(wrapperStyle['margin-top'], '0') + ' 0 0',
+      ...skin,
+    })} }`,
+    `${field} + label { ${style({ margin: '0', cursor: firstString(labelStyle.cursor, 'pointer'), ...text })} }`,
+    ...stateRules,
+  ].join('\n');
 }
 
 function buildPixflowStageBFormControlStateCss(control, context = {}) {
@@ -5504,13 +9416,41 @@ function buildPixflowStageBFormControlStateCss(control, context = {}) {
 function collectPixflowStageBNativeFormControlDeclarations(control, context = {}) {
   const declarations = {};
   const classInfo = objectValue(context?.classInfo);
-  for (const className of pixflowStageBHtmlClassList(control)) {
+  const tag = firstString(control?.tag).toLowerCase();
+  if (tag === 'select' && isPixflowEditableHtmlImport(context.plan)) {
+    for (const rule of arrayValue(classInfo.rules)) {
+      if (!splitPixflowCssSelectorList(rule?.selector || '').includes('select')) continue;
+      Object.assign(declarations, Object.fromEntries(Object.entries(objectValue(rule.declarations))
+        .filter(([property]) => /^(?:(?:-webkit-)?appearance|background(?:-(?:image|size|position|repeat))?)$/.test(property))));
+    }
+  }
+  const classNames = pixflowStageBHtmlClassList(control);
+  for (const className of classNames) {
     Object.assign(declarations, objectValue(classInfo.declarationsByClass?.get?.(className)));
   }
   const ancestorClasses = new Set(getPixflowStageBAncestorClassNames(control));
-  const tag = firstString(control?.tag).toLowerCase();
   for (const rule of arrayValue(classInfo.rules)) {
     for (const selector of splitPixflowCssSelectorList(rule?.selector || '')) {
+      if (tag === 'button' && rule.customPropertyCount
+        && classNames.some(name => isPixflowStageBSimpleClassSelector(selector, name))) {
+        Object.assign(declarations, Object.fromEntries(Object.entries(rule.declarations)
+          .filter(([property]) => property.startsWith('--'))));
+      }
+      if (tag === 'form' && (selector === 'form' || /^(?:[#.][\w-]+\s+form|#[\w-]+)$/.test(selector))
+        && descendantControlMayCompete(selector, control)) {
+        Object.assign(declarations, objectValue(rule.declarations));
+        continue;
+      }
+      if (isPixflowEditableHtmlImport(context.plan) && /^#[\w-]+\s+(?:input|select|textarea|button|label)$/.test(selector)
+        && descendantControlMayCompete(selector, control)) {
+        Object.assign(declarations, objectValue(rule.declarations));
+        continue;
+      }
+      if (tag === 'button' && isPixflowEditableHtmlImport(context.plan)
+        && /^#[\w-]+\s+\.[\w-]+$/.test(selector) && descendantControlMayCompete(selector, control)) {
+        Object.assign(declarations, objectValue(rule.declarations));
+        continue;
+      }
       const match = matchPixflowStageBSimpleDescendantElementSelector(selector);
       if (
         !match
@@ -5527,30 +9467,72 @@ function collectPixflowStageBNativeFormControlDeclarations(control, context = {}
       Object.assign(declarations, objectValue(rule.declarations));
     }
   }
-  Object.assign(declarations, parseStageBCssDeclarations(firstString(pixflowStageBAttr(control, 'style'))));
+  // A native submit background becomes an ID rule. Honour a qualified
+  // variant before projecting the base button colour into that control.
+  if (isPixflowEditableHtmlImport(context.plan) && tag === 'input'
+    && pixflowStageBAttr(control, 'type') === 'submit' && classNames.length) {
+    for (const rule of classInfo.editableDeclarations) {
+      if (rule.media || rule.condition || !['color', 'background-color'].includes(rule.property)) continue;
+      const variant = /^input\[type=["']?submit["']?\]\.([\w-]+)$/i.exec(rule.selector);
+      if (variant && classNames.includes(variant[1]) && !CSS_IMPORTANT_SUFFIX.test(declarations[rule.property] || '')) {
+        declarations[rule.property] = rule.value;
+      }
+    }
+  }
+  const inline = parseStageBCssDeclarations(firstString(pixflowStageBAttr(control, 'style')));
+  Object.assign(declarations, inline);
+  // The class map omits important utilities handled by scoped page rules.
+  // Native form inputs don't carry those classes, so expose their winning
+  // colours through the editable field controls instead.
+  if (['input', 'select', 'textarea'].includes(tag) && classNames.length && isPixflowEditableHtmlImport(context.plan)) {
+    for (const rule of classInfo.editableDeclarations) {
+      if (!rule.important || rule.media || rule.condition || !['color', 'background-color'].includes(rule.property)
+        || CSS_IMPORTANT_SUFFIX.test(inline[rule.property])) continue;
+      if (classNames.some(name => isPixflowStageBSimpleClassSelector(rule.selector, name))) {
+        declarations[rule.property] = rule.value;
+      }
+    }
+  }
   return declarations;
 }
 
-function findPixflowStageBFormControlLabel(control, formNode) {
+function findPixflowStageBFormControlLabel(control, formNode, allowSiblingLabel = false) {
+  const label = findPixflowStageBFormControlLabelNode(control, formNode, allowSiblingLabel);
+  if (!label) return '';
+  return pixflowStageBDecorativeFormLabelAccessibleText(label) || pixflowStageBFormLabelText(label);
+}
+
+function findPixflowStageBFormControlLabelNode(control, formNode, allowSiblingLabel = false) {
   const sourceId = firstString(pixflowStageBAttr(control, 'id'));
   if (sourceId && formNode) {
     const explicit = flattenPixflowHtmlElements(formNode).find((item) => (
       firstString(item?.tag).toLowerCase() === 'label'
       && firstString(pixflowStageBAttr(item, 'for')) === sourceId
     ));
-    const explicitText = pixflowStageBFormLabelText(explicit);
-    if (explicitText) return explicitText;
+    if (pixflowStageBFormLabelText(explicit)) return explicit;
   }
   let parent = control?.parent;
   while (parent && parent !== formNode) {
     if (firstString(parent.tag).toLowerCase() === 'label') {
       const text = pixflowStageBDecorativeFormLabelAccessibleText(parent)
         || pixflowStageBFormLabelText(parent);
-      if (text) return text;
+      if (text) return parent;
     }
     parent = parent.parent;
   }
-  return '';
+  if (allowSiblingLabel && control?.parent && formNode?.tag === 'form') {
+    const siblings = arrayValue(control.parent.children).filter(item => item.type === 'element');
+    const fields = siblings.filter(item => ['input', 'select', 'textarea'].includes(item.tag));
+    const labels = siblings.slice(0, siblings.indexOf(control)).filter(item =>
+      item.tag === 'label' && !hasPixflowStageBAttr(item, 'for')
+      && hasPixflowStageBVisibleFormLabels(item)
+      && !flattenPixflowHtmlElements(item).some(child => ['input', 'select', 'textarea'].includes(child.tag)),
+    );
+    if (fields.length === 1 && labels.length === 1) {
+      return labels[0];
+    }
+  }
+  return null;
 }
 
 function pixflowStageBFormLabelText(label) {
@@ -5605,6 +9587,15 @@ function applyPixflowStageBChoiceFieldOptions(field, controls, formNode) {
     const value = firstString(pixflowStageBAttr(control, 'value'), 'on');
     return { label, value, checked: hasPixflowStageBAttr(control, 'checked') };
   });
+  const counts = new Map();
+  for (const { value } of options) counts.set(value, (counts.get(value) || 0) + 1);
+  for (const [index, option] of options.entries()) {
+    if (counts.get(option.value) > 1) {
+      // Native option selection keys by value. Distinguish repeated values,
+      // including the implicit HTML value "on", within the same field.
+      option.value = deterministicBricksId(`source-form-option:${field.id}:${index}:${option.value}`);
+    }
+  }
   field.options = options.map((option) => `${option.value}:${option.label}`).join('\n');
   field.valueLabelOptions = true;
   const checked = options.filter((option) => option.checked).map((option) => option.value);
@@ -5628,13 +9619,14 @@ function hasPixflowStageBVisibleFormLabels(node) {
 
 function addPixflowStageBHtmlIconElement(node, parentId, context, options = {}) {
   if (!parentId) return '';
-  const iconId = inferPixflowStageBIconId(node);
-  const setId = firstString(context.iconSystem?.defaultSetId, 'tabler-outline');
+  const { sourceIcon } = options;
+  const iconId = sourceIcon?.id || inferPixflowStageBIconId(node);
+  const setId = firstString(sourceIcon?.setId, context.iconSystem?.defaultSetId, 'tabler-outline');
   ensurePixflowStageBIconSystemIcon(context.iconSystem, {
     id: iconId,
     setId,
     roles: ['source_inline_icon'],
-    reason: 'Mapped from a compact source inline SVG during deterministic Bricks conversion.',
+    reason: sourceIcon ? 'Preserves the named icon from the source library.' : 'Mapped from a compact source inline SVG during deterministic Bricks conversion.',
   });
   const settings = buildPixflowStageBElementBaseSettings(node, context, options, parentId);
   if (Array.isArray(settings._attributes)) {
@@ -5656,6 +9648,25 @@ function addPixflowStageBHtmlIconElement(node, parentId, context, options = {}) 
     node,
     context,
   });
+  if (sourceIcon) {
+    // Bricks caps inline SVGs at 100%. In a flex item this can also
+    // collapse the parent's min-content width to a narrow track. An
+    // authored constraint on either the placeholder or final SVG wins.
+    if (context.classInfo.measuredImport && !settings._widthMax
+      && /^(?:inline-)?flex$/.test(resolvePixflowStageBNodeLayoutDeclaration(node.parent, context).display)) {
+      const rendered = { ...node, tag: 'svg' };
+      const generatedClasses = new Set(['lucide', sourceIcon.className]);
+      if (!context.classInfo.authoredMaxWidths.some(rule =>
+        descendantControlMayCompete(rule.selector, node)
+        || descendantControlMayCompete(rule.selector, rendered, generatedClasses))) {
+        settings._widthMax = 'none';
+      }
+    }
+    settings._cssClasses = uniqueStrings([...firstString(settings._cssClasses).split(/\s+/), 'lucide', sourceIcon.className]).filter(Boolean).join(' ');
+    const authoredStrokeWidth = pixflowStageBAttr(node, 'stroke-width');
+    const strokeWidth = /^\d+(?:\.\d+)?$/.test(authoredStrokeWidth) ? authoredStrokeWidth : sourceIcon.strokeWidth;
+    if (strokeWidth) settings.icon.strokeWidth = strokeWidth;
+  }
   const elementId = addPixflowStageBHtmlElement(
     context,
     `${context.scope}:icon:${node.sourceIndex}:${iconId}`,
@@ -5676,14 +9687,31 @@ function addPixflowStageBHtmlIconElement(node, parentId, context, options = {}) 
 
 function addPixflowStageBHtmlArtworkSvgElement(node, parentId, context, options = {}) {
   if (!parentId) return '';
-  const settings = buildPixflowStageBElementBaseSettings(node, context, options, parentId);
+  const strokeWidth = resolvePixflowNativeArtworkStrokeWidth(node, context);
+  const settings = buildPixflowStageBElementBaseSettings(
+    node, context, strokeWidth ? { ...options, inlineStyle: '' } : options, parentId,
+  );
+  if (strokeWidth) settings.strokeWidth = strokeWidth;
+  applyPixflowStageBMediaPresentationDimensions(node, settings, context);
+  if (isPixflowEditableHtmlImport(context.plan)) {
+    // Bricks adds one-em minimums and a parent-width cap to SVG artwork.
+    // Restore browser sizing only where the source has no corresponding rule.
+    for (const [control, value, properties] of [
+      ['_widthMin', '0', ['min-width', 'min-inline-size']],
+      ['_heightMin', '0', ['min-height', 'min-block-size']],
+      ['_widthMax', 'none', ['max-width', 'max-inline-size']],
+    ]) {
+      if (!settings[control] && !context.classInfo.editableDeclarations.some(rule =>
+        properties.includes(rule.property) && descendantControlMayCompete(rule.selector, node))) {
+        settings[control] = value;
+      }
+    }
+  }
   const attributes = (Array.isArray(settings._attributes) ? settings._attributes : [])
-    // Bricks injects element `_attributes` onto the root SVG returned by the
-    // signed code. Repeating source-owned root attributes (height, width,
-    // viewBox, aria-*) concatenates their values and can invalidate SVG sizing
-    // such as `height="22.26 22.26"`. Keep only the internal evidence trace;
-    // the complete sanitized source SVG already owns every authored attribute.
-    .filter((attribute) => firstString(attribute?.name).toLowerCase() === 'data-pf-source-id');
+    // Bricks appends attributes to the signed SVG root. Move passive
+    // metadata once. Geometry and fragment references belong to the SVG.
+    .filter(({ name }) => name === 'data-pf-source-id' || (isPixflowEditableHtmlImport(context.plan)
+      && /^(?:aria-[\w-]+|data-(?!pixflow-|pf-)[\w-]+|role|title|lang|dir|tabindex)$/i.test(name)));
   attributes.push(buildPixflowStageBManualAttribute(`svg-artwork:${node.sourceIndex}`, 'data-pixflow-svg-role', 'artwork'));
   settings._attributes = attributes;
   settings.source = 'code';
@@ -5692,6 +9720,23 @@ function addPixflowStageBHtmlArtworkSvgElement(node, parentId, context, options 
     // WordPress signing boundary can identify Pixflow artwork without Bricks
     // concatenating a duplicate value already present in source markup.
     .replace(/\sdata-pixflow-svg-role\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  const sourceId = pixflowStageBAttr(node, 'id');
+  if (isPixflowEditableHtmlImport(context.plan) && isPixflowEditableDomId(sourceId)) {
+    settings._cssId = sourceId;
+    settings.code = settings.code.replace(/^<svg\b[^>]*>/i, opening =>
+      opening.replace(/\sid\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, ''));
+  }
+  if (isPixflowEditableHtmlImport(context.plan)) {
+    // Match complete attribute tokens so quoted values and nested SVGs
+    // cannot lose identically named attributes.
+    const owned = new Set(['class', 'style', ...attributes.map(attr => attr.name.toLowerCase())]);
+    settings.code = settings.code.replace(/^<svg\b(?:[^'">]|"[^"]*"|'[^']*')*>/i, opening =>
+      opening.replace(/\s+([^\s=/>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g,
+        (token, name) => owned.has(name.toLowerCase()) ? '' : token));
+    // Bricks inserts its attributes after the literal '<svg ' prefix.
+    // Moving class, ID and style out can otherwise leave a bare <svg>.
+    settings.code = settings.code.replace(/^<svg\s*>/i, '<svg xmlns="http://www.w3.org/2000/svg">');
+  }
   // Pixflow-owned: source charts and decorative visualizations are not icons.
   // Preserve them as Bricks SVG code so the baseline remains visually close,
   // while icon-like SVGs still flow through the Pixflow icon-set path.
@@ -5711,6 +9756,36 @@ function addPixflowStageBHtmlArtworkSvgElement(node, parentId, context, options 
     false,
   );
   return elementId;
+}
+
+function applyPixflowStageBMediaPresentationDimensions(node, settings, context) {
+  if (!isPixflowEditableHtmlImport(context.plan)) return;
+  for (const dimension of ['width', 'height']) {
+    const size = pixflowStageBAttr(node, dimension).trim();
+    const control = '_' + dimension;
+    // Bricks' media CSS can override presentation attributes. Let native
+    // controls retain explicit sizes where the source has no CSS on that axis.
+    if (settings[control] || !/^\d+(?:\.\d+)?(?:%|px|em|rem)?$/i.test(size)
+      || context.classInfo.editableDeclarations.some(item => item.property === dimension
+        && descendantControlMayCompete(item.selector.replace(/:not\([^()]+\)/gi, ':not'), node))) continue;
+    settings[control] = /^\d+(?:\.\d+)?$/.test(size) ? size + 'px' : size;
+  }
+}
+
+function resolvePixflowNativeArtworkStrokeWidth(node, context) {
+  if (!isPixflowEditableLiteralSvg(node, context.plan)) return '';
+  const inlineStyle = pixflowStageBAttr(node, 'style');
+  const width = /^\s*stroke-width\s*:\s*(\d+(?:\.\d+)?)\s*;?\s*$/i.exec(inlineStyle)?.[1];
+  if (!width || Number(width) < 1) return '';
+  // The Bricks control sets stroke width on every descendant. Preserve the
+  // inherited source declaration when a stylesheet or a child could differ.
+  if (context.classInfo.editableDeclarations.some(declaration => declaration.property === 'stroke-width')) return '';
+  const uniform = flattenPixflowHtmlElements(node).every(child => {
+    if (child === node) return true;
+    const authored = pixflowStageBAttr(child, 'stroke-width');
+    return !authored || Number(authored) === Number(width);
+  });
+  return uniform ? width : '';
 }
 
 function addPixflowStageBHtmlElement(context, seed, name, settings = {}, parent = '', provenance = {}) {
@@ -5733,6 +9808,22 @@ function addPixflowStageBHtmlElement(context, seed, name, settings = {}, parent 
     settings: removeUndefinedObjectValues(settings),
     children: [],
   };
+  // Bricks interprets a missing submit label as "Send". An empty string
+  // is significant for an accessible, icon-only button.
+  if (name === 'form' && settings.submitButtonText === '' && settings.submitButtonAriaLabel) {
+    element.settings.submitButtonText = '';
+  }
+  if (isPixflowEditableHtmlImport(context.plan) && typeof settings.text === 'string'
+    && /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/u.test(stripHtmlTags(settings.text))) {
+    // Keep the browser's source glyph and text metrics inside this element.
+    element.settings._cssClasses = uniqueStrings([
+      ...firstString(settings._cssClasses).split(/\s+/), 'wp-exclude-emoji',
+    ]).filter(Boolean).join(' ');
+  }
+  const selectors = context.classInfo?.nativeIdSelectors?.get(element.settings._cssId);
+  if (selectors && ['section', 'container', 'block', 'div'].includes(name)) {
+    element.selectors = [...selectors.values()].map(entry => structuredClone(entry));
+  }
   if (parent) {
     element.parent = parent;
   }
@@ -5926,6 +10017,51 @@ function resolvePixflowStageBElementClassText(element, classInfo = {}) {
   ].join(' ');
 }
 
+function indexPixflowDirectChildFlexCascade(declarations) {
+  const classes = new Map();
+  const parents = new Map();
+  for (const declaration of declarations) {
+    if (!/^flex(?:-(?:grow|shrink|basis))?$/.test(declaration.property)) continue;
+    const match = /^\.([\w-]+)(\s*>\s*\*)?$/.exec(declaration.selector);
+    if (!match) continue;
+    const map = match[2] ? parents : classes;
+    const entries = map.get(match[1]) || [];
+    entries.push(declaration);
+    map.set(match[1], entries);
+  }
+  return parents.size ? { classes, parents } : null;
+}
+
+function applyPixflowDirectChildFlexCascade(settings, node, classNames, classInfo) {
+  const index = classInfo.directChildFlexCascade;
+  if (!index || !node.parent) return;
+  const parentRules = pixflowStageBHtmlClassList(node.parent).flatMap(name => index.parents.get(name) || []);
+  if (!parentRules.length) return;
+  const classRules = classNames.flatMap(name => index.classes.get(name) || []);
+  if (!classRules.length) return;
+  const declarations = [...parentRules, ...classRules];
+  // Ordered min-width fallbacks already outrank native base controls. Other
+  // conditional and important styles keep their existing stylesheet owner.
+  if (declarations.some(item => item.condition || item.important
+    || (item.media && !/^(?:screen and )?\(min-width:\s*[\d.]+(?:px|em|rem)\)$/i.test(item.media)))) return;
+  const winningControls = new Map();
+  for (const item of declarations.filter(item => !item.media).sort((a, b) => a.sourceOrder - b.sourceOrder)) {
+    const controls = mapPixflowCssDeclarationsToBricksSettings({ [item.property]: item.value }, {
+      deriveResponsive: false, cssVariables: classInfo.cssVariables,
+    });
+    for (const [key, value] of Object.entries(controls)) {
+      winningControls.set(key, { value, parent: parentRules.includes(item) });
+    }
+  }
+  for (const [key, winner] of winningControls) {
+    if (winner.parent && classRules.some(item => item.property === 'flex' || key === {
+      'flex-grow': '_flexGrow', 'flex-shrink': '_flexShrink', 'flex-basis': '_flexBasis',
+    }[item.property])) {
+      settings[key] = winner.value;
+    }
+  }
+}
+
 function buildPixflowStageBElementBaseSettings(node, context, options = {}, parentId = '') {
   const settings = {};
   const classNames = pixflowStageBHtmlClassList(node);
@@ -5976,7 +10112,14 @@ function buildPixflowStageBElementBaseSettings(node, context, options = {}, pare
   if (classIds.length > 0) {
     settings._cssGlobalClasses = uniqueStrings(classIds);
   }
-  const attributes = buildPixflowStageBHtmlBricksAttributes(node, `${context.scope}:${node.tag}:${node.sourceIndex}`);
+  applyPixflowDirectChildFlexCascade(settings, node, classNames, context.classInfo);
+  const usesNativeId = isPixflowEditableHtmlImport(context.plan) && isPixflowEditableDomId(htmlId);
+  if (usesNativeId) {
+    settings._cssId = htmlId;
+    mergePixflowStageBSettings(settings, structuredClone(context.classInfo.idSettingsByName?.get(htmlId)));
+  }
+  const attributes = buildPixflowStageBHtmlBricksAttributes(node, `${context.scope}:${node.tag}:${node.sourceIndex}`)
+    .filter(attribute => !usesNativeId || attribute.name !== 'id');
   if (attributes.length > 0) {
     settings._attributes = attributes;
   }
@@ -5984,8 +10127,14 @@ function buildPixflowStageBElementBaseSettings(node, context, options = {}, pare
   if (entranceInteraction) {
     settings._interactions = [entranceInteraction];
   }
-  const inlineStyle = firstString(pixflowStageBAttr(node, 'style'));
-  if (inlineStyle) {
+  const inlineStyle = options.inlineStyle ?? pixflowStageBAttr(node, 'style');
+  const wordVariables = options.headingParts && inlineStyle ? Object.entries(parseStageBCssDeclarations(inlineStyle)) : [];
+  if (wordVariables.length && wordVariables.every(([key]) => /^--[\w-]+$/.test(key))) {
+    // These are per-word values, such as an animation stagger. They have
+    // no native variable-declaration control and need no new global class.
+    const declarations = wordVariables.map(([key, value]) => `  ${key}: ${value};`).join('\n');
+    settings._cssCustom = [settings._cssCustom, `%root% {\n${declarations}\n}`].filter(Boolean).join('\n');
+  } else if (inlineStyle && !applyPixflowEditableInlineControls(settings, inlineStyle, context, node)) {
     // Pixflow-owned: generated Stage A artifacts sometimes carry critical
     // layout as inline style. Preserve it via deterministic global classes so
     // baseline visual parity starts close without writing Bricks ID styles.
@@ -5997,8 +10146,269 @@ function buildPixflowStageBElementBaseSettings(node, context, options = {}, pare
       ]);
     }
   }
-  applyPixflowStageBSemanticElementDefaults(settings, tag, context.classInfo);
+  if (!isPixflowEditableHtmlImport(context.plan)) {
+    applyPixflowStageBSemanticElementDefaults(settings, tag, context.classInfo);
+  }
+  // Full-document imports already scope caption inheritance to their page
+  // foundation. Fragments have no page foundation to carry the reset.
+  if (tag === 'figcaption' && isPixflowEditableHtmlImport(context.plan)
+    && normalizeStageBGenerationScope(context.plan?.conversionPolicy?.generationScope) !== 'full_page') {
+    const classNames = new Set(pixflowStageBHtmlClassList(node));
+    const authored = context.classInfo.editableDeclarations
+      .filter(item => {
+        if (!/^(?:margin(?:-|$)|font(?:-|$)|text-align$)/.test(item.property)) return false;
+        const target = item.selector.trim().split(/[\s>+~]+/).at(-1);
+        return target === '*' || /^figcaption\b/i.test(target)
+          || extractPixflowCssClassNames(target).some(name => classNames.has(name));
+      })
+      .map(item => item.property);
+    const inline = parseStageBCssDeclarations(firstString(pixflowStageBAttr(node, 'style')));
+    const ownsMargin = [...authored, ...Object.keys(inline)].some(key => /^margin(?:-|$)/.test(key));
+    const ownsSize = ['font', 'font-size'].some(key => authored.includes(key) || inline[key]);
+    if (!ownsMargin) settings._margin = { top: '0', bottom: '0', ...settings._margin };
+    if (!ownsSize) settings._typography = { 'font-size': 'inherit', ...settings._typography };
+    if (!authored.includes('text-align') && !inline['text-align']) {
+      settings._typography = { 'text-align': 'inherit', ...settings._typography };
+    }
+  }
+  if (context.scope !== 'page' && isPixflowEditableHtmlImport(context.plan)) {
+    preserveExtractedTemplateTagDefaults(settings, tag, context);
+  }
+  if (context.classInfo.quirksDocument) {
+    preserveQuirksOpeningLine(node, settings, context.classInfo, isPixflowEditableHtmlImport(context.plan));
+    preserveQuirksRevealWordLines(node, context.classInfo);
+    if (isPixflowEditableHtmlImport(context.plan)) preserveQuirksStandaloneInlineBox(node, context, parentId);
+  }
   return settings;
+}
+
+// Extracted templates sit outside #brx-content, beyond the imported document's reset.
+function preserveExtractedTemplateTagDefaults(settings, tag, { scope, classInfo }) {
+  if (/^h[1-6]$/.test(tag)) {
+    const classIds = new Set(settings._cssGlobalClasses || []);
+    const ownsLineHeight = classInfo.globalClasses.some(entry => classIds.has(entry.id)
+      && Object.entries(entry.settings).some(([key, value]) => key.startsWith('_typography') && value?.['line-height']));
+    const declared = { ...classInfo.tagDeclarationsByTag.get(tag),
+      ...extractPixflowStageBPageRuleDeclarations(classInfo.rules, scope + ' ' + tag) };
+    if (!ownsLineHeight && !declared.font && !declared['line-height']) {
+      settings._typography = { 'line-height': 'inherit', ...settings._typography };
+    }
+  }
+  if (tag !== 'ul' && tag !== 'ol' && tag !== 'menu') return;
+  const base = classInfo.tagDeclarationsByTag.get(tag) || {};
+  const scoped = extractPixflowStageBPageRuleDeclarations(classInfo.rules, scope + ' ' + tag);
+  // Bricks' generic HTML list wrapper has no list-style control.
+  const marker = scoped['list-style'] || base['list-style'];
+  const owner = scoped['list-style'] && !settings._cssGlobalClasses?.length ? '%root%' : ':where(%root%)';
+  if (marker) settings._cssCustom = [settings._cssCustom, owner + ' { list-style: ' + marker + '; }'].filter(Boolean).join('\n');
+}
+
+// In quirks mode a line containing only a small inline label can be shorter
+// than its parent font's strut. Scope the adjustment to that line in Bricks'
+// standards-mode document, leaving the parent and subsequent blocks editable.
+function preserveQuirksOpeningLine(node, settings, classInfo, editableImport) {
+  if (!['div', 'section', 'article', 'aside', 'header', 'footer', 'figcaption'].includes(node.tag)) return;
+  const [label, next] = node.children.filter(child => child.type === 'element' || normalizeWhitespace(child.text));
+  if (label?.tag !== 'span' || !['h1', 'h2', 'h3', 'h4', 'p', 'div'].includes(next?.tag)) return;
+  const names = pixflowStageBHtmlClassList(label);
+  const declarations = Object.assign({}, ...names.map(name => classInfo.declarationsByClass.get(name)));
+  const typography = mapPixflowCssDeclarationsToBricksSettings(
+    declarations, { cssVariables: classInfo.cssVariables },
+  )._typography;
+  const size = firstString(typography?.['font-size']);
+  const resolvedSize = resolvePixflowStageBCssVariableExpression(size, classInfo.cssVariables);
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem)$/.test(resolvedSize || '') || (declarations.display && declarations.display !== 'inline')
+    || names.some(name => classInfo.responsiveRulesByClass.get(name)?.length)) return;
+  const lineHeight = firstString(typography?.['line-height']);
+  const lineHeightRule = lineHeight ? ' line-height: ' + lineHeight + ';' : '';
+  const lineStyles = `::first-line { font-size: ${size};${lineHeightRule} }`;
+  if (editableImport) {
+    // The fallback has no native control. Scope it to the original opening
+    // label and following block so no generated element ID owns the rule.
+    const parentClass = pixflowStageBHtmlClassList(node)[0];
+    const parent = parentClass ? `.${encodePixflowCssIdentifier(parentClass)}` : node.tag;
+    const labelSelector = names.map(name => `.${encodePixflowCssIdentifier(name)}`).join('');
+    classInfo.pageLayoutCss.push(`:where(#brx-content, #brx-header, #brx-footer) ${parent}:has(> span${labelSelector}:first-child + ${next.tag})${lineStyles}`);
+    return;
+  }
+  const rule = '%root%' + lineStyles;
+  settings._cssCustom = [settings._cssCustom, rule].filter(Boolean).join('\n');
+}
+
+function preserveQuirksRevealWordLines(node, classInfo) {
+  if (!classInfo.sourceWrapsRevealWords || !/^h[1-6]$/.test(node.tag)
+    || !hasPixflowStageBAttr(node, 'data-reveal-words')) return;
+  const names = pixflowStageBHtmlClassList(node);
+  const inline = node.children.filter(child => child.type === 'element');
+  if (!names.length || !inline.some(child => child.tag !== 'br')
+    || inline.some(child => !['br', 'em', 'i', 'strong', 'b', 'span'].includes(child.tag)
+      || child.children.some(nested => nested.type === 'element')
+      || pixflowStageBAttr(child, 'style'))) return;
+  if (pixflowStageBAttr(node, 'style')
+    || classInfo.declarationsByClass.get('word-reveal')?.display !== 'inline-block') return;
+
+  const lines = [];
+  for (const rule of classInfo.editableDeclarations) {
+    if (rule.property !== 'line-height' && rule.property !== 'font') continue;
+    if (inline.some(child => pixflowStageBHtmlClassList(child).some(name => isPixflowStageBSimpleClassSelector(rule.selector, name))
+      || child.tag === rule.selector)) return;
+    if (!names.some(name => isPixflowStageBSimpleClassSelector(rule.selector, name))) continue;
+    if (rule.property === 'font' || rule.important || rule.condition
+      || !/^(?:\d*\.)?\d+(?:px|rem|em|%)?$/.test(rule.value)
+      || (rule.media && !/^\((?:min|max)-width:\s*\d+(?:\.\d+)?px\)$/.test(rule.media))) return;
+    const previous = lines.at(-1);
+    if (previous?.[0] === rule.media) previous[1] = rule.value;
+    else lines.push([rule.media, rule.value]);
+  }
+  if (!lines.some(([media]) => !media)) return;
+
+  // A quirks document omits the heading's strut and the empty emphasis
+  // boxes after the authored script wraps its words. Reapply the authored
+  // line height to those words in Bricks' standards-mode preview.
+  const scope = ':where(#brx-content, #brx-header, #brx-footer)';
+  const heading = `${scope} ${node.tag}${names.map(buildPixflowStageBCssClassSelector).join('')}[data-reveal-words]:has(> span.word-reveal)`;
+  const wrappers = [...new Set(inline.map(child => child.tag))].join(', ');
+  const words = `${heading} span.word-reveal`;
+  // The media fallback may already have elevated the original line-height
+  // above Bricks' native settings. Suppress the strut only after wrapping.
+  classInfo.pageLayoutCss.push(`${heading}, ${heading} > :is(${wrappers}) { line-height: 0 !important; }`);
+  for (const [media, value] of lines) {
+    const rule = `${words} { line-height: ${value}; }`;
+    classInfo.pageLayoutCss.push(media ? `@media ${media} { ${rule} }` : rule);
+  }
+}
+
+function preserveQuirksStandaloneInlineBox(node, context, parentId) {
+  const { classInfo } = context;
+  if (!['span', 'a', 'div'].includes(node.tag) || !/^(?:div|section|article|aside|header|footer)$/.test(node.parent?.tag || '')) return;
+  const siblings = node.parent.children.filter(child => child.type === 'element' || normalizeWhitespace(child.text));
+  const previous = siblings.at(-2);
+  const next = siblings[1]?.tag || '';
+  const leading = siblings[0] === node && (
+    (node.tag === 'div' && /^h[1-6]$/.test(next)) || (node.tag === 'a' && next === 'p')
+  );
+  const afterEmphasis = ['b', 'strong'].includes(previous?.tag);
+  const afterBlockDiv = previous?.tag === 'div' && /^(?:block|flex|grid|flow-root)$/.test(
+    firstString(resolvePixflowStageBNodeLayoutDeclaration(previous, context).display, 'block'));
+  const afterAddress = previous?.tag === 'address' && node.tag === 'a';
+  const trailing = node.tag !== 'div' && siblings.at(-1) === node
+    && (afterEmphasis || afterBlockDiv || afterAddress || ['p', 'h2', 'h3', 'h4'].includes(previous?.tag));
+  const standalone = node.tag === 'span' && siblings.length === 1;
+  if (!leading && !trailing && !standalone) return;
+  const parentLayout = resolvePixflowStageBNodeLayoutDeclaration(node.parent, context);
+  const positionedBadge = standalone && parentLayout.position === 'absolute';
+  if (!leading && !trailing && !positionedBadge) return;
+  if (/^(?:inline-)?(?:flex|grid)$/.test(parentLayout.display)) return;
+  function authoredRules(target) {
+    return classInfo.rules.filter(rule => splitPixflowCssSelectorList(rule.selector || '')
+      .some(selector => /^[#.]?[\w-]+(?:\s+[#.]?[\w-]+){0,2}$/.test(selector) && descendantControlMayCompete(selector, target)));
+  }
+  const rules = authoredRules(node);
+  const source = Object.assign({}, ...rules.map(rule => rule.declarations));
+  if (positionedBadge) {
+    // A positioned container around a single inline badge shrink-wraps
+    // without the extra parent line height in the source's quirks mode.
+    const inline = parseStageBCssDeclarations(pixflowStageBAttr(node, 'style'));
+    const responsiveDisplay = pixflowStageBHtmlClassList(node).some(name =>
+      classInfo.responsiveRulesByClass.get(name)?.some(rule => rule.settings?._display));
+    if (firstString(inline.display, source.display) !== 'inline-flex' || firstString(inline['vertical-align'], source['vertical-align'])
+      || inline.width || responsiveDisplay) return;
+  } else if (leading) {
+    if (source.display !== 'inline-flex') return;
+    if (node.tag === 'a' && source['vertical-align']) return;
+  } else if (afterEmphasis) {
+    const previousStyle = Object.assign({}, ...authoredRules(previous).map(rule => rule.declarations));
+    if (node.tag !== 'span' || previousStyle.display !== 'block' || (source.display && source.display !== 'inline')) return;
+  } else if ((afterAddress || (node.tag === 'span' && /^h[2-4]$/.test(previous?.tag)))
+    && (!source.display || source.display === 'inline')) {
+    // A text-only line after a block has no parent line strut in quirks
+    // mode. Preserve its authored type metrics when importing it.
+    const preceding = resolvePixflowStageBNodeLayoutDeclaration(previous, context);
+    if ((preceding.display && preceding.display !== 'block') || !source['font-size'] || !source['line-height']
+      || node.children.some(child => child.type === 'element')) return;
+  } else if (!['inline-flex', 'inline-block'].includes(source.display)) return;
+  if (source.width) return;
+  const parentClasses = pixflowStageBHtmlClassList(node.parent);
+  const targetNames = pixflowStageBHtmlClassList(node);
+  const targetClasses = targetNames.map(name => '.' + encodePixflowCssIdentifier(name)).join('');
+  if (parentClasses.some(name => /^(?:center|right|end)$/.test(classInfo.declarationsByClass.get(name)?.['text-align'] || ''))) {
+    const explicitSize = source['font-size'] || targetNames.some(name => classInfo.declarationsByClass.get(name)?.['font-size']);
+    const parent = node.parent.tag + (parentClasses[0] ? '.' + encodePixflowCssIdentifier(parentClasses[0]) : '');
+    const scope = ':where(#brx-content, #brx-header, #brx-footer)';
+    if (leading && explicitSize && targetClasses) {
+      // An inline-flex badge carries its own font metrics. Suppress only the
+      // standards-mode line strut so source text alignment still positions it.
+      const selector = `${parent}:has(> ${node.tag}${targetClasses}:first-child + ${next})::first-line`;
+      classInfo.pageLayoutCss.push(`${scope} ${selector} { font-size: 0; line-height: 0; }`);
+    } else if (trailing && node.tag === 'a' && source.display === 'inline-flex' && explicitSize && targetClasses
+      && !source['vertical-align'] && !parseStageBCssDeclarations(pixflowStageBAttr(node, 'style'))['vertical-align']
+      && !classInfo.editableDeclarations.some(rule => rule.property === 'vertical-align' && descendantControlMayCompete(rule.selector, node))) {
+      // A sole link after a block has no parent line strut in quirks mode.
+      // Keep it inline-flex so the source can still centre it.
+      const selector = `${parent} > ${previous.tag} + a${targetClasses}:last-child`;
+      classInfo.pageLayoutCss.push(`${scope} ${selector} { vertical-align: top; }`);
+    }
+    return;
+  }
+  // A lone inline box next to a block in a quirks document has no line
+  // strut. Scope the standards-mode equivalent to that source relationship.
+  const display = positionedBadge || source.display === 'inline-flex' ? 'flex' : 'block';
+  const edge = positionedBadge ? `${node.tag}${targetClasses}:only-child` : leading
+    ? `${node.tag}${targetClasses}:first-child:has(+ ${next})`
+    : `${previous.tag} + ${node.tag}${targetClasses}:last-child`;
+  const authoredIds = new Set(rules.flatMap(rule =>
+    [...rule.selector.matchAll(/#([\w-]+)\b/g)].map(match => match[1])));
+  const parents = [];
+  for (let id = parentId; id;) {
+    const element = context.elementsById.get(id);
+    if (!element) break;
+    parents.push(element);
+    id = element.parent;
+  }
+  const idOwnerIndex = parents.findIndex(element => authoredIds.has(element.settings._cssId)
+    && ['section', 'container', 'block', 'div'].includes(element.name));
+  const relativeTo = index => '> * '.repeat(index) + `> ${edge}`;
+  if (hasPixflowBricks25Controls(classInfo.compatibilityContext)) {
+    if (idOwnerIndex >= 0) {
+      const owner = parents[idOwnerIndex];
+      addPixflowQuirksSelectorControls(owner, relativeTo(idOwnerIndex), { _display: display, _width: 'fit-content' });
+      return;
+    }
+    for (const [index, parent] of parents.entries()) {
+      const parentClasses = new Set(parent.settings._cssGlobalClasses || []);
+      const owner = classInfo.globalClasses.find(entry => parentClasses.has(entry.id));
+      if (!owner) continue;
+      addPixflowQuirksSelectorControls(owner, relativeTo(index), { _display: display, _width: 'fit-content' });
+      return;
+    }
+    const ownClassIds = new Set(pixflowStageBHtmlClassList(node).map(name => classInfo.classIdByName.get(name)));
+    const owner = classInfo.globalClasses.find(entry => ownClassIds.has(entry.id));
+    if (leading && owner) {
+      addPixflowQuirksSelectorControls(owner, `&:first-child:has(+ ${next})`, { _display: display, _width: 'fit-content' });
+      return;
+    }
+  }
+  // Older Bricks and classless markup have no matching editable owner.
+  // Keep the fallback scoped by the original relationship, never a new ID.
+  const ancestor = node.parent;
+  const scopedParent = pixflowStageBHtmlClassList(ancestor)
+    .map(name => '.' + encodePixflowCssIdentifier(name)).join('');
+  const selector = idOwnerIndex >= 0
+    ? `#${encodePixflowCssIdentifier(parents[idOwnerIndex].settings._cssId)} ${relativeTo(idOwnerIndex)}`
+    : `${ancestor.tag}${scopedParent} > ${edge}`;
+  classInfo.pageLayoutCss.push(
+    `:where(#brx-content, #brx-header, #brx-footer) ${selector} {\n  display: ${display};\n  width: fit-content;\n}`,
+  );
+}
+
+function addPixflowQuirksSelectorControls(owner, selector, settings) {
+  owner.selectors ||= [];
+  if (owner.selectors.some(entry => entry.selector === selector)) return;
+  owner.selectors.push({
+    id: deterministicBricksId(`editable-html-quirks-box:${owner.id}:${selector}`),
+    selector,
+    settings,
+  });
 }
 
 const PIXFLOW_STAGE_B_NATIVE_ENTRANCE_ANIMATIONS = new Set([
@@ -6166,12 +10576,22 @@ function applyPixflowStageBSemanticElementDefaults(settings, tag, classInfo = {}
   for (const current of classSettings) {
     display = firstString(current?._display, display);
     for (const [key, value] of Object.entries(objectValue(current))) {
-      if (key.startsWith('_display:') && firstString(value)) {
+      if (key.startsWith('_display:') && firstString(value) && !firstString(settings[key])) {
         settings[key] = value;
       }
     }
   }
-  settings._display = display;
+  settings._display = firstString(settings._display, display);
+  // Setting a semantic wrapper to grid makes Bricks emit an align-items
+  // reset at element specificity. Preserve the class's authored alignment
+  // on the same native control at each breakpoint that repeats grid display.
+  const classAlignment = Object.assign({}, ...classSettings);
+  for (const [key, value] of Object.entries(settings)) {
+    if (!/^_display(?::|$)/.test(key) || !['grid', 'inline-grid'].includes(value)) continue;
+    const alignmentKey = key.replace('_display', '_alignItemsGrid');
+    const alignment = firstString(classAlignment[alignmentKey], classAlignment._alignItemsGrid);
+    if (alignment && !settings[alignmentKey]) settings[alignmentKey] = alignment;
+  }
 
   if (!/^(?:section|header|footer)$/.test(normalizedTag)) {
     return;
@@ -6185,11 +10605,11 @@ function applyPixflowStageBSemanticElementDefaults(settings, tag, classInfo = {}
       }
     }
   }
-  settings._padding = padding;
+  settings._padding = { ...padding, ...objectValue(settings._padding) };
 }
 
 function orderPixflowStageBClassNamesForCascade(classNames, classInfo = {}) {
-  return arrayValue(classNames)
+  const ordered = arrayValue(classNames)
     .map((className, index) => ({ className: firstString(className), index }))
     .filter((item) => item.className)
     .sort((a, b) => {
@@ -6198,6 +10618,9 @@ function orderPixflowStageBClassNamesForCascade(classNames, classInfo = {}) {
       return aScore === bScore ? a.index - b.index : aScore - bScore;
     })
     .map((item) => item.className);
+  return classInfo.nativeClassCascade
+    ? orderPixflowNativeClassCascade(ordered, classInfo.nativeClassCascade)
+    : ordered;
 }
 
 function scorePixflowStageBClassCascadePriority(className, classInfo = {}) {
@@ -6276,6 +10699,103 @@ function ensurePixflowStageBInlineStyleGlobalClass(classInfo, inlineStyle) {
     classInfo.classOwnershipPlan = classInfo.classPlanner.toPlan();
   }
   return id;
+}
+
+// Only share declarations when every consumer of an original class agrees.
+// Never turn an inline winner into a lower-specificity rule if a stylesheet,
+// shorthand or breakpoint can compete for the same control.
+function planPixflowInlineOwnership(options, rules, cssVariables, fontOptions) {
+  const byClass = new Map();
+  const shared = new WeakMap();
+  const resetAxes = new Map();
+  const plan = { byClass, shared, resetAxes };
+  if (!options.frozenSource || !options.editableSourceRoot) return plan;
+  const authored = new Set(rules.map(rule => rule.property));
+  if (authored.has('all')) return plan;
+  const nodes = flattenPixflowHtmlElements(options.editableSourceRoot);
+  const sourceClasses = new Set(nodes.flatMap(pixflowStageBHtmlClassList));
+  // On a frozen page only an applicable rule can make an inline axis reset
+  // meaningful. An unknown selector may always match, including in a state
+  // or at a breakpoint we haven't measured.
+  for (const axis of ['translate', 'rotate', 'scale']) {
+    const targets = new Set();
+    const unknown = rules.some(rule => rule.property === axis && splitPixflowCssSelectorList(rule.selector || '').some(part => {
+      const match = part.trim().match(/^\.((?:[\w-]|\\[/:.%\[\]])+)(?::[\w-]+)*(\s+\*)?$/);
+      if (!match) return true;
+      const name = match[1].replace(/\\([/:.%\[\]])/g, '$1');
+      if (match[2]) return sourceClasses.has(name);
+      targets.add(name);
+      return false;
+    }));
+    if (!unknown) resetAxes.set(axis, targets);
+  }
+  const allowed = new Set(['padding', 'margin', 'opacity', 'border-radius', 'letter-spacing', 'color']);
+  for (const property of authored) {
+    allowed.delete(property);
+    if (/^(padding|margin)-/.test(property)) allowed.delete(property.split('-')[0]);
+    if (/^border-.*-radius$/.test(property)) allowed.delete('border-radius');
+  }
+  if (!allowed.size) return plan;
+  const consumers = new Map();
+  for (const node of nodes) {
+    const names = pixflowStageBHtmlClassList(node);
+    if (!names.length) continue;
+    const style = pixflowStageBAttr(node, 'style');
+    const values = style && /^(?:div|section|article|aside|header|footer|main|p|h[1-6])$/.test(node.tag)
+      ? parseStageBCssDeclarations(style) : {};
+    const entry = { node, values };
+    for (const name of names) {
+      if (!consumers.has(name)) consumers.set(name, []);
+      consumers.get(name).push(entry);
+    }
+  }
+  for (const [name, entries] of consumers) {
+    if (entries.length < 2) continue;
+    for (const property of allowed) {
+      const value = entries[0].values[property];
+      if (!value || CSS_IMPORTANT_SUFFIX.test(value) || !isPixflowStageBMappableCssDeclaration(property, value, cssVariables)) continue;
+      if (!entries.every(({ node, values }) => values[property] === value && !shared.get(node)?.has(property)
+        && !Object.keys(values).some(key => key === 'all' || key.startsWith(property + '-')
+          || (property === 'border-radius' && /^border-.*-radius$/.test(key))))) continue;
+      const mapped = mapPixflowCssDeclarationsToBricksSettings({ [property]: value }, { ...fontOptions, cssVariables, deriveResponsive: false });
+      if (mapped._cssCustom || !Object.keys(mapped).length) continue;
+      if (!byClass.has(name)) byClass.set(name, {});
+      mergePixflowStageBSettings(byClass.get(name), mapped);
+      for (const { node } of entries) {
+        if (!shared.has(node)) shared.set(node, new Set());
+        shared.get(node).add(property);
+      }
+    }
+  }
+  return plan;
+}
+
+function applyPixflowEditableInlineControls(settings, inlineStyle, context, node) {
+  if (!isPixflowEditableHtmlImport(context.plan)) return false;
+  const { cssVariables, fontOptions } = context.classInfo;
+  const options = { cssVariables, ...fontOptions, deriveResponsive: false };
+  const declarations = parseStageBCssDeclarations(inlineStyle);
+  const nativeDeclarations = {};
+  const unsupportedDeclarations = {};
+  const ownership = context.classInfo.inlineOwnership;
+  for (const [property, value] of Object.entries(declarations)) {
+    if (ownership?.shared.get(node)?.has(property)) continue;
+    // Motion libraries write the CSS initial value on each individual
+    // transform axis. Keep a reset if it cancels a stylesheet declaration.
+    const targets = value === 'none' && ownership?.resetAxes.get(property);
+    if (targets && !pixflowStageBHtmlClassList(node).some(name => targets.has(name))) continue;
+    const mapping = mapPixflowCssDeclarationsToBricksSettings({ [property]: value }, options);
+    const canUseControl = isPixflowStageBMappableCssDeclaration(property, value, cssVariables)
+      && Object.keys(mapping).length > 0 && !mapping._cssCustom;
+    (canUseControl ? nativeDeclarations : unsupportedDeclarations)[property] = value;
+  }
+  const native = mapPixflowCssDeclarationsToBricksSettings(nativeDeclarations, options);
+  mergePixflowStageBSettings(settings, native);
+  const css = serializePixflowCssDeclarations(unsupportedDeclarations, options);
+  if (css) {
+    settings._cssCustom = [settings._cssCustom, `%root% { ${css} }`].filter(Boolean).join('\n');
+  }
+  return true;
 }
 
 function mergePixflowStageBSettings(target, source) {
@@ -6479,6 +10999,34 @@ function shouldUsePixflowStageBFlexForInlineGridCenter(usageItem, declarations) 
   return tags.every((tag) => /^(?:span|small|strong|b|em|code)$/.test(tag));
 }
 
+// Nested queries are intersections. Keep their order and syntax (including
+// negation and query lists), and never flatten their contents into a single
+// native breakpoint. Only direct rules can own that breakpoint's controls.
+function pixflowResponsiveRuleRuns(source, rootRemPx, media = []) {
+  const runs = [];
+  const append = chunk => {
+    for (const rule of extractStageBCssRuleSummaries(chunk, { rootRemPx })) {
+      runs.push({ ...rule, nestedMedia: media });
+    }
+  };
+  const pattern = /@media\s*([^{]+)\{/gi;
+  let cursor = 0;
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    const close = findPixflowCssBlockClose(source, pattern.lastIndex - 1);
+    if (close < pattern.lastIndex) break;
+    append(source.slice(cursor, match.index));
+    if (media.length < 16) {
+      const nested = pixflowResponsiveRuleRuns(source.slice(pattern.lastIndex, close), rootRemPx,
+        [...media, normalizeWhitespace(match[1])]);
+      for (const rule of nested) runs.push(rule);
+    }
+    cursor = pattern.lastIndex = close + 1;
+  }
+  append(source.slice(cursor));
+  return runs;
+}
+
 function extractPixflowStageBResponsiveClassRules(cssText, classNames, cssVariables = new Map(), options = {}) {
   const rulesByClass = new Map();
   const classSet = new Set(Array.isArray(classNames) ? classNames : []);
@@ -6493,7 +11041,7 @@ function extractPixflowStageBResponsiveClassRules(cssText, classNames, cssVariab
 
   while ((match = pattern.exec(source)) !== null) {
     const condition = normalizeWhitespace(match[1] || '');
-    const suffixes = pixflowStageBResponsiveSuffixesForMediaCondition(condition, breakpointConfig);
+    const suffixes = pixflowStageBResponsiveSuffixesForMediaCondition(condition, breakpointConfig, options.preserveSourceLayout);
     const openIndex = source.lastIndexOf('{', pattern.lastIndex - 1);
     const closeIndex = openIndex >= 0 ? findPixflowCssBlockClose(source, openIndex) : -1;
     if (openIndex < 0 || closeIndex <= openIndex) {
@@ -6504,13 +11052,21 @@ function extractPixflowStageBResponsiveClassRules(cssText, classNames, cssVariab
       continue;
     }
 
-    const mediaRules = extractStageBCssRuleSummaries(source.slice(openIndex + 1, closeIndex), { rootRemPx });
+    const mediaBody = source.slice(openIndex + 1, closeIndex);
+    const mediaRules = options.preserveSourceLayout
+      ? pixflowResponsiveRuleRuns(mediaBody, rootRemPx).filter(rule => !rule.nestedMedia.length)
+      : extractStageBCssRuleSummaries(mediaBody, { rootRemPx });
     for (const rule of mediaRules) {
       for (const className of rule.classNames || []) {
         if (!classSet.has(className) || !isPixflowStageBSimpleClassSelector(rule.selector, className)) {
           continue;
         }
-        const mapped = mapPixflowCssDeclarationsToBricksSettings(rule.declarations, { deriveResponsive: false, cssVariables });
+        const sourceDeclarations = { ...rule.declarations };
+        if (options.responsiveStateDisplay?.has(rule.selector)
+          && !CSS_IMPORTANT_SUFFIX.test(firstString(sourceDeclarations.display))) delete sourceDeclarations.display;
+        const mapped = mapPixflowCssDeclarationsToBricksSettings(sourceDeclarations, {
+          deriveResponsive: false, cssVariables, preserveSourceLayout: options.preserveSourceLayout,
+        });
         const declarations = pickPixflowStageBResponsiveDeclarations(mapped);
         if (Object.keys(declarations).length === 0) {
           continue;
@@ -6521,7 +11077,7 @@ function extractPixflowStageBResponsiveClassRules(cssText, classNames, cssVariab
           suffixes,
           selector: rule.selector,
           order: order += 1,
-          declarations: { ...objectValue(rule.declarations) },
+          declarations: sourceDeclarations,
           settings: declarations,
         });
         rulesByClass.set(className, list);
@@ -6545,14 +11101,17 @@ function extractPixflowStageBResponsiveElementRules(cssText, cssVariables = new 
 
   while ((match = pattern.exec(source)) !== null) {
     const condition = normalizeWhitespace(match[1] || '');
-    const suffixes = pixflowStageBResponsiveSuffixesForMediaCondition(condition, breakpointConfig);
+    const suffixes = pixflowStageBResponsiveSuffixesForMediaCondition(condition, breakpointConfig, options.preserveSourceLayout);
     const openIndex = source.lastIndexOf('{', pattern.lastIndex - 1);
     const closeIndex = openIndex >= 0 ? findPixflowCssBlockClose(source, openIndex) : -1;
     if (openIndex < 0 || closeIndex <= openIndex) continue;
     pattern.lastIndex = closeIndex + 1;
     if (suffixes.length === 0) continue;
 
-    const mediaRules = extractStageBCssRuleSummaries(source.slice(openIndex + 1, closeIndex), { rootRemPx });
+    const mediaBody = source.slice(openIndex + 1, closeIndex);
+    const mediaRules = options.preserveSourceLayout
+      ? pixflowResponsiveRuleRuns(mediaBody, rootRemPx).filter(rule => !rule.nestedMedia.length)
+      : extractStageBCssRuleSummaries(mediaBody, { rootRemPx });
     for (const rule of mediaRules) {
       for (const selector of splitPixflowCssSelectorList(rule.selector || '')) {
         const tag = normalizePixflowStageBTagSelector(selector);
@@ -6582,7 +11141,7 @@ function extractPixflowStageBResponsiveElementRules(cssText, cssVariables = new 
         list.push({
           condition,
           suffixes,
-          selector: rule.selector,
+          selector,
           order: order += 1,
           settings,
         });
@@ -6594,11 +11153,120 @@ function extractPixflowStageBResponsiveElementRules(cssText, cssVariables = new 
   return rulesByElement;
 }
 
-function extractPixflowStageBResponsiveFallbackRulesByClass(cssText, classNames, cssVariables = new Map()) {
+function collectPixflowStageBInlineSizingClasses(root) {
+  const propertiesByClass = new Map();
+  if (!root) return propertiesByClass;
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const inline = pixflowStageBAttr(node, 'style');
+    if (!inline || !/\b(?:width|height)\s*:/i.test(inline)) continue;
+    const declarations = parseStageBCssDeclarations(inline);
+    const dimensions = ['width', 'height'].filter(property => declarations[property]);
+    if (!dimensions.length) continue;
+    for (const name of pixflowStageBHtmlClassList(node)) {
+      const properties = propertiesByClass.get(name) || new Set();
+      dimensions.forEach(property => properties.add(property));
+      propertiesByClass.set(name, properties);
+    }
+  }
+  return propertiesByClass;
+}
+
+// Check the actual destination before dropping a relationship fallback.
+// Otherwise both parent and child class sheets can override the same edit.
+function nativeResponsiveBoxMatches(settings, suffixes, property, value) {
+  if (!settings || !suffixes.length || !/^(?:margin|padding)$/.test(property)
+    || CSS_IMPORTANT_SUFFIX.test(value) || splitPixflowCssValueList(value).length > 4) return false;
+  const sides = Object.entries(parsePixflowCssBoxValue(value));
+  return suffixes.every(suffix => {
+    const box = settings['_' + property + ':' + suffix];
+    return box && sides.every(([side, expected]) => box[side] === expected);
+  });
+}
+
+function extractPixflowStageBResponsiveFallbackRulesByClass(cssText, classNames, cssVariables = new Map(), options = {}) {
   const rulesByClass = new Map();
   const classSet = new Set(arrayValue(classNames).map(firstString).filter(Boolean));
   const source = stripStageBCssComments(cssText);
-  const rootRemPx = inferStageBRootRemPxFromCss(source);
+  const importantBySelector = new Map();
+  const importantChildDefaults = new Map();
+  const importantBaseClasses = new Map();
+  const contextualMargins = new Map();
+  const importantQualifiedWidths = new Set();
+  const variantWidths = new Set();
+  // Rank distinct authored thresholds in CSS pixels. A smaller tier may
+  // occur again later in a bundle, so encounter order is not a safe rank.
+  const minWidthTiers = new Map();
+  const thresholds = new Set();
+  for (const match of source.matchAll(/@media\s*([^{]+)\{/gi)) {
+    const min = match[1].match(/min-width\s*:\s*(\d+(?:\.\d+)?)\s*(px|rem|em)?/i);
+    if (!min || /max-width\s*:/i.test(match[1])) continue;
+    const px = Number(min[1]) * (/^(?:rem|em)$/i.test(min[2]) ? 16 : 1);
+    if (px > 0) thresholds.add(px);
+  }
+  let previous = 0;
+  for (const px of [...thresholds].sort((a, b) => a - b)) {
+    previous = Math.min(24, Math.max(previous + 1, Math.min(8, Math.round(px / 256))));
+    minWidthTiers.set(px, previous);
+  }
+  const idSpacing = new Set();
+  const staticLayoutOverrides = [];
+  if (options.preserveSourceLayout) {
+    for (const item of parsePixflowStylesheetDeclarations(source)) {
+      if (/^#[\w-]+$/.test(item.selector) && /^padding(?:-|$)/.test(item.property)) idSpacing.add(item.property);
+      if (!item.media && !item.condition && /^(?:padding|margin)(?:-(?:top|right|bottom|left))?$/.test(item.property)) {
+        const qualified = /^(\.[\w-]+)(?:\.[\w-]+)+\s+([a-z][\w-]*)$/i.exec(item.selector);
+        if (qualified) staticLayoutOverrides.push({ ...item, base: qualified[1] + ' ' + qualified[2] });
+        const idVariant = /^(#[\w-]+\s+\.[\w-]+)\.[\w-]+$/.exec(item.selector);
+        if (idVariant) staticLayoutOverrides.push({ ...item, base: idVariant[1] });
+        const variant = item.selector.match(/^(?:[a-z][\w-]*)?((?:\.[\w-]+){2,})$/i)?.[1];
+        const descendantVariant = item.selector.match(/^(?:\.[\w-]+\s+)*(?:\.[\w-]+){2,}\s+(?:\.[\w-]+\s+)*(\.[\w-]+)$/)?.[1];
+        const positional = /^[.#][\w-]+(?:\s+|\s*>\s*):(?:first|last)-child$/.test(item.selector)
+          && /^(?:0(?:px)?\s*){1,4}$/.test(item.value);
+        const positionalBase = pixflowStageBPositionalLayoutBase(item);
+        if (positionalBase && (positionalBase.startsWith('#') || /^padding(?:-|$)/.test(item.property))) {
+          staticLayoutOverrides.push({ ...item, base: positionalBase });
+        }
+        else if (descendantVariant) staticLayoutOverrides.push({ ...item, base: descendantVariant });
+        else if (variant || positional) staticLayoutOverrides.push({ ...item, classes: extractPixflowCssClassNames(variant || '') });
+      }
+      if (!item.media && !item.condition && !item.important) {
+        const contextual = /^#[\w-]+\s+\.([\w-]+)$/.exec(item.selector);
+        if (contextual && /^(?:width|display|line-height)$/.test(item.property)) {
+          staticLayoutOverrides.push({ ...item, classes: [contextual[1]] });
+        }
+        if (item.property === 'font-size' && /^\.[\w-]+\.[\w-]+$/.test(item.selector)) {
+          staticLayoutOverrides.push({ ...item, classes: extractPixflowCssClassNames(item.selector) });
+        }
+      }
+      if (!item.media && !item.condition && item.property === 'float') {
+        const match = /^(\.[\w-]+)(?:\.[\w-]+)+\s+(\.[\w-]+)$/.exec(item.selector);
+        if (match) staticLayoutOverrides.push({ ...item, base: match[1] + ' ' + match[2] });
+      }
+      const variantWidth = item.property === 'width' && /^\.([\w-]+)\.[\w-]+$/.exec(item.selector);
+      if (variantWidth) variantWidths.add(variantWidth[1]);
+      if (item.important) {
+        const list = importantBySelector.get(item.selector) || new Set();
+        list.add(item.property);
+        importantBySelector.set(item.selector, list);
+        const baseClass = item.selector.match(/^\.([\w-]+)$/)?.[1];
+        if (baseClass) importantBaseClasses.set(baseClass, list);
+        const parentClass = item.selector.match(/^\.([\w-]+)\s*>\s*\*$/)?.[1];
+        if (parentClass) {
+          const properties = importantChildDefaults.get(parentClass) || new Set();
+          properties.add(item.property);
+          importantChildDefaults.set(parentClass, properties);
+        }
+        const qualifyingClass = item.selector.match(/^[a-z][\w-]*\.([\w-]+):not\(\.[\w-]+\)$/i)?.[1];
+        if (qualifyingClass && item.property === 'width') importantQualifiedWidths.add(qualifyingClass);
+      }
+      const contextualTag = pixflowStageBContextualTagMargin(item) || pixflowStageBPositionalMarginBase(item);
+      if (!contextualTag) continue;
+      const margins = contextualMargins.get(contextualTag) || new Set();
+      margins.add(item.property);
+      contextualMargins.set(contextualTag, margins);
+    }
+  }
+  const rootRemPx = options.rootRemPx ?? inferStageBRootRemPxFromCss(source);
   const pattern = /@media\s*([^{]+)\{/gi;
   let match;
   while ((match = pattern.exec(source)) !== null) {
@@ -6607,14 +11275,94 @@ function extractPixflowStageBResponsiveFallbackRulesByClass(cssText, classNames,
     const closeIndex = openIndex >= 0 ? findPixflowCssBlockClose(source, openIndex) : -1;
     if (!condition || openIndex < 0 || closeIndex <= openIndex) continue;
     pattern.lastIndex = closeIndex + 1;
-    const mediaRules = extractStageBCssRuleSummaries(source.slice(openIndex + 1, closeIndex), { rootRemPx });
+    // The editable page stylesheet keeps the exact motion query and selector.
+    // A second copy with !important would override authored reveal states.
+    if (options.preserveSourceLayout && /prefers-reduced-motion/i.test(condition)) continue;
+    const mediaBody = source.slice(openIndex + 1, closeIndex);
+    const mediaRules = options.preserveSourceLayout
+      ? pixflowResponsiveRuleRuns(mediaBody, rootRemPx)
+      : extractStageBCssRuleSummaries(mediaBody, { rootRemPx });
     for (const rule of mediaRules) {
+      const relationship = !rule.nestedMedia?.length && options.responsiveRelationshipControls?.get(rule.selector);
+      const matchedSuffixes = relationship ? pixflowStageBResponsiveSuffixesForMediaCondition(condition, options.breakpoints, true) : [];
+      const column = options.preserveSourceLayout && /\bmax-width\s*:/i.test(condition)
+        ? /^\.([\w-]+)\s*>\s*\.([\w-]+)$/.exec(rule.selector) : null;
       for (const className of arrayValue(rule?.classNames)) {
         if (!classSet.has(className)) continue;
-        const preserveNativeDeclarations = /min-width\s*:/i.test(condition)
-          && !/max-width\s*:/i.test(condition);
-        const fallback = convertPixflowStageBCssRuleToRoot(rule, className, cssVariables, {
+        const mobileFirst = /min-width\s*:/i.test(condition) && !/max-width\s*:/i.test(condition);
+        const simpleClass = isPixflowStageBSimpleClassSelector(rule.selector, className);
+        const classCompound = options.preserveSourceLayout && splitPixflowCssSelectorList(rule.selector)
+          .every(selector => /^(?:\.[\w-]+){2,}$/.test(selector));
+        const terminalClass = options.preserveSourceLayout && rule.selector.match(/^(?:\.[\w-]+\s+)+\.([\w-]+)$/)?.[1];
+        const preserveNativeDeclarations = rule.nestedMedia?.length > 0 || mobileFirst || (options.preserveSourceLayout
+          && !pixflowStageBResponsiveSuffixesForMediaCondition(condition, options.breakpoints, true).length);
+        // A compound selector only needs additional priority for properties
+        // the native class on its target can emit.
+        const compoundBaseProperties = classCompound
+          ? new Set(rule.classNames.flatMap(name => Object.keys(options.declarationsByClass?.get(name) || {})))
+          : null;
+        const withoutPosition = rule.selector.replace(/:nth-(?:last-)?(?:child|of-type)\([^()]+\)/gi, '');
+        // A normal positional variant must still yield to an authored
+        // important declaration covering all of those siblings.
+        const selectorPriority = withoutPosition !== rule.selector
+          ? importantBySelector.get(withoutPosition) : contextualMargins.get(rule.selector);
+        // A reset for every direct child also covers a narrower positional
+        // selector of a compound parent such as `.columns.wide > :nth-child(odd)`.
+        const parent = rule.selector.match(/^((?:\.[\w-]+)+)\s*>/)?.[1];
+        const priority = new Set(selectorPriority);
+        if (simpleClass && variantWidths.has(className)) priority.add('width');
+        if (classCompound) {
+          // A responsive modifier cannot gain priority over a covering
+          // declaration that was explicitly important in the source.
+          const classes = splitPixflowCssSelectorList(rule.selector).map(extractPixflowCssClassNames);
+          for (const name of classes[0]) {
+            if (!classes.every(group => group.includes(name))) continue;
+            for (const property of importantBaseClasses.get(name) || []) priority.add(property);
+          }
+        }
+        for (const name of extractPixflowCssClassNames(parent || '')) {
+          for (const property of importantChildDefaults.get(name) || []) priority.add(property);
+        }
+        // Preserve an explicit width priority on a qualified target unless a
+        // native base width still needs a responsive override.
+        const authoredPriority = importantQualifiedWidths.has(terminalClass) && !options.declarationsByClass?.get(terminalClass)?.width
+          ? new Set(['width', ...priority]) : priority;
+        // A native element edit has ID specificity. Rank mobile-first type
+        // classes above the generated base class without making a normal
+        // font-size or line-height impossible to override in the editor.
+        const responsiveType = simpleClass && mobileFirst && options.preserveSourceLayout
+          && (rule.declarations['font-size'] || rule.declarations['line-height']);
+        if (responsiveType) {
+          authoredPriority.add('font-size');
+          authoredPriority.add('line-height');
+        }
+        const authoredInlineSizing = simpleClass ? options.authoredInlineSizing?.get(className) : undefined;
+        // The editable page already carries ordered min-width placement rules.
+        // Duplicating the shorthand and longhands in individual Bricks class
+        // sheets lets the Class Manager's order change which grid lines win.
+        // The editable page also keeps the exact transform:none rule. Adding
+        // an important duplicate here would prevent authored inline animation.
+        const fallbackRule = options.preserveSourceLayout
+          ? { ...rule, declarations: Object.fromEntries(Object.entries(rule.declarations)
+            .filter(([property, value]) => !(mobileFirst && simpleClass && /^grid-(?:column|row)(?:-(?:start|end))?$/.test(property))
+              && !nativeResponsiveBoxMatches(relationship, matchedSuffixes, property, value)
+              // Equal-specificity column widths must keep the order they had
+              // in the row stylesheet across overlapping max-width rules.
+              && !(column && className === column[2] && classSet.has(column[1]) && /^(?:(?:min|max)-)?width$/.test(property))
+              && !(property === 'display' && options.responsiveStateDisplay?.has(rule.selector) && !CSS_IMPORTANT_SUFFIX.test(value))
+              && !(property === 'transform' && /^none$/i.test(firstString(value).replace(CSS_IMPORTANT_SUFFIX, ''))))) }
+          : rule;
+        const fallback = convertPixflowStageBCssRuleToRoot(fallbackRule, className, cssVariables, {
           preserveNativeDeclarations,
+          preserveSourceLayout: options.preserveSourceLayout,
+          authoredInlineSizing,
+          compoundBaseProperties,
+          idSpacing,
+          authoredPriority,
+          staticLayoutOverrides: staticLayoutOverrides.filter(item => item.base
+            ? item.base === rule.selector
+            : splitPixflowCssSelectorList(rule.selector).some(part => isPixflowStageBSimpleClassSelector(part, className))
+              && (!item.classes.length || item.classes.includes(className))),
         });
         if (!fallback) continue;
         // Bricks emits each global class in its own stylesheet and does not
@@ -6625,21 +11373,41 @@ function extractPixflowStageBResponsiveFallbackRulesByClass(cssText, classNames,
         // active breakpoint always wins, independent of Class Manager order.
         const minWidthMatch = condition.match(/min-width\s*:\s*(\d+(?:\.\d+)?)\s*(px|rem|em)?/i);
         const minWidthPx = minWidthMatch
-          ? Number(minWidthMatch[1]) * (/^(?:rem|em)$/i.test(firstString(minWidthMatch[2])) ? rootRemPx : 1)
+          ? Number(minWidthMatch[1]) * (/^(?:rem|em)$/i.test(firstString(minWidthMatch[2])) ? 16 : 1)
           : 0;
-        const specificityRank = preserveNativeDeclarations && Number.isFinite(minWidthPx) && minWidthPx > 0
-          ? Math.max(1, Math.min(8, Math.round(minWidthPx / 256)))
+        const breakpointRank = mobileFirst && Number.isFinite(minWidthPx) && minWidthPx > 0
+          ? options.preserveSourceLayout ? (minWidthTiers.get(minWidthPx) || 1) : Math.max(1, Math.min(8, Math.round(minWidthPx / 256)))
           : 1;
+        // An inline size becomes a native element control. Let it keep its
+        // source priority over normal class declarations while still beating
+        // native class defaults for other users of the responsive class.
+        const sizingRank = [...(authoredInlineSizing || [])].some(property => rule.declarations[property]) ? 3 : 1;
+        const specificityRank = Math.max(responsiveType ? breakpointRank + 2 : breakpointRank, sizingRank);
         const rankedFallback = specificityRank > 1
           ? fallback.replace('%root%', '%root%'.repeat(specificityRank))
           : fallback;
         const list = rulesByClass.get(className) || [];
-        list.push(`@media ${condition} { ${rankedFallback} }`);
+        const bounded = (rule.nestedMedia || []).reduceRight((css, query) => '@media ' + query + ' { ' + css + ' }', rankedFallback);
+        list.push('@media ' + condition + ' { ' + bounded + ' }');
         rulesByClass.set(className, list);
       }
     }
   }
   return rulesByClass;
+}
+
+function pixflowStageBContextualTagMargin(item) {
+  if (item.media || item.condition || !/^margin(?:-|$)/.test(item.property)) return '';
+  return item.selector.match(/^\.[\w-]+(?:\s+\.[\w-]+)*\s+([a-z][\w-]*\.[\w-]+)$/i)?.[1] || '';
+}
+
+function pixflowStageBPositionalMarginBase(item) {
+  return /^margin(?:-|$)/.test(item.property) ? pixflowStageBPositionalLayoutBase(item) : '';
+}
+
+function pixflowStageBPositionalLayoutBase(item) {
+  if (item.media || item.condition || !/^(?:margin|padding)(?:-|$)/.test(item.property)) return '';
+  return item.selector.match(/^((?:#[\w-]+\s+)?(?:[a-z][\w-]*)?\.[\w-]+(?:\s*>\s*|\s+)[a-z][\w-]*):(?:first-child|last-child|nth-child\(\d+\))$/i)?.[1] || '';
 }
 
 /**
@@ -6729,7 +11497,7 @@ function pixflowStageBSmallestBreakpointSuffix(breakpoints) {
   return firstString(normalized[normalized.length - 1]?.key, 'mobile_portrait');
 }
 
-function pixflowStageBResponsiveSuffixesForMediaCondition(condition, breakpointConfig = null) {
+function pixflowStageBResponsiveSuffixesForMediaCondition(condition, breakpointConfig = null, exact = false) {
   const maxWidths = [...String(condition || '').matchAll(/max-width\s*:\s*([0-9.]+)px/gi)]
     .map((match) => Number(match[1]))
     .filter((value) => Number.isFinite(value));
@@ -6739,6 +11507,11 @@ function pixflowStageBResponsiveSuffixesForMediaCondition(condition, breakpointC
   const breakpoints = Array.isArray(breakpointConfig) && breakpointConfig.length > 0
     ? breakpointConfig
     : normalizePixflowStageBBricksBreakpoints([]);
+  if (exact) {
+    const maxWidth = condition.match(/^\(\s*max-width\s*:\s*([\d.]+)px\s*\)$/i);
+    const index = maxWidth ? breakpoints.findIndex(item => Number(item.width) === Number(maxWidth[1])) : -1;
+    return index < 0 ? [] : breakpoints.slice(index).map(item => item.key);
+  }
   if (maxWidths.length === 0 && minWidths.length === 0) {
     return [];
   }
@@ -6861,16 +11634,30 @@ function applyPixflowStageBResponsiveSettings(settings, classNames, classInfo) {
           continue;
         }
         applyPixflowStageBResponsiveBaseDefault(settings, key);
-        settings[`${key}:${suffix}`] = value;
+        const responsiveKey = `${key}:${suffix}`;
+        // A later declaration may set only one side of a box, or one font
+        // property. Merge the control values in source order like the cascade.
+        const merged = { [key]: settings[responsiveKey] };
+        mergePixflowStageBSettings(merged, { [key]: value });
+        settings[responsiveKey] = merged[key];
       }
     }
   }
   return settings;
 }
 
+// Bricks' six-character node key is independent of the authored DOM ID.
+// Preserve common framework IDs verbatim. They need CSS escaping only when
+// interpolated into selectors, never in _cssId, DOM references or labels.
+function isPixflowEditableDomId(value) {
+  return typeof value === 'string' && /^[\p{L}\p{M}\p{N}_.:-]+$/u.test(value);
+}
+
 function buildPixflowStageBHtmlBricksAttributes(node, seed) {
   return (Array.isArray(node?.attrList) ? node.attrList : [])
-    .filter((attribute) => isPixflowStageBAllowedHtmlAttributeName(attribute.name))
+    .filter((attribute) => attribute.name === 'for'
+      ? node.tag === 'label' && isPixflowEditableDomId(attribute.value)
+      : isPixflowStageBAllowedHtmlAttributeName(attribute.name))
     .map((attribute) => {
       const value = firstString(attribute.value);
       const result = {
@@ -6956,11 +11743,19 @@ function applyPixflowStageBLinkMetadata(link, node) {
   return link;
 }
 
+// A root token may acquire several sides in another scope or media query.
+// Preserve the original var() in controls only when its arity is stable.
+const compoundBoxVariables = new WeakMap();
+function isPixflowSingleBoxSide(value) {
+  if (/^(?:[+-]?(?:\d*\.)?\d+(?:[a-z]+|%)?|auto)$/i.test(value)) return true;
+  return /^(?:clamp|calc|min|max)\(.+\)$/i.test(value) && splitPixflowCssValueList(value).length === 1;
+}
+
 function extractPixflowStageBCssVariables(rules) {
   const variables = new Map();
   for (const rule of Array.isArray(rules) ? rules : []) {
     const selectors = splitPixflowCssSelectorList(rule?.selector || '');
-    if (!selectors.some((selector) => selector.trim() === ':root')) {
+    if (!selectors.some((selector) => /^(?::root|html)$/i.test(selector.trim()))) {
       continue;
     }
     for (const [key, value] of Object.entries(objectValue(rule.declarations))) {
@@ -7018,7 +11813,18 @@ function resolvePixflowStageBFontFamilyTypography(value, options = {}) {
     ? options.availableFontFamilies
     : new Set();
   const resolved = resolvePixflowStageBCssVariableExpression(value, cssVariables);
-  const sourceFamilies = splitPixflowCssCommaList(resolved);
+  const sourceFamilies = splitPixflowCssCommaList(resolved).flatMap(family =>
+    splitPixflowCssCommaList(resolvePixflowStageBCssVariableExpression(family, cssVariables)));
+  if (options.preserveAuthoredFontStack) {
+    const families = splitStageBFontFamilyStack(sourceFamilies.join(', '));
+    const preferred = families.findIndex(name => isStageBSystemFontFamily(name)
+      || availableFontFamilies.has(normalizeStageBFontFamilyId(name))
+      || availableFontFamilies.has(name.toLowerCase()));
+    if (preferred >= 0) {
+      const fallback = buildPixflowStageBBricksFontFallbackValue(families.slice(preferred + 1));
+      return { 'font-family': families[preferred], ...(fallback ? { fallback } : {}) };
+    }
+  }
   const firstFamily = sourceFamilies[0] || resolved;
   const family = firstFamily
     .replace(/^["']|["']$/g, '')
@@ -7063,8 +11869,8 @@ function resolvePixflowStageBFontFamilyTypography(value, options = {}) {
   };
 }
 
-function buildPixflowStageBFontMappingOptions(fontSystem) {
-  const availableFontFamilies = new Set();
+function buildPixflowStageBFontMappingOptions(fontSystem, localFontFamilies = []) {
+  const availableFontFamilies = new Set(stringArrayFromUnknown(localFontFamilies).map(name => name.toLowerCase()));
   for (const font of arrayValue(objectValue(fontSystem).fonts)) {
     const family = firstString(font?.family);
     const familyId = firstString(font?.familyId, font?.family_id);
@@ -7160,6 +11966,7 @@ function normalizePixflowStageBTagSelector(selector) {
 function pickPixflowStageBInheritedTextDeclarations(declarations) {
   const allowed = new Set([
     'color',
+    'font',
     'font-family',
     'font-size',
     'font-weight',
@@ -7316,7 +12123,7 @@ function isPixflowStageBFontSizeToken(value) {
   return /^-?(?:\d+|\d*\.\d+)(?:px|em|rem|%|vw|vh|vmin|vmax|ch|ex|cap|ic|lh|rlh)$/i.test(source);
 }
 
-function parsePixflowStageBFontShorthand(value, options = {}) {
+function splitPixflowStageBFontShorthand(value) {
   const tokens = splitPixflowCssValueList(firstString(value));
   if (tokens.length < 2) return {};
 
@@ -7342,8 +12149,14 @@ function parsePixflowStageBFontShorthand(value, options = {}) {
     familyIndex += 1;
   }
 
+  return { fontSize, lineHeight, modifiers: tokens.slice(0, sizeIndex), family: tokens.slice(familyIndex).join(' ').trim() };
+}
+
+function parsePixflowStageBFontShorthand(value, options = {}) {
+  const { fontSize, lineHeight, modifiers, family } = splitPixflowStageBFontShorthand(value);
+  if (!fontSize) return {};
   const typography = { 'font-size': fontSize };
-  for (const token of tokens.slice(0, sizeIndex)) {
+  for (const token of modifiers) {
     if (/^(?:[1-9]00|1000|bold|bolder|lighter)$/i.test(token)) {
       typography['font-weight'] = token;
     } else if (/^(?:italic|oblique)$/i.test(token)) {
@@ -7354,11 +12167,11 @@ function parsePixflowStageBFontShorthand(value, options = {}) {
     typography['line-height'] = lineHeight;
   }
 
-  const familyValue = tokens.slice(familyIndex).join(' ').trim();
-  if (familyValue) {
-    Object.assign(typography, resolvePixflowStageBFontFamilyTypography(familyValue, {
+  if (family) {
+    Object.assign(typography, resolvePixflowStageBFontFamilyTypography(family, {
       cssVariables: options.cssVariables,
       availableFontFamilies: options.availableFontFamilies,
+      preserveAuthoredFontStack: options.preserveAuthoredFontStack,
     }));
   }
   return typography;
@@ -7393,11 +12206,12 @@ function parsePixflowStageBTransform(value) {
   const result = {};
   const assign = (name, raw) => {
     if (!name || !raw || Object.prototype.hasOwnProperty.call(result, name)) return false;
+    if (/^(?:rotate[XYZ]|skew[XY])$/.test(name) && !/^[+-]?\d+(?:\.0+)?(?:deg)?$/i.test(raw)) return false;
     result[name] = /^(?:rotate[XYZ]|skew[XY])$/.test(name) ? raw.replace(/deg$/i, '') : raw;
     return true;
   };
   let cursor = 0;
-  const pattern = /([A-Za-z][A-Za-z0-9]*)\(([^()]*)\)/g;
+  const pattern = /([A-Za-z][A-Za-z0-9]*)\(((?:[^()]|\([^()]*\))*)\)/g;
   let match;
   while ((match = pattern.exec(source)) !== null) {
     if (source.slice(cursor, match.index).trim()) return null;
@@ -7407,6 +12221,16 @@ function parsePixflowStageBTransform(value) {
     const directName = directNames.get(sourceName);
     if (directName) {
       if (splitPixflowCssCommaList(raw).length !== 1 || !assign(directName, raw)) return null;
+    } else if (sourceName === 'translate3d') {
+      // Animation libraries often leave a zero-depth transform in HTML.
+      // Keep its stacking context, but never discard genuine perspective.
+      const axes = splitPixflowCssCommaList(raw);
+      const zero = /^[-+]?0+(?:\.0+)?(?:px|em|rem|vh|vw)?$/i;
+      if (axes.length !== 3 || !zero.test(axes[2])) return null;
+      for (const [index, key] of ['translateX', 'translateY'].entries()) {
+        if (zero.test(axes[index]) && Object.hasOwn(result, key)) continue;
+        if (!assign(key, axes[index])) return null;
+      }
     } else if (sourceName === 'translate' || sourceName === 'scale' || sourceName === 'skew') {
       const parts = splitPixflowCssCommaList(raw);
       if (parts.length < 1 || parts.length > 2) return null;
@@ -7450,7 +12274,7 @@ function parsePixflowStageBCssFilters(value) {
   if (parts.length === 0) return null;
   const percentageFilters = new Set(['brightness', 'contrast', 'invert', 'opacity', 'saturate', 'sepia']);
   for (const part of parts) {
-    const match = firstString(part).match(/^([a-z-]+)\(\s*([^()]*)\s*\)$/i);
+    const match = firstString(part).match(/^([a-z-]+)\(\s*([\s\S]*)\s*\)$/i);
     if (!match) return null;
     const type = match[1].toLowerCase();
     const raw = firstString(match[2]);
@@ -7466,6 +12290,17 @@ function parsePixflowStageBCssFilters(value) {
       if (!percentage) return null;
       const numeric = Number(percentage[1]);
       result[type] = String(percentage[2] ? numeric : numeric * 100);
+      continue;
+    }
+    if (type === 'grayscale' && /^(?:\d+(?:\.\d+)?|\.\d+)%?$/.test(raw)) {
+      result[type] = raw;
+      continue;
+    }
+    if (type === 'drop-shadow') {
+      const shadow = parsePixflowStageBShadow(raw);
+      if (!shadow) return null;
+      const { offsetX, offsetY, blur } = shadow.values;
+      result[type] = { values: { offsetX, offsetY, blur }, color: shadow.color };
       continue;
     }
     if (type === 'hue-rotate') {
@@ -7531,9 +12366,14 @@ function parsePixflowStageBBackgroundSize(value) {
 function parsePixflowStageBBackgroundImage(value) {
   const gradient = parsePixflowStageBNativeGradientBackground(value);
   if (gradient) return gradient;
-  const match = firstString(value).match(/^url\(\s*(['"]?)(.*?)\1\s*\)$/i);
-  if (!match || !firstString(match[2])) return null;
-  return { _background: { image: { url: match[2] } } };
+  if (!isPixflowStageBSingleBackgroundLayerValue(value)) return null;
+  const match = firstString(value).match(/^url\(\s*(?:"([^"]+)"|'([^']+)'|([^"'\s()]+))\s*\)(?:\s+(.+))?$/i);
+  if (!match || (match[4] && !isPixflowCssColorValue(match[4]))) return null;
+  const url = firstString(match[1], match[2], match[3]);
+  // Bricks runs native background URLs through WordPress URL sanitization,
+  // which drops embedded images. Keep these in the existing CSS fallback.
+  if (!url || /^data:image\//i.test(url)) return null;
+  return { _background: { image: { url }, ...(match[4] ? { color: { raw: match[4] } } : {}) } };
 }
 
 function isPixflowStageBSingleBackgroundLayerValue(value) {
@@ -7668,6 +12508,19 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
   for (const [property, value] of Object.entries(source)) {
     const key = property.toLowerCase();
     if (!value || key.startsWith('--')) continue;
+    // Bricks treats typography values as data, so an authored priority must
+    // stay on its CSS declaration and never become part of a font family.
+    if (options.preserveAuthoredFontStack && /^(?:font|font-family)$/.test(key)
+      && /!\s*important\s*$/i.test(value)) continue;
+    // A custom property in a shorthand can expand to several sides at
+    // computed-value time. Repeating that token in each longhand is invalid.
+    if (options.preserveSourceLayout && /^(?:margin|padding|scroll-margin)(?:-(?:block|inline))?$/.test(key)
+      && splitPixflowCssValueList(value).some(part => {
+        if (!/^var\(/i.test(part)) return false;
+        const name = part.match(/^var\((--[\w-]+)\)$/i)?.[1];
+        const resolved = firstString(name && cssVariables.get(name));
+        return compoundBoxVariables.get(cssVariables)?.has(name) || !isPixflowSingleBoxSide(resolved);
+      })) continue;
     const compatibilityContext = objectValue(options.compatibilityContext).schema
       ? objectValue(options.compatibilityContext)
       : resolvePixflowBricksCompatibilityContext({});
@@ -7709,14 +12562,14 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
         settings._alignItems = pair.align;
         settings._justifyContent = pair.justify;
       } else {
-        settings._display = firstString(settings._display, 'grid');
+        if (!options.preserveSourceLayout) settings._display = firstString(settings._display, 'grid');
         settings._alignItemsGrid = pair.align;
         settings._justifyItemsGrid = pair.justify;
       }
     }
     else if (key === 'place-content') {
       const pair = parsePixflowCssPlacePairValue(value);
-      settings._display = firstString(settings._display, 'grid');
+      if (!options.preserveSourceLayout) settings._display = firstString(settings._display, 'grid');
       settings._alignContentGrid = pair.align;
       settings._justifyContentGrid = pair.justify;
     }
@@ -7775,8 +12628,10 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
     else if (['top', 'right', 'bottom', 'left'].includes(key)) settings[`_${key}`] = value;
     else if (key === 'z-index') settings._zIndex = value;
     else if (key === 'translate') {
-      const translate = parsePixflowStageBIndividualTranslate(value);
-      if (translate) settings._transform = { ...objectValue(settings._transform), ...translate };
+      if (!options.preserveSourceLayout || !source.transform) {
+        const translate = parsePixflowStageBIndividualTranslate(value);
+        if (translate) settings._transform = { ...objectValue(settings._transform), ...translate };
+      }
     }
     else if (key === 'transform') {
       const transform = parsePixflowStageBTransform(value);
@@ -7801,12 +12656,14 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
       Object.assign(typography, parsePixflowStageBFontShorthand(value, {
         cssVariables,
         availableFontFamilies: options.availableFontFamilies,
+        preserveAuthoredFontStack: options.preserveAuthoredFontStack,
       }));
     }
     else if (key === 'font-family') {
       const fontTypography = resolvePixflowStageBFontFamilyTypography(value, {
         cssVariables,
         availableFontFamilies: options.availableFontFamilies,
+        preserveAuthoredFontStack: options.preserveAuthoredFontStack,
       });
       if (fontTypography['font-family']) {
         Object.assign(typography, fontTypography);
@@ -7832,8 +12689,18 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
     else if (key === 'background') {
       const resolvedValue = resolvePixflowStageBCssVariableExpression(value, cssVariables);
       const gradient = parsePixflowStageBNativeGradientBackground(resolvedValue);
-      if (gradient) Object.assign(settings, gradient);
-      else if (isPixflowCssColorValue(resolvedValue)) settings._background = { ...objectValue(settings._background), color: { raw: resolvedValue } };
+      if (gradient) {
+        settings._gradient = gradient._gradient;
+        // The shorthand resets the colour even when a class sets one.
+        settings._background = {
+          ...objectValue(settings._background),
+          color: gradient._background?.color ?? { raw: 'transparent' },
+        };
+      }
+      else if (isPixflowCssColorValue(resolvedValue)) {
+        const color = options.preserveSourceLayout && isPixflowCssColorValue(value) ? value : resolvedValue;
+        settings._background = { ...objectValue(settings._background), color: { raw: color } };
+      }
       else {
         const backgroundImage = parsePixflowStageBBackgroundImage(resolvedValue);
         if (backgroundImage?._background) settings._background = { ...objectValue(settings._background), ...backgroundImage._background };
@@ -7867,9 +12734,16 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
     }
     else if (key === 'border') Object.assign(border, parsePixflowCssBorderValue(value));
     else if (/^border-(?:top|right|bottom|left)$/.test(key)) {
-      Object.assign(border, parsePixflowCssBorderSideValue(value, key.replace('border-', '')));
+      const side = parsePixflowCssBorderSideValue(value, key.replace('border-', ''));
+      if (side.width && side.style === border.style && side.color?.raw === border.color?.raw) {
+        side.width = { ...objectValue(border.width), ...side.width };
+      }
+      Object.assign(border, side);
     }
-    else if (key === 'border-width') border.width = buildPixflowCssBorderSideBox(value);
+    else if (key === 'border-width') {
+      border.width = Object.fromEntries(Object.entries(parsePixflowCssBoxValue(value))
+        .map(([edge, size]) => [edge, normalizePixflowCssBorderWidthValue(size)]));
+    }
     else if (key === 'border-style') border.style = value;
     else if (key === 'border-color' && isPixflowCssColorValue(value)) border.color = { raw: value };
     else if (/^border-(?:top|right|bottom|left)-width$/.test(key)) {
@@ -7918,10 +12792,10 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
     delete settings._alignItems;
     delete settings._justifyContent;
   }
-  if ((settings._direction || settings._flexDirection || settings._flexWrap) && !settings._display) {
+  if (!options.preserveSourceLayout && (settings._direction || settings._flexDirection || settings._flexWrap) && !settings._display) {
     settings._display = 'flex';
   }
-  if (['flex', 'inline-flex'].includes(firstString(settings._display).toLowerCase())) {
+  if (!options.preserveSourceLayout && ['flex', 'inline-flex'].includes(firstString(settings._display).toLowerCase())) {
     // Bricks' editor defaults are not the browser's flex defaults in every
     // context. Preserve the Stage A computed baseline explicitly so a later
     // responsive value also has a dependable base control to inherit from.
@@ -7930,10 +12804,10 @@ function mapPixflowCssDeclarationsToBricksSettings(declarations, options = {}) {
     if (!settings._justifyContent) settings._justifyContent = 'flex-start';
     if (!settings._alignItems) settings._alignItems = 'stretch';
   }
-  if (settings._gridTemplateColumns && !settings._display) {
+  if (!options.preserveSourceLayout && settings._gridTemplateColumns && !settings._display) {
     settings._display = 'grid';
   }
-  if (options.deriveResponsive !== false && settings._gridTemplateColumns && stageBGridColumnCountHint(settings._gridTemplateColumns) > 1) {
+  if (!options.preserveSourceLayout && options.deriveResponsive !== false && settings._gridTemplateColumns && stageBGridColumnCountHint(settings._gridTemplateColumns) > 1) {
     const fallbackSuffix = firstString(options.responsiveFallbackSuffix, 'mobile_portrait');
     const fallbackKey = `_gridTemplateColumns:${fallbackSuffix}`;
     if (!settings[fallbackKey]) {
@@ -7988,8 +12862,8 @@ function createPixflowStageBClassNamePlanner(options = {}) {
       // Reusing it a second time emits duplicate Class Manager entries with
       // the same id. Once a public name has been claimed in this handoff,
       // force the later source class through the normal conflict suffix.
-      if (!emittedLowerNames.has(finalName.toLowerCase())
-        && isPixflowStageBCompatibleExistingGlobalClass(existingClass, settings)) {
+      if (details.allowExistingReuse !== false && !emittedLowerNames.has(finalName.toLowerCase())
+        && isPixflowStageBCompatibleExistingGlobalClass(existingClass, settings, details.selectors)) {
         status = 'reused-compatible';
         reason = existingClass.settingsEmpty ? 'existing-empty-class' : 'same-settings-hash';
         emittedLowerNames.add(finalName.toLowerCase());
@@ -8091,11 +12965,13 @@ function normalizePixflowStageBExistingGlobalClasses(value) {
       return null;
     }
     const settings = objectValue(object.settings);
+    const selectors = arrayValue(object.selectors);
     const hasSettings = Object.keys(settings).length > 0;
     return {
       id,
       name,
       settings,
+      selectors,
       // A compact WordPress compatibility index intentionally omits settings
       // bodies. Honour its explicit non-empty bit instead of interpreting an
       // absent body as an empty class and reusing an incompatible Class
@@ -8228,8 +13104,11 @@ function sanitizePixflowStageBClassPublicName(value, fallback = 'pf-stage-b-clas
   return input || fallback;
 }
 
-function isPixflowStageBCompatibleExistingGlobalClass(existingClass, settings) {
+function isPixflowStageBCompatibleExistingGlobalClass(existingClass, settings, incomingSelectors = []) {
   if (!existingClass) {
+    return false;
+  }
+  if (stablePixflowStageBJsonStringify(existingClass.selectors) !== stablePixflowStageBJsonStringify(incomingSelectors)) {
     return false;
   }
   if (existingClass.settingsEmpty) {
@@ -8461,7 +13340,9 @@ function isPixflowStageBHeaderAuxiliaryNode(node) {
     pixflowStageBAttr(node, 'id'),
     ...pixflowStageBHtmlClassList(node),
   ].join(' ').toLowerCase();
-  return /\b(topbar|announcement|preheader|utility-bar|header-bar)\b/.test(haystack);
+  return /\b(topbar|announcement|preheader|utility-bar|header-bar)\b/.test(haystack)
+    || (node.tag === 'div' && pixflowStageBHtmlClassList(node).includes('ann')
+      && !flattenPixflowHtmlElements(node).some(child => ['nav', 'main', 'section'].includes(child.tag)));
 }
 
 function pixflowStageBAttr(node, name) {
@@ -8524,13 +13405,53 @@ function hasPixflowStageBElementChildren(node) {
 
 function isPixflowStageBInlineTextParentNode(node) {
   const tag = firstString(node?.tag).toLowerCase();
+  if (/^h[1-6]$/.test(tag)) return true;
+  if (tag === 'li' && node.children.some(child => child.type === 'element')
+    && node.children.every(child => child.type === 'text'
+      || /^(?:a|abbr|b|br|cite|code|del|em|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|time|u|var)$/.test(child.tag))) return true;
   if (tag === 'p' && pixflowStageBNodeHasDescendantInteractiveContent(node)) {
     return true;
   }
-  if (['a', 'span', 'small', 'b', 'strong', 'em', 'i', 'u', 'code'].includes(tag)) {
+  if (['a', 'button', 'span', 'small', 'b', 'strong', 'em', 'i', 'u', 'code'].includes(tag)) {
     return true;
   }
   return firstString(node?.customTag).toLowerCase() === 'span';
+}
+
+function findPixflowStageBAdjacentInlineBoundaries(node, context) {
+  const parent = node.parent;
+  if (!['div', 'p', 'section', 'article', 'aside', 'header', 'footer', 'main', 'nav', 'figure', 'li'].includes(parent?.tag)
+    || !hasPixflowStageBElementChildren(parent)) return null;
+  const { display } = resolvePixflowStageBNodeLayoutDeclaration(parent, context);
+  if (/^(?:inline-)?(?:flex|grid)$/.test(display)) return null;
+  const index = parent.children.indexOf(node);
+  if (index === -1) return null;
+  const isInline = (sibling) => {
+    if (sibling?.type === 'text') return Boolean(normalizeWhitespace(sibling.text));
+    if (sibling?.type !== 'element') return false;
+    const { display: siblingDisplay } = resolvePixflowStageBNodeLayoutDeclaration(sibling, context);
+    const snapshot = context.plan.sourceEvidence?.renderedSnapshot;
+    if (snapshot?.captureMode === 'script-disabled-import') {
+      // Contextual selectors can make a normally block element participate
+      // in the inline flow. Keep the authored space when the browser saw it.
+      const sourceId = pixflowStageBAttr(sibling, 'data-pf-source-id');
+      if (arrayValue(snapshot.nodesBySourceId?.[sourceId]).some(item => /^inline(?:-|$)/.test(item.styles?.display))) return true;
+    }
+    return siblingDisplay
+      ? /^inline(?:-|$)/.test(siblingDisplay)
+      : ['a', 'b', 'strong', 'i', 'em', 'span', 'small', 'code', 'u', 'sub', 'sup', 'mark', 'svg', 'img'].includes(sibling.tag);
+  };
+  return {
+    before: isInline(parent.children[index - 1]),
+    after: isInline(parent.children[index + 1]),
+  };
+}
+
+function isPixflowStageBListItemGap(node) {
+  const parent = node.parent;
+  if (!['ul', 'ol', 'menu'].includes(parent?.tag)) return false;
+  const index = parent.children.indexOf(node);
+  return parent.children[index - 1]?.tag === 'li' && parent.children[index + 1]?.tag === 'li';
 }
 
 function isPixflowStageBInlineProseChildNode(node) {
@@ -8609,17 +13530,53 @@ function isPixflowStageBEmptyDecorativeInlineNode(node) {
   return true;
 }
 
+function collectPixflowStageBRuntimeImageContainers(scriptCode) {
+  const queries = new Map();
+  for (const [, variable, receiver, , selector] of scriptCode.matchAll(
+    /\b(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\.querySelector\(\s*(['"])([^'"]+)\3\s*\)/g,
+  )) {
+    queries.set(variable, { receiver, selector });
+  }
+  const containers = new Set();
+  for (const [, variable] of scriptCode.matchAll(/\b([\w$]+)\.src\s*=(?!=)/g)) {
+    const query = queries.get(variable);
+    if (!query) continue;
+    const selector = query.receiver === 'document'
+      ? query.selector.match(/^([.#][\w-]+)\s+img$/)?.[1]
+      : query.selector === 'img' && queries.get(query.receiver)?.receiver === 'document'
+        ? queries.get(query.receiver).selector
+        : '';
+    if (/^[.#][\w-]+$/.test(selector || '')) containers.add(selector);
+  }
+  return containers;
+}
+
+function isPixflowStageBScriptPopulatedImage(node, context) {
+  if (node.tag !== 'img' || pixflowStageBImageSource(node)) {
+    return false;
+  }
+  if (context.classInfo.runtimeElementIds?.has(pixflowStageBAttr(node, 'id'))) return true;
+  const containers = context.classInfo.runtimeImageContainers;
+  if (!containers?.size) return false;
+  for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+    if (containers.has('#' + pixflowStageBAttr(ancestor, 'id'))
+      || pixflowStageBHtmlClassList(ancestor).some(name => containers.has('.' + name))) return true;
+  }
+  return false;
+}
+
+function pixflowStageBImageSource(node) {
+  const sourceSet = firstString(pixflowStageBAttr(node, 'srcset'), pixflowStageBAttr(node, 'data-srcset'));
+  const firstCandidate = sourceSet.match(/^\s*(\S+)/)?.[1]?.replace(/,+$/, '');
+  return firstString(pixflowStageBAttr(node, 'src'), pixflowStageBAttr(node, 'data-src'),
+    firstCandidate, pixflowStageBAttr(node, 'data-img'));
+}
+
 function isPixflowStageBEmptyRuntimeImageNode(node) {
   if (firstString(node?.tag).toLowerCase() !== 'img') {
     return false;
   }
-  const src = firstString(
-    pixflowStageBAttr(node, 'src'),
-    pixflowStageBAttr(node, 'data-img'),
-    pixflowStageBAttr(node, 'data-src'),
-    pixflowStageBAttr(node, 'srcset'),
-  );
-  if (src) {
+  if (pixflowStageBImageSource(node)) {
     return false;
   }
   const haystack = [
@@ -8646,6 +13603,32 @@ function isPixflowStageBIncidentalNonVisualNode(node) {
     || firstString(pixflowStageBAttr(node, 'aria-hidden')).toLowerCase() === 'true'
     || (Number.isFinite(width) && Number.isFinite(height) && width <= 1 && height <= 1)
     || /(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0|clip\s*:|position\s*:\s*absolute[^;]*\bleft\s*:\s*-?\d{3,}px)/i.test(style);
+}
+
+function isPixflowEditableLiteralSvg(node, plan) {
+  if (node.tag !== 'svg' || !isPixflowEditableHtmlImport(plan)) return false;
+  // Empty scoping attributes on paths have no active behaviour. Ignore
+  // them only for classifying the glyph, retaining them in the SVG control.
+  const shapes = pixflowStageBNodeInnerHtml(node)
+    .replace(/\sdata-v-[a-z0-9_-]{1,64}=(?:""|'')(?=[\s/>])/gi, '')
+    .replace(/\s(?:class="[\w -]*"|pathlength="[\d.]+")(?=[\s/>])/gi, '');
+  return isPixflowLiteralSvgGlyph('<svg>' + shapes + '</svg>', true);
+}
+
+// Match Lucide's exported aliases without changing authored class hooks.
+// CheckCircle has the extended tick. CircleCheck is a different glyph.
+function pixflowLucideCatalogId(name) {
+  switch (name) {
+    case 'check-circle': return 'circle-check-big';
+    case 'home': return 'house';
+    case 'mic-2': return 'mic-vocal';
+    default: return name;
+  }
+}
+
+function pixflowStageBNamedLucideIcon(node) {
+  const name = node?.tag === 'i' ? pixflowStageBAttr(node, 'data-lucide') : '';
+  return /^[a-z][a-z0-9-]*$/.test(name) ? name : '';
 }
 
 function isPixflowStageBArtworkSvgNode(node) {
@@ -8688,7 +13671,7 @@ function isPixflowStageBArtworkSvgNode(node) {
   // Pixflow-owned: complex or explicitly marked SVGs are distinct artwork and
   // remain in Bricks' native SVG element. Compact icon-like SVGs take the
   // Pixflow icon-set path so the payload never carries raw SVG icon markup.
-  return graphicNodeCount > 0;
+  return hasArtworkPrimitive || graphicNodeCount > 0;
 }
 
 function pixflowStageBNodeOuterHtml(node) {
@@ -8760,6 +13743,10 @@ function pixflowStageBSourceButtonOwnsVisualStyle(node, context = {}) {
 }
 
 function applyPixflowStageBNativeButtonSettings(settings, node, options = {}) {
+  // Editable imports take their appearance from the authored CSS. A preset
+  // inferred from a class name would introduce paint or spacing the source
+  // may have intentionally omitted.
+  if (isPixflowEditableHtmlImport(options.context?.plan)) return;
   // Pixflow-owned: Bricks handoff keeps source classes for fidelity, but routine
   // button variants and sizes must use native Bricks controls first so Theme
   // Styles can own editable defaults.
@@ -9041,6 +14028,51 @@ function buildPixflowStageBDescendantClassStyleMap(rules, cssVariables = new Map
   return byKey;
 }
 
+function projectPixflowLandmarkClassDimensions(rule, options) {
+  const original = firstString(rule.selector);
+  const match = /^(header|footer|nav|aside|article|section)\s+(\S+)$/.exec(original);
+  if (!match) return null;
+  const [name] = extractPixflowCssClassNames(match[2]);
+  if (!name || match[2] !== '.' + encodePixflowCssIdentifier(name)) return null;
+  const native = {};
+  const fallback = {};
+  for (const [property, value] of Object.entries(rule.declarations)) {
+    const dimension = /^(?:(?:min-|max-)?(?:width|height)|(?:margin|padding)(?:-(?:top|right|bottom|left))?)$/.test(property);
+    const canConvert = dimension && isPixflowStageBMappableCssDeclaration(property, value, options.cssVariables);
+    (canConvert ? native : fallback)[property] = value;
+  }
+  if (!Object.keys(native).length) return null;
+  const settings = mapPixflowCssDeclarationsToBricksSettings(native, { ...options, deriveResponsive: false });
+  if (!Object.keys(settings).length || settings._cssCustom) return null;
+  return {
+    name,
+    original,
+    selector: `${match[2]}:is(${match[1]} *)`,
+    settings,
+    fallback: { ...rule, declarations: fallback },
+  };
+}
+
+function pixflowDescendantFallbackRule(rule, cssVariables) {
+  const selectors = splitPixflowCssSelectorList(rule.selector || '');
+  if (!selectors.some((selector) => matchPixflowStageBSimpleDescendantClassSelector(selector)
+      || matchPixflowStageBSimpleDescendantElementSelector(selector)
+      || matchPixflowStageBSimpleStructuralClassSelector(selector))) return rule;
+  const fallback = {};
+  for (const [property, value] of Object.entries(objectValue(rule.declarations))) {
+    const single = { ...rule, declarations: { [property]: value } };
+    const native = !CSS_IMPORTANT_SUFFIX.test(value) && (
+      isPixflowStageBFullyMappableDescendantClassRule(single, cssVariables)
+      || isPixflowStageBFullyMappableDescendantElementRule(single, cssVariables)
+      || isPixflowStageBFullyMappableMixedSimpleDescendantElementRule(single, cssVariables)
+      || isPixflowStageBFullyMappableStructuralClassRule(single, cssVariables)
+      || isPixflowStageBFullyMappableMixedSimpleStructuralClassRule(single, cssVariables)
+    );
+    if (!native) fallback[property] = value;
+  }
+  return Object.keys(fallback).length ? { ...rule, declarations: fallback } : null;
+}
+
 function isPixflowStageBFullyMappableDescendantClassRule(rule, cssVariables = new Map()) {
   const selectors = splitPixflowCssSelectorList(rule?.selector || '');
   if (selectors.length === 0 || !selectors.every((selector) => matchPixflowStageBSimpleDescendantClassSelector(selector))) {
@@ -9061,15 +14093,16 @@ function buildPixflowStageBDescendantClassStyleKey(ancestorClass, descendantClas
 
 function pixflowStageBSimpleClassSelectorPattern(className, suffix = '') {
   const escapedClassName = escapeRegExp(encodePixflowCssIdentifier(className));
-  return new RegExp(`^(?:[a-z][a-z0-9-]*\\s*)?\\.${escapedClassName}${suffix}$`, 'i');
+  return new RegExp(`^(?:[a-z][a-z0-9-]*)?\\.${escapedClassName}${suffix}$`, 'i');
 }
 
-function buildPixflowStageBClassStateSettings(rule, className, cssVariables = new Map()) {
+function buildPixflowStageBClassStateSettings(rule, className, cssVariables = new Map(), options = {}) {
   const states = pixflowStageBSimpleClassStatesForSelector(rule?.selector, className);
   if (states.length === 0) {
     return {};
   }
   const mapped = mapPixflowCssDeclarationsToBricksSettings(rule?.declarations, {
+    ...options,
     deriveResponsive: false,
     cssVariables,
   });
@@ -9136,7 +14169,7 @@ function buildPixflowStageBStructuralClassStyleMap(rules, cssVariables = new Map
       ));
       if (Object.keys(settings).length === 0) continue;
       const key = `${match.sourceClass}|${match.structuralPseudo}`;
-      const current = byKey.get(key) || { ...match, settings: {} };
+      const current = byKey.get(key) || { ...match, authoredSelector: selector, settings: {} };
       mergePixflowStageBSettings(current.settings, settings);
       byKey.set(key, current);
     }
@@ -9234,7 +14267,9 @@ function buildPixflowStageBDescendantElementStyleMap(rules, cssVariables = new M
         excludedClass: match.excludedClass,
         state: match.state,
         settings: {},
+        authoredSelectors: new Set(),
       };
+      current.authoredSelectors.add(normalizeWhitespace(selector).trim());
       mergePixflowStageBSettings(current.settings, settings);
       byKey.set(key, current);
     }
@@ -9244,7 +14279,8 @@ function buildPixflowStageBDescendantElementStyleMap(rules, cssVariables = new M
 
 function applyPixflowStageBDescendantInheritedFontFamily(tag, declarations, options = {}) {
   const normalizedTag = firstString(tag).toLowerCase();
-  if (!/^h[1-6]$/.test(normalizedTag) || firstString(declarations?.['font-family'])) {
+  if (!/^h[1-6]$/.test(normalizedTag) || firstString(declarations?.['font-family'])
+    || splitPixflowStageBFontShorthand(declarations?.font).family) {
     return;
   }
   const tagDeclarationsByTag = options?.tagDeclarationsByTag instanceof Map ? options.tagDeclarationsByTag : new Map();
@@ -9299,6 +14335,12 @@ function filterPixflowStageBDescendantElementDeclarations(tag, declarations) {
     for (const [property, value] of Object.entries(objectValue(declarations))) {
       const key = String(property || '').toLowerCase();
       if ([
+        'overflow',
+        'margin',
+        'margin-top',
+        'margin-right',
+        'margin-bottom',
+        'margin-left',
         'display',
         'flex',
         'flex-grow',
@@ -9323,6 +14365,13 @@ function filterPixflowStageBDescendantElementDeclarations(tag, declarations) {
       const key = String(property || '').toLowerCase();
       if ([
         'display',
+        'position',
+        'inset',
+        'top',
+        'right',
+        'bottom',
+        'left',
+        'z-index',
         'flex',
         'flex-grow',
         'flex-shrink',
@@ -9442,7 +14491,7 @@ function isPixflowStageBSimpleDescendantElementSelectorForClass(selector, classN
 }
 
 function isPixflowStageBDescendantElementStyleTag(tag) {
-  return /^(?:div|h[1-6]|p|blockquote|label|span|small|strong|b|em|a|button|input|select|textarea|img|video|svg|figure|figcaption|li|ul|ol)$/.test(firstString(tag).toLowerCase());
+  return /^(?:div|h[1-6]|p|q|blockquote|label|span|small|strong|b|em|a|button|input|select|textarea|img|video|svg|figure|figcaption|li|ul|ol)$/.test(firstString(tag).toLowerCase());
 }
 
 function buildPixflowStageBDescendantElementStyleKey(ancestorClass, tag, structuralPseudo = '', excludedClass = '', state = '', requiredAncestorClass = '') {
@@ -9451,6 +14500,193 @@ function buildPixflowStageBDescendantElementStyleKey(ancestorClass, tag, structu
   const stateName = firstString(state).toLowerCase();
   const relation = [firstString(requiredAncestorClass), firstString(ancestorClass)].filter(Boolean).join('>>');
   return `${relation}|${firstString(tag).toLowerCase()}${pseudo ? `:${pseudo}` : ''}${excluded ? `:not(.${excluded})` : ''}${stateName ? `:${stateName}` : ''}`;
+}
+
+// Element controls render at ID specificity. Keep a relationship class when another
+// source selector could change the same property on this node (including on hover).
+function descendantControlMayCompete(selector, node, mutableClasses) {
+  if (/^:host(?:$|[\s(.#:>])/.test(selector)) return false;
+  if (/::[\w-]+/.test(selector)) return false;
+  // An escaped utility identifier is still a single class. Require an
+  // exact round trip before treating CSS punctuation as part of its name.
+  if (selector.startsWith('.') && selector.includes('\\')) {
+    const [name] = extractPixflowCssClassNames(selector);
+    if (name && selector === '.' + encodePixflowCssIdentifier(name)) {
+      return pixflowStageBHtmlClassList(node).includes(name) || !!mutableClasses?.has(name);
+    }
+  }
+  if (/[+~(\\]/.test(selector)) return true;
+  const segments = selector.trim().replace(/\s*>\s*/g, '>').split(/(>|\s+)/).filter(Boolean);
+  function couldMatch(segment, source) {
+    const tag = segment.match(/^[a-z][\w-]*/i)?.[0];
+    const id = segment.match(/#([\w-]+)/)?.[1];
+    const classes = pixflowStageBHtmlClassList(source);
+    return (!tag || tag.toLowerCase() === source.tag)
+      && (!id || id === pixflowStageBAttr(source, 'id'))
+      && [...segment.matchAll(/\.([\w-]+)/g)].every(match => classes.includes(match[1]) || mutableClasses?.has(match[1]));
+  }
+  if (!segments.length || !couldMatch(segments.pop(), node)) return false;
+  let ancestor = node.parent;
+  while (segments.length) {
+    const combinator = segments.pop();
+    const segment = segments.pop();
+    if (!segment) return false;
+    if (combinator === '>') {
+      if (!ancestor || !couldMatch(segment, ancestor)) return false;
+    } else {
+      while (ancestor && !couldMatch(segment, ancestor)) ancestor = ancestor.parent;
+    }
+    if (!ancestor) return false;
+    ancestor = ancestor.parent;
+  }
+  return true;
+}
+
+function collectPixflowAuthoredIdControlOwners(elementBuckets, classInfo) {
+  const owners = new Map();
+  const elementsBySourceId = new Map();
+  for (const element of elementBuckets.flat()) {
+    const id = firstString(element.settings?._cssId);
+    if (id) elementsBySourceId.set(id, elementsBySourceId.has(id) ? null : element);
+  }
+  for (const declaration of classInfo.editableDeclarations) {
+    const match = matchPixflowAuthoredIdSelector(declaration.selector, classInfo.frozenSource);
+    if (!match || declaration.media || declaration.condition || declaration.important) continue;
+    const { id, relative } = match;
+    const element = elementsBySourceId.get(id);
+    const idSettings = relative
+      ? element?.selectors?.find(entry => entry.selector === relative)?.settings
+      : classInfo.idSettingsByName.get(id);
+    if (!element || !idSettings) continue;
+    const options = {
+      ...classInfo.fontOptions, cssVariables: classInfo.cssVariables, deriveResponsive: false,
+    };
+    options.frozenSource = classInfo.frozenSource;
+    const controls = relative
+      ? mapPixflowNativeIdDescendantDeclaration(declaration.property, declaration.value, options)
+      : mapPixflowCssDeclarationsToBricksSettings({ [declaration.property]: declaration.value }, options);
+    const control = Object.keys(controls).find(key => key !== '_cssCustom'
+      && Object.hasOwn(idSettings, key) && (relative || Object.hasOwn(element.settings, key)));
+    if (control) owners.set(declaration.sourceOrder, {
+      elementId: element.id,
+      control: relative ? `selectors[${relative}].${control}` : control,
+    });
+  }
+  return owners;
+}
+
+const PIXFLOW_NATIVE_ID_DESCENDANT_PROPERTIES = new Set([
+  'position', 'top', 'right', 'bottom', 'left', 'z-index', 'inset',
+  'display', 'align-items', 'justify-content', 'gap', 'column-gap', 'row-gap',
+  'grid-template-columns', 'grid-template-rows', 'flex', 'flex-direction', 'flex-wrap',
+  'grid-column', 'grid-row', 'justify-items', 'justify-self',
+  'aspect-ratio', 'overflow',
+  'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
+  'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+  'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'color', 'font-family', 'font-size', 'font-style', 'font-weight',
+  'line-height', 'letter-spacing', 'text-align', 'text-transform', 'white-space', 'text-decoration',
+  'opacity', 'transition', 'pointer-events', 'cursor', 'background-color',
+  'perspective', 'perspective-origin', 'transform-origin', 'transform', 'filter', 'border-radius',
+]);
+
+const PIXFLOW_NATIVE_ID_DESCENDANT_DIRECT_CONTROLS = new Map([
+  ['width', '_width'],
+  ['grid-column', '_gridItemColumnSpan'],
+  ['grid-row', '_gridItemRowSpan'],
+]);
+const PIXFLOW_STATIC_ID_DESCENDANT = /^(?:>\s*)?\.?[a-z_][\w-]*(?:\.[a-z_][\w-]*|(?:\s*>\s*|\s+)\.?[a-z_][\w-]*)*$/i;
+
+function matchPixflowAuthoredIdSelector(selector, frozenSource) {
+  const match = selector.match(/^([a-z][\w-]*)?#([a-z_][\w-]*)(.*)$/i);
+  if (!match) return null;
+  const [, tag, id, suffix] = match;
+  if (!frozenSource && (tag || /[:\[]/.test(suffix))) return null;
+  const relative = suffix.trim();
+  // A type qualifier contributes specificity. Keep it on the same Bricks
+  // selector, rather than projecting section#intro as the weaker #intro.
+  const structural = relative.replace(/\[data-[\w-]+(?:=(?:"[\w-]+"|'[\w-]+'|[\w-]+))?\]|:(?:hover|focus-visible|focus|active)\b/gi, '.state');
+  if (relative && !PIXFLOW_STATIC_ID_DESCENDANT.test(structural)) return null;
+  if (tag) return { id, relative: '&:is(' + tag + ')' + suffix };
+  return { id, relative: /^[.:\[]/.test(suffix) ? '&' + relative : relative };
+}
+
+function mapPixflowNativeIdDescendantDeclaration(property, value, options) {
+  const simpleBorder = options.frozenSource && property === 'border'
+    && /^(?:\d*\.?\d+(?:px|em|rem)|0)\s+(?:solid|dashed|dotted)\s+(?:#[\da-f]{3,8}|rgba?\([^()]+\)|transparent|white|black)$/i.test(value);
+  if ((!simpleBorder && !PIXFLOW_NATIVE_ID_DESCENDANT_PROPERTIES.has(property)) || CSS_IMPORTANT_SUFFIX.test(value)) return {};
+  // Bricks rounds rotation/skew angles and can reorder compound transforms.
+  if (property === 'transform') {
+    if (options.frozenSource && /^translate3d\(/i.test(value) && splitPixflowCssValueList(value).length === 1) {
+      const axes = parsePixflowStageBTransform(value);
+      return axes ? { _transform: axes } : {};
+    }
+    if (!/^(?:translate|scale)[xy]?\(/i.test(value) || splitPixflowCssValueList(value).length !== 1) return {};
+  }
+  const directControl = PIXFLOW_NATIVE_ID_DESCENDANT_DIRECT_CONTROLS.get(property);
+  const mapped = directControl
+    ? { [directControl]: value }
+    : mapPixflowCssDeclarationsToBricksSettings({ [property]: value }, { ...options, deriveResponsive: false });
+  if (mapped._cssCustom) return {};
+  if (property === 'font-family' && mapped._typography?.['font-family'] !== splitStageBFontFamilyStack(value)[0]) return {};
+  return mapped;
+}
+
+// Bricks can keep a descendant selector below an element's authored CSS ID.
+// Only lift settings common to all supported layout roots. Keep important
+// rules, pseudo-classes and declarations whose native control changes priority
+// (such as align-self) in source CSS.
+function projectPixflowNativeIdDescendantRule(rule, roots, selectorsById, options) {
+  const selectors = splitPixflowCssSelectorList(rule?.selector);
+  const matches = selectors.map(selector => matchPixflowAuthoredIdSelector(selector, options.frozenSource));
+  if (!matches.length || matches.some(match => !match?.relative || !roots.has(match.id))) return rule;
+  const fallback = { ...objectValue(rule.declarations) };
+  const settings = {};
+  // A positional sibling's spacing may have the same specificity. Keep
+  // both declarations beside each other so their source order still wins.
+  const positionalSpacing = selectors.map(selector => selector.match(/^(#[\w-]+(?:\s*>\s*\.[\w-]+)*)\s*>\s*\.[\w-]+$/)?.[1])
+    .filter(Boolean).map(selector => options.positionalIdSpacing?.get(selector.replace(/\s*>\s*/g, '>')));
+  for (const [property, value] of Object.entries(fallback)) {
+    if (positionalSpacing.some(properties => properties?.has(property.split('-')[0]))) continue;
+    const mapped = mapPixflowNativeIdDescendantDeclaration(property, value, options);
+    if (!Object.keys(mapped).length) continue;
+    mergePixflowStageBSettings(settings, mapped);
+    delete fallback[property];
+  }
+  if (!Object.keys(settings).length) return rule;
+  for (const [index, { id, relative }] of matches.entries()) {
+    const ownedSelectors = selectorsById.get(id) || new Map();
+    if (!ownedSelectors.has(relative)) {
+      ownedSelectors.set(relative, {
+        id: deterministicBricksId('editable-html-id-selector:' + selectors[index]), selector: relative, settings: {},
+      });
+      selectorsById.set(id, ownedSelectors);
+    }
+    mergePixflowStageBSettings(ownedSelectors.get(relative).settings, settings);
+  }
+  return { ...rule, declarations: fallback };
+}
+
+function pixflowStageBHasOnlyLocalGradientBackground(node, classInfo) {
+  const inline = parseStageBCssDeclarations(pixflowStageBAttr(node, 'style'));
+  const values = [inline.background, inline['background-image']]
+    .map(value => resolvePixflowStageBCssVariableExpression(value, classInfo.cssVariables));
+  const image = /(?:url|image-set)\s*\(/i;
+  let hasGradient = values.some(value => /gradient\s*\(/i.test(value));
+  if (values.some(value => image.test(value))) return false;
+  for (const { selector, value } of classInfo.backgroundPaint) {
+    // A backslash in a utility name makes the general descendant matcher
+    // conservative. An unrelated escaped image class must not suppress a
+    // different class's CSS-only gradient.
+    const escapedClass = selector.includes('\\') && /^\.(?:[\w-]|\\.)+$/.test(selector);
+    if (escapedClass ? !pixflowStageBHtmlClassList(node).some(name => selector === '.' + encodePixflowCssIdentifier(name))
+      : !descendantControlMayCompete(selector, node)) continue;
+    if (image.test(value)) return false;
+    // Complex selectors are conservatively treated as possible media users,
+    // but only a matching source selector can request eager gradient paint.
+    if (escapedClass || /^[\w.#\s>-]+$/.test(selector)) hasGradient = true;
+  }
+  return hasGradient;
 }
 
 function resolvePixflowStageBDescendantElementClassIds(node, classInfo = {}) {
@@ -9517,13 +14753,26 @@ function convertPixflowStageBCssRuleToRoot(rule, className, cssVariables = new M
     declarations = filterPixflowStageBUnsupportedCssDeclarations(declarations, cssVariables);
     if (Object.keys(declarations).length === 0) return '';
   }
+  const guardedLayout = options.preserveNativeDeclarations && options.staticLayoutOverrides?.length
+    ? partitionPixflowResponsiveLayout(declarations, options.staticLayoutOverrides) : null;
+  if (guardedLayout) declarations = guardedLayout.unrestricted;
+  // A class media rule needs to beat the two-class Bricks default but
+  // must still lose to an authored ID, including individual padding sides.
+  const classSpacing = {};
+  if (options.preserveNativeDeclarations && options.idSpacing?.size && !selector.includes('#')) {
+    const kept = {};
+    for (const [property, value] of Object.entries(declarations)) {
+      if (hasPixflowRelatedLayoutProperty(options.idSpacing, property)
+        && !CSS_IMPORTANT_SUFFIX.test(value)) classSpacing[property] = value;
+      else kept[property] = value;
+    }
+    declarations = kept;
+  }
   if (options.preserveNativeDeclarations === true) {
     // Bricks emits native class controls as `.class.brxe-*`, which is more
-    // specific than the source utility selector. A min-width fallback must
-    // beat those generated base controls or the exact source media rule never
-    // becomes observable. Scope plus `!important` keeps that precedence local
-    // to this class and media condition.
-    if (/^(?:inline-)?flex$/i.test(firstString(declarations.display)) && !firstString(declarations['flex-direction'])) {
+    // specific than the source utility selector. A media fallback must beat
+    // those generated base controls to preserve the authored condition.
+    if (!options.preserveSourceLayout && /^(?:inline-)?flex$/i.test(firstString(declarations.display)) && !firstString(declarations['flex-direction'])) {
       // A Bricks block carries `flex-direction: column` even while hidden.
       // Source `display:flex` activates the CSS initial row direction, so make
       // that observable default explicit when a min-width utility reveals it.
@@ -9531,17 +14780,59 @@ function convertPixflowStageBCssRuleToRoot(rule, className, cssVariables = new M
     }
     declarations = Object.fromEntries(Object.entries(declarations).map(([property, value]) => [
       property,
-      /\s!important\s*$/i.test(firstString(value)) ? value : `${value} !important`,
+      CSS_IMPORTANT_SUFFIX.test(firstString(value)) || options.authoredInlineSizing?.has(property)
+        || (options.compoundBaseProperties && !hasPixflowRelatedLayoutProperty(options.compoundBaseProperties, property))
+        || (options.authoredPriority && hasPixflowRelatedLayoutProperty(options.authoredPriority, property))
+        ? value : `${value} !important`,
     ]));
   }
   const selectors = splitPixflowCssSelectorList(selector)
     .filter((part) => extractPixflowCssClassNames(part).includes(className))
     .map((part) => replacePixflowCssClassSelector(part, className, '%root%').trim())
+    .map((part) => {
+      if (!options.preserveSourceLayout || !Object.keys(declarations).every(property => /^margin-inline-(start|end)$/.test(property))) return part;
+      const child = part.match(/^:where\(%root%\s*>\s*(.+)\)$/)?.[1];
+      // The zero-specificity source rule must beat the emitted page reset.
+      // Keep the child selector neutral so explicit margin utilities win.
+      return child ? `%root% > :where(${child})` : part;
+    })
     .filter(Boolean);
   if (selectors.length === 0) return '';
-  const body = serializePixflowCssDeclarations(declarations, { cssVariables });
-  if (!body) return '';
-  return `${selectors.join(', ')} { ${body} }`;
+  const body = serializePixflowCssDeclarations(declarations, { ...options, cssVariables });
+  const unrestricted = body ? `${selectors.join(', ')} { ${body} }` : '';
+  const guarded = (guardedLayout?.rules || []).map(({ property, value, resets }) => {
+    const excluded = `:not(:where(${resets.join(', ')}))`;
+    const ruleBody = serializePixflowCssDeclarations({ [property]: `${value} !important` }, { ...options, cssVariables });
+    return `${selectors.map(part => part + excluded).join(', ')} { ${ruleBody} }`;
+  });
+  const spacingBody = serializePixflowCssDeclarations(classSpacing, { ...options, cssVariables });
+  const spacingSelectors = selectors.map(part => part.replace('%root%', '%root%:is(%root%):is(%root%)'));
+  const spacing = spacingBody ? spacingSelectors.join(', ') + ' { ' + spacingBody + ' }' : '';
+  return [unrestricted, spacing, ...guarded].filter(Boolean).join('\n');
+}
+
+function partitionPixflowResponsiveLayout(declarations, overrides) {
+  const unrestricted = {};
+  const rules = [];
+  for (const [property, value] of Object.entries(declarations)) {
+    const related = !CSS_IMPORTANT_SUFFIX.test(value) && overrides
+      .filter(item => hasPixflowRelatedLayoutProperty(new Set([item.property]), property));
+    const box = Array.isArray(related) && related.some(item => item.property.startsWith(property + '-'))
+      && !/var\(/i.test(value) ? parsePixflowCssBoxValue(value) : null;
+    const parts = box ? Object.entries(box).map(([side, size]) => [`${property}-${side}`, size]) : [[property, value]];
+    for (const [key, size] of parts) {
+      const resets = (related || []).filter(item => item.property === key || key.startsWith(item.property + '-'))
+        .map(item => item.selector);
+      if (resets.length) rules.push({ property: key, value: size, resets: uniqueStrings(resets) });
+      else unrestricted[key] = size;
+    }
+  }
+  return { unrestricted, rules };
+}
+
+function hasPixflowRelatedLayoutProperty(baseProperties, property) {
+  return baseProperties.has(property) || [...baseProperties].some(base =>
+    property.startsWith(base + '-') || base.startsWith(property + '-'));
 }
 
 function applyPixflowStageBSingleAxisGapCompatibility(settings, declarations, responsiveRules, cssVariables = new Map()) {
@@ -9648,14 +14939,50 @@ function applyPixflowStageBUtilityDisplayDefaults(settings) {
   }
 }
 
-function applyPixflowStageBPolymorphicAlignmentFallback(settings) {
+function collectPixflowGridAlignmentClasses(root, declarations, cssVariables) {
+  const isGrid = (value) => /^(?:inline-)?grid$/i.test(
+    resolvePixflowStageBCssVariableExpression(firstString(value).replace(CSS_IMPORTANT_SUFFIX, ''), cssVariables),
+  );
+  const directClasses = new Set();
+  const otherSelectors = [];
+  for (const { property, value, selector } of declarations) {
+    if (property !== 'display' || !isGrid(value)) continue;
+    const [className] = extractPixflowCssClassNames(selector);
+    if (className && isPixflowStageBSimpleClassSelector(selector, className)) directClasses.add(className);
+    else otherSelectors.push(selector);
+  }
+  const owners = new Map();
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const classes = pixflowStageBHtmlClassList(node);
+    if (!classes.length) continue;
+    const inlineDisplay = parseStageBCssDeclarations(pixflowStageBAttr(node, 'style')).display;
+    const grids = classes.filter(name => directClasses.has(name));
+    if (isGrid(inlineDisplay) || otherSelectors.some(selector => descendantControlMayCompete(selector, node))) grids.push('');
+    if (!grids.length) continue;
+    for (const name of classes) {
+      const matches = owners.get(name) ?? new Set();
+      for (const grid of grids) if (grid !== name) matches.add(grid);
+      if (matches.size) owners.set(name, matches);
+    }
+  }
+  return owners;
+}
+
+function applyPixflowStageBPolymorphicAlignmentFallback(settings, nativeClassAlignment, gridCanResetAlignment) {
   const safeSettings = objectValue(settings);
   if (firstString(safeSettings._display)) return;
+  // Bricks 2.5 emits the shared grid controls even for classes attached to
+  // elements without a flex control. Only display:grid's align-items reset
+  // needs a stronger rule when it can run after the source class.
+  if (nativeClassAlignment) {
+    if (safeSettings._alignItems && !safeSettings._alignItemsGrid) safeSettings._alignItemsGrid = safeSettings._alignItems;
+    if (safeSettings._justifyContent && !safeSettings._justifyContentGrid) safeSettings._justifyContentGrid = safeSettings._justifyContent;
+  }
   const declarations = [];
-  if (firstString(safeSettings._alignItems)) {
+  if (firstString(safeSettings._alignItems) && (!nativeClassAlignment || gridCanResetAlignment)) {
     declarations.push(`align-items: ${safeSettings._alignItems} !important`);
   }
-  if (firstString(safeSettings._justifyContent)) {
+  if (firstString(safeSettings._justifyContent) && (!nativeClassAlignment || safeSettings._justifyContentGrid !== safeSettings._justifyContent)) {
     declarations.push(`justify-content: ${safeSettings._justifyContent} !important`);
   }
   if (declarations.length === 0) return;
@@ -9681,7 +15008,7 @@ function isPixflowStageBUtilityAggregationClassName(name) {
   return /^(?:inset(?:-[xse])?|top|right|bottom|left|z|mx|my|ms|me|mt|mr|mb|ml|aspect|size|h|max-h|min-h|w|max-w|min-w|basis|origin|translate(?:-[a-z0-9]+)?|scale|transform(?:-[a-z0-9]+)?|animate|scroll-mt|auto-cols|grid-cols|grid-rows|gap(?:-[xy])?|rounded(?:-[0-9]+)?|border(?:-[0-9]+)?|p(?:[xylr])?|indent|text|leading|opacity)$/.test(normalized);
 }
 
-function convertPixflowStageBIdCssRuleToRoot(rule, idName, cssVariables = new Map()) {
+function convertPixflowStageBIdCssRuleToRoot(rule, idName, cssVariables = new Map(), fontOptions = {}) {
   const selector = firstString(rule?.selector);
   let declarations = omitStageBStylesheetCustomPropertyDeclarations(rule?.declarations);
   if (!selector || Object.keys(declarations).length === 0) return '';
@@ -9696,7 +15023,7 @@ function convertPixflowStageBIdCssRuleToRoot(rule, idName, cssVariables = new Ma
     .map((part) => part.replace(new RegExp(`#${escapeRegExp(idName)}\\b`, 'g'), '%root%').trim())
     .filter(Boolean);
   if (selectors.length === 0) return '';
-  const body = serializePixflowCssDeclarations(declarations, { cssVariables });
+  const body = serializePixflowCssDeclarations(declarations, { cssVariables, ...fontOptions });
   if (!body) return '';
   return `${selectors.join(', ')} { ${body} }`;
 }
@@ -9742,8 +15069,10 @@ function isPixflowStageBMappableCssDeclaration(property, value, cssVariables = n
   // authored !important winner as a scoped fallback even when its underlying
   // property has a native control; otherwise a later ordinary rule can be
   // lifted into the class and silently reverse the source cascade.
-  if (/\s!important\s*$/i.test(String(value))) return false;
+  if (CSS_IMPORTANT_SUFFIX.test(String(value))) return false;
   if (key.startsWith('--')) return false;
+  // A token containing the entire border cannot fit any individual edge control.
+  if (key === 'border' && /^var\(/.test(value)) return false;
   const resolvedValue = resolvePixflowStageBCssVariableExpression(value, cssVariables);
   if ([
     'display',
@@ -9923,6 +15252,14 @@ function applyPixflowStageBInheritedControlTypography(settings, className, usage
   if (/(?:__|--)/.test(sourceClassName)) return;
   const tags = arrayValue(usageItem?.tags).map((tag) => firstString(tag).toLowerCase());
   if (!tags.some((tag) => tag === 'a' || tag === 'button')) return;
+  // Bricks buttons use iconGap for the gap between label and inline artwork.
+  // The generic container controls do not emit gap on a button.
+  if (tags.every(tag => tag === 'a' || tag === 'button') && settings._columnGap && settings._columnGap === settings._rowGap) {
+    settings.iconGap = settings._columnGap;
+  }
+  // In an editable import, each class keeps the declarations it authored.
+  // Body typography already inherits through the imported document.
+  if (options.fontOptions?.preserveSourceLayout) return;
   const inherited = mapPixflowCssDeclarationsToBricksSettings(
     pickPixflowStageBInheritedTextDeclarations(options.inheritedTextDeclarations),
     { cssVariables: options.cssVariables, ...objectValue(options.fontOptions) },
@@ -10028,13 +15365,15 @@ function isPixflowStageBFullyMappableMixedSimpleDescendantElementRule(rule, cssV
 function normalizePixflowStageBCustomCssDeclarationValue(property, value, options = {}) {
   const key = String(property || '').toLowerCase();
   const cssVariables = options.cssVariables || new Map();
-  if (key === 'font-family') {
-    const fontFamily = resolvePixflowStageBFontFamilyTypography(value, {
+  if (key === 'font-family' && !options.preserveAuthoredFontStack) {
+    const typography = resolvePixflowStageBFontFamilyTypography(value, {
       cssVariables,
       availableFontFamilies: options.availableFontFamilies,
-    })['font-family'] || '';
+    });
+    const fontFamily = typography['font-family'];
     if (fontFamily) {
-      return /[\s,]/.test(fontFamily) ? `"${fontFamily.replace(/"/g, '\\"')}"` : fontFamily;
+      const primary = /[\s,]/.test(fontFamily) ? `"${fontFamily.replace(/"/g, '\\"')}"` : fontFamily;
+      return primary;
     }
   }
   return value;
@@ -10276,12 +15615,14 @@ function extractPixflowStageBKeyframes(cssText, name) {
   return source.slice(match.index, closeIndex + 1).trim();
 }
 
-function extractPixflowStageBKeyframeBlocks(cssText) {
-  const source = String(cssText || '');
+function extractPixflowStageBStandaloneCssBlocks(cssText, includePropertyRegistrations) {
+  const source = stripStageBCssComments(String(cssText || ''));
   const rootRemPx = inferStageBRootRemPxFromCss(source);
   const blocks = [];
   const seen = new Set();
-  const pattern = /@(?:-[a-z]+-)?keyframes\s+[A-Za-z0-9_-]+\s*\{/gi;
+  const pattern = includePropertyRegistrations
+    ? /@(?:(?:-[a-z]+-)?keyframes\s+[A-Za-z0-9_-]+|property\s+--[\w-]+)\s*\{/gi
+    : /@(?:-[a-z]+-)?keyframes\s+[A-Za-z0-9_-]+\s*\{/gi;
   let match;
   while ((match = pattern.exec(source)) !== null) {
     const openIndex = source.indexOf('{', match.index);
@@ -10290,7 +15631,8 @@ function extractPixflowStageBKeyframeBlocks(cssText) {
       pattern.lastIndex = match.index + 1;
       continue;
     }
-    const block = normalizeStageBRemValue(source.slice(match.index, closeIndex + 1).trim(), rootRemPx);
+    const authored = source.slice(match.index, closeIndex + 1).trim();
+    const block = /^@property\b/i.test(authored) ? authored : normalizeStageBRemValue(authored, rootRemPx);
     const key = block.replace(/\s+/g, ' ');
     if (block && !seen.has(key)) {
       blocks.push(block);
@@ -14131,6 +19473,33 @@ function assignPixflowStageBInternalSourceIds(body) {
   visit(body);
 }
 
+export function preparePixflowEditableHtmlEvidenceSource(sourceHtml) {
+  const html = materializePixflowTaggedMedia(sourceHtml);
+  const root = parsePixflowStageBHtmlDocument(html);
+  const body = findFirstPixflowHtmlElement(root, node => node.tag === 'body') || root;
+  assignPixflowStageBInternalSourceIds(body);
+  const previewParts = [];
+  let cursor = 0;
+  for (const node of flattenPixflowHtmlElements(root)) {
+    const sourceId = pixflowStageBAttr(node, 'data-pf-source-id');
+    const omitFromPreview = node.tag === 'base' || node.tag === 'meta';
+    if (!sourceId && !omitFromPreview) continue;
+    const start = node.contentStart - node.openTag.length;
+    if (start < cursor) continue;
+    const before = html.slice(cursor, start);
+    const tag = sourceId && !/\sdata-pf-source-id\s*=/i.test(node.openTag)
+      ? node.openTag.replace(/(\s*\/?>)$/, ` data-pf-source-id="${sourceId}"$1`) : node.openTag;
+    previewParts.push(before, omitFromPreview ? '' : tag);
+    cursor = node.contentStart;
+  }
+  return {
+    // Compilation generates the same identities on parsed nodes. Keep the
+    // markers out of the raw markup used to classify authored elements.
+    sourceHtml,
+    previewHtml: previewParts.join('') + html.slice(cursor),
+  };
+}
+
 function collectStageBSourceNodeIds(html) {
   const ids = new Set();
   for (const match of firstString(html).matchAll(/\bdata-pf-source-id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi)) {
@@ -15982,6 +21351,47 @@ function extractStageBScripts(html) {
   return scripts;
 }
 
+export function hasPixflowSourceLucideLoader(html) {
+  return extractStageBScripts(html).some(script =>
+    /^https:\/\/(?:unpkg\.com\/|cdn\.jsdelivr\.net\/npm\/)lucide(?:@[^/?#]+)?(?:[/?#]|$)/i.test(getHtmlAttr(script.attrs, 'src')));
+}
+
+export function hasPixflowSourceChartJsLoader(html) {
+  return extractStageBScripts(html).some(script => {
+    const src = getHtmlAttr(script.attrs, 'src');
+    return /^https:\/\/(?:cdn\.jsdelivr\.net\/npm\/|unpkg\.com\/)chart\.js(?:@4(?:\.\d+){0,2})?(?:\/dist\/chart\.umd(?:\.min)?\.js)?\/?(?:\?[^#]*)?$/i.test(src)
+      || /^https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/chart\.js\/4\.\d+\.\d+\/chart\.umd(?:\.min)?\.js(?:\?[^#]*)?$/i.test(src);
+  });
+}
+
+const PIXFLOW_ANIME_LEGACY = 'https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.2/anime.min.js';
+const PIXFLOW_ANIME_MODULE = 'https://cdn.jsdelivr.net/npm/animejs@5.0.1/dist/bundles/anime.esm.min.js';
+
+export function hasPixflowSourceAnimeLegacyLoader(html) {
+  return extractStageBScripts(html).some(script => getHtmlAttr(script.attrs, 'src') === PIXFLOW_ANIME_LEGACY);
+}
+
+export function normalizePixflowSourceAnimeModule(code) {
+  const declaration = /^\s*import\s+(\{\s*[\w$]+(?:\s+as\s+[\w$]+)?(?:\s*,\s*[\w$]+(?:\s+as\s+[\w$]+)?)*\s*,?\s*\})\s+from\s+(['"])([^'"\r\n]+)\2\s*;/u.exec(code);
+  if (!declaration || !['https://esm.sh/animejs', PIXFLOW_ANIME_MODULE].includes(declaration[3])) return '';
+  const body = code.slice(declaration[0].length);
+  if (/\b(?:import|export)\b/.test(body)) return '';
+  return 'import ' + declaration[1] + ' from ' + JSON.stringify(PIXFLOW_ANIME_MODULE) + ';' + body;
+}
+
+const PIXFLOW_UNICORN_STUDIO_SDK = 'https://cdn.jsdelivr.net/gh/hiunicornstudio/unicornstudio.js@v1.4.29/dist/unicornStudio.umd.js';
+
+function isPixflowSourceUnicornStudioLoader(script) {
+  if (getHtmlAttr(script.attrs, 'src') === PIXFLOW_UNICORN_STUDIO_SDK) return true;
+  const code = firstString(script.javascriptCode);
+  return /\bUnicornStudio\.init\s*\(/.test(code)
+    && [...code.matchAll(/\.src\s*=\s*(['"])([^'"\r\n]+)\1/g)].some(match => match[2] === PIXFLOW_UNICORN_STUDIO_SDK);
+}
+
+export function hasPixflowSourceUnicornStudioLoader(html) {
+  return extractStageBScripts(html).some(isPixflowSourceUnicornStudioLoader);
+}
+
 function extractStageBHeadings(html) {
   const headings = [];
   const pattern = /<h([1-6])\b([^>]*)>([\s\S]*?)<\/h\1>/gi;
@@ -16415,19 +21825,9 @@ function stripStageBCssComments(cssText) {
 }
 
 function parseStageBCssDeclarations(body) {
-  const declarations = {};
-  for (const rawDeclaration of String(body || '').split(';')) {
-    const separatorIndex = rawDeclaration.indexOf(':');
-    if (separatorIndex <= 0) {
-      continue;
-    }
-    const key = rawDeclaration.slice(0, separatorIndex).trim();
-    const value = normalizeCssDeclarationValue(rawDeclaration.slice(separatorIndex + 1));
-    if (key && value) {
-      declarations[key] = value;
-    }
-  }
-  return declarations;
+  return Object.fromEntries(parsePixflowDeclarationBlock(body)
+    .filter(([, value]) => value)
+    .map(([property, value]) => [property, normalizeCssDeclarationValue(value)]));
 }
 
 function extractStageBMediaQueries(cssText) {
@@ -16723,6 +22123,16 @@ function neutralizeStageBMeasuredBricksIntrinsicWidthCap(mapped, elementName, ev
 }
 
 function applyStageBMeasuredSourceEvidence(result, stageBConversionPlan, options = {}) {
+  const nativeOwners = new Map();
+  for (const entry of arrayValue(result?.stage_b_style_ownership_report?.declarations)) {
+    if (entry.destination !== 'element_native_control') continue;
+    const elementControls = nativeOwners.get(entry.ownerId) || new Map();
+    const control = entry.control.split(':')[0];
+    const properties = elementControls.get(control) || new Set();
+    properties.add(entry.property);
+    elementControls.set(control, properties);
+    nativeOwners.set(entry.ownerId, elementControls);
+  }
   const snapshot = objectValue(objectValue(stageBConversionPlan?.sourceEvidence).renderedSnapshot);
   const nodesBySourceId = objectValue(snapshot.nodesBySourceId);
   const snapshotViewports = arrayValue(snapshot.viewports);
@@ -16791,8 +22201,9 @@ function applyStageBMeasuredSourceEvidence(result, stageBConversionPlan, options
     .map((classItem) => [firstString(classItem?.id), classItem])
     .filter(([id]) => id));
   const measuredStyleOwnership = resolveStageBMeasuredStyleOwnership(stageBConversionPlan, snapshot);
-  const authoritativeMeasuredSource = measuredStyleOwnership !== 'fill_missing';
-  const authoredSourceMeasuredStyle = measuredStyleOwnership === 'authored_source';
+  const editableImport = measuredStyleOwnership === 'editable_import';
+  const authoritativeMeasuredSource = measuredStyleOwnership === 'authored_source' || measuredStyleOwnership === 'browser_fidelity';
+  const authoredSourceMeasuredStyle = measuredStyleOwnership === 'authored_source' || editableImport;
   const fontMappingOptions = buildPixflowStageBFontMappingOptions(
     options.fontSystem || stageBConversionPlan?.fontSystem,
   );
@@ -17388,12 +22799,21 @@ function applyStageBMeasuredSourceEvidence(result, stageBConversionPlan, options
       if (appliedKeys.length > 0) projectedElementCount += 1;
       for (const [key, value] of Object.entries(mobileMapped)) {
         if (value === undefined || normalizeStageBComparableCssValue(JSON.stringify(value)) === normalizeStageBComparableCssValue(JSON.stringify(baseMapped[key]))) continue;
+        // A sampled mobile size is evidence of the authored cascade. Copying
+        // it onto the smallest breakpoint would mask subsequent tablet edits.
+        const owned = nativeOwners.get(element.id)?.get(key);
+        let measured = value;
+        if (owned) {
+          if (key !== '_typography') continue;
+          measured = Object.fromEntries(Object.entries(objectValue(value)).filter(([property]) => !owned.has(property)));
+          if (!Object.keys(measured).length) continue;
+        }
         const responsiveKey = `${key}:mobile_portrait`;
         if (
           settings[responsiveKey] === undefined
           && !stageBElementClassOwnsSetting(settings, responsiveKey, globalClassById)
         ) {
-          settings[responsiveKey] = value;
+          settings[responsiveKey] = measured;
           responsiveOverrideCount += 1;
         }
       }
@@ -17464,7 +22884,9 @@ function applyStageBMeasuredSourceEvidence(result, stageBConversionPlan, options
       ? 'ordinary Build projects only source-authored properties into native Bricks ownership; browser, host-shell, inherited, and renderer-simulation values remain environment-owned'
       : authoritativeMeasuredSource
         ? 'browser-authoritative winning styles are deduplicated into late Bricks classes; mobile differences use native breakpoint suffixes; relationship, pseudo, state, and animation rules remain scoped CSS fallback'
-        : 'measured Bricks-base values fill only missing native controls; mobile differences use native breakpoint suffixes; unsupported pseudo/animation evidence remains scoped CSS fallback',
+        : editableImport
+          ? 'Authored CSS retains native ownership; winning source declarations only fill missing controls.'
+          : 'measured Bricks-base values fill only missing native controls; mobile differences use native breakpoint suffixes; unsupported pseudo/animation evidence remains scoped CSS fallback',
     provenance,
   };
 }
@@ -17847,7 +23269,7 @@ function pixflowStageBDecorativeFormLabelAccessibleText(label) {
   return normalizeWhitespace(pixflowStageBNodeText(hiddenTextNode));
 }
 
-function stripStageBInternalSourceAttributes(result) {
+export function stripStageBInternalSourceAttributes(result) {
   const elements = [
     ...arrayValue(result?.content),
     ...arrayValue(objectValue(result?.stage_b_header).content),
@@ -17889,7 +23311,7 @@ function stageBMeasuredDeclarations(
   const hasSettledAnimationState = Boolean(settledAnimationName && settledAnimationName !== 'none');
   const evidenceClasses = stringList(evidence.classes);
   const hasGenericRuntimeRevealState = evidenceClasses.some((name) => /^(?:reveal|is-visible)$/i.test(name));
-  const authoredSourceOnly = measuredStyleOwnership === 'authored_source';
+  const authoredSourceOnly = measuredStyleOwnership === 'authored_source' || measuredStyleOwnership === 'editable_import';
   for (const property of authoredProperties) {
     if (hasGenericRuntimeRevealState && /^(?:opacity|transform)$/.test(property)) {
       // Generic IntersectionObserver reveal systems deliberately snapshot an
@@ -18597,7 +24019,10 @@ async function writeDeterministicStageBArtifacts({ workspaceDir, sourceId, title
       objectValue(result.stage_b_footer).content,
     ],
     result.global_classes,
-    { sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(stageBConversionPlan) },
+    {
+      sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(stageBConversionPlan),
+      editableImport: isPixflowEditableHtmlImport(stageBConversionPlan),
+    },
   );
   stripStageBInternalSourceAttributes(result);
 
@@ -18637,6 +24062,7 @@ async function writeDeterministicStageBArtifacts({ workspaceDir, sourceId, title
     sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(stageBConversionPlan),
   });
   result.diagnostics.routeTokenNormalization = routeTokenNormalization;
+  formatStageBStoredCssControls(result);
 
   await Promise.all([
     writeJsonFile(files.result, result),
@@ -19297,10 +24723,21 @@ function buildStageBBricksAttributes(dataAttributes, seed) {
     });
 }
 
-function buildStageBJavaScriptCode(scripts) {
+function resolvePixflowNativeVideoLookups(script, root) {
+  if (!script) return script;
+  const videoIds = new Set(flattenPixflowHtmlElements(root)
+    .filter(node => node.tag === 'video')
+    .map(node => pixflowStageBAttr(node, 'id')).filter(Boolean));
+  // Bricks puts the source ID on its video wrapper. The inner HTMLVideoElement
+  // owns play(), pause(), currentTime, and the native media events.
+  return script.replace(/\bdocument\.getElementById\(\s*(['"])([\w:-]+)\1\s*\)/g, (lookup, quote, id) =>
+    videoIds.has(id) ? `(${lookup}?.querySelector(${quote}video${quote}) ?? ${lookup})` : lookup);
+}
+
+function buildStageBJavaScriptCode(scripts, preserveLiteralGlyphs = false) {
   const bodies = (Array.isArray(scripts) ? scripts : [])
     .map((script) => firstString(script?.javascriptCode))
-    .map((script) => sanitizePixflowStageBJavaScriptForPageSettings(script))
+    .map((script) => sanitizePixflowStageBJavaScriptForPageSettings(script, preserveLiteralGlyphs))
     .filter(Boolean);
   if (bodies.length === 0) {
     return '';
@@ -19308,13 +24745,37 @@ function buildStageBJavaScriptCode(scripts) {
   return bodies.join('\n\n');
 }
 
-function sanitizePixflowStageBJavaScriptForPageSettings(script) {
+function sanitizePixflowStageBJavaScriptForPageSettings(script, preserveLiteralGlyphs) {
   // Pixflow-owned: keep safe interaction scripts, but do not let generated
   // JavaScript carry raw SVG icon markup into Bricks page settings. Icons are
   // represented by the Stage B icon system or static converted elements.
-  return firstString(script)
-    .replace(/(['"`])<svg\b[\s\S]*?<\/svg>\1/g, '$1<span class="pixflow-icon-placeholder" aria-hidden="true"></span>$1')
-    .replace(/<svg\b[\s\S]*?<\/svg>/g, '<span class="pixflow-icon-placeholder" aria-hidden="true"></span>');
+  return firstString(script).replace(/<svg\b[\s\S]*?<\/svg>/gi, markup =>
+    preserveLiteralGlyphs && isPixflowLiteralSvgGlyph(markup)
+      ? markup : '<span class="pixflow-icon-placeholder" aria-hidden="true"></span>');
+}
+
+export function isPixflowLiteralSvgGlyph(markup, allowLocalSymbols = false) {
+  // A script-generated card may render a literal path without any persistent
+  // Bricks child to own it. Keep only static shapes with presentation values.
+  if (markup.length > 16384 || /url\s*\(/i.test(markup)) return false;
+  const staticMarkup = allowLocalSymbols
+    ? markup
+      .replace(/<symbol\b([^<>]*)>/gi, (tag, attributes) => (
+        /\sid\s*=\s*(?:"[\w.-]+"|'[\w.-]+')/i.test(attributes)
+          ? '<g' + attributes.replace(/\sid\s*=\s*(?:"[\w.-]+"|'[\w.-]+')/i, '') + '>' : tag
+      ))
+      .replace(/<\/symbol\s*>/gi, '</g>')
+      .replace(/<(title|desc)>[^<>]*<\/\1\s*>/gi, '')
+      .replace(/<use\s+(?:href|xlink:href)\s*=\s*(?:"#[\w.-]+"|'#[\w.-]+')\s*(?:\/\s*>|>\s*<\/use\s*>)/gi, '')
+    : markup;
+  return staticMarkup.replace(/<(\/?)(?:svg|g|path|circle|ellipse|rect|line|polygon|polyline)\b([^<>]*)>/gi,
+    (tag, closing, attributes) => {
+      if (closing) return attributes.trim() ? tag : '';
+      const remainder = attributes.replace(/\/\s*$/, '')
+        .replace(/\s+xmlns=(?:"http:\/\/www\.w3\.org\/2000\/svg"|'http:\/\/www\.w3\.org\/2000\/svg')/g, '')
+        .replace(/\s+(?:viewBox|width|height|x|y|x1|y1|x2|y2|d|cx|cy|r|rx|ry|points|transform|fill(?:-rule|-opacity)?|opacity|stroke(?:-width|-linecap|-linejoin|-dasharray|-dashoffset|-opacity|-miterlimit)?|clip-rule|role|aria-hidden|focusable)\s*=\s*(?:"[-+\w.:%#,()\s]+"|'[-+\w.:%#,()\s]+')/gi, '');
+      return remainder.trim() ? tag : '';
+    }).trim() === '';
 }
 
 function romanNumeral(value) {
@@ -20442,6 +25903,12 @@ function resolveStageBFontRoleTokenForParity(token, googleFamilies, localFamilie
   if (!familyName || isStageBSystemFontFamily(familyName) || googleFamilies.has(key) || localFamilies.has(key)) {
     return safeToken;
   }
+  if (options.conversionPolicy?.sourceContract === 'editable-html-empty-document') {
+    const fallback = findStageBFontStackFallback(firstString(safeToken.value), googleFamilies);
+    if (fallback) {
+      return { ...safeToken, originalPrimaryFamily: familyName, primaryFamily: fallback, parityFallback: true };
+    }
+  }
   // Pixflow-owned: Stage A deliberately avoids remote font imports because
   // WordPress owns delivery. A concrete non-system primary family in uploaded
   // source CSS is therefore an installation request, not permission to replace
@@ -20469,7 +25936,7 @@ function extractStageBCssFontFamilyRoleTokens(content, sourcePath = '') {
     if (firstString(rule?.selector).toLowerCase() === 'font-face') {
       continue;
     }
-    const sourceFontFamily = firstString(rule?.declarations?.['font-family']);
+    const sourceFontFamily = firstString(rule.declarations?.['font-family'], splitPixflowStageBFontShorthand(rule.declarations?.font).family);
     if (!sourceFontFamily) {
       continue;
     }
@@ -20654,10 +26121,9 @@ function extractStageBLocalFontFaces(content, sourcePath = '') {
     ? extractStageBStyleText(content)
     : String(content || '');
   const faces = [];
-  const facePattern = /@font-face\s*\{([^{}]*)\}/gi;
-  let faceMatch;
-  while ((faceMatch = facePattern.exec(cssText)) !== null) {
-    const declarations = parseStageBCssDeclarations(faceMatch[1] || '');
+  if (!/@font-face\b/i.test(cssText)) return faces;
+  for (const { body, media } of extractPixflowFontRules(cssText)) {
+    const declarations = parseStageBCssDeclarations(body);
     const family = firstString(splitStageBFontFamilyStack(declarations['font-family'])[0]);
     const src = firstString(declarations.src);
     if (!family || !src) continue;
@@ -20674,6 +26140,7 @@ function extractStageBLocalFontFaces(content, sourcePath = '') {
         provider: remote ? 'remote_asset' : 'local_asset',
         ...(remote ? { sourceUrl: sourceValue } : { sourceRef: sourceValue }),
         source: sourcePath,
+        ...(media ? { media } : {}),
         format: firstString(urlMatch[4], extension).toLowerCase(),
         style: firstString(declarations['font-style'], 'normal'),
         weight: firstString(declarations['font-weight'], '400'),
@@ -20855,6 +26322,7 @@ function parseStageBGoogleFontFamilySpec(spec, sourceUrl, sourcePath) {
     requiredStyles: parsed.styles,
     variableVariants: parsed.variableVariants,
     staticVariants: parsed.staticVariants,
+    sourceWeightFaces: parsed.sourceWeightFaces,
   };
 }
 
@@ -20863,13 +26331,14 @@ function parseStageBGoogleFontDescriptor(descriptor) {
   const styles = new Set();
   const variableVariants = new Set();
   const staticVariants = new Set();
+  const sourceWeightFaces = new Set();
   const text = String(descriptor || '').trim();
 
   if (!text) {
     styles.add('normal');
     variableVariants.add('regular');
     staticVariants.add('regular');
-    return fontDescriptorResult(weights, styles, variableVariants, staticVariants);
+    return { ...fontDescriptorResult(weights, styles, variableVariants, staticVariants), sourceWeightFaces: ['regular'] };
   }
 
   const [axisPart = '', valuesPart = ''] = text.split('@');
@@ -20892,25 +26361,25 @@ function parseStageBGoogleFontDescriptor(descriptor) {
       if (min) weights.add(min);
       if (max) weights.add(max);
       staticVariants.add(style === 'italic' ? `${min || '400'}italic` : (min || 'regular'));
+      if (min && max) sourceWeightFaces.add(`${min}..${max}${style === 'italic' ? 'italic' : ''}`);
       continue;
     }
 
     const normalizedWeight = String(Number.parseInt(rawWeight, 10) || '').trim();
     if (normalizedWeight) {
       weights.add(normalizedWeight);
-      staticVariants.add(style === 'italic' ? `${normalizedWeight}italic` : normalizedWeight);
-    } else if (style === 'italic') {
-      staticVariants.add('italic');
-    } else {
-      staticVariants.add('regular');
     }
+    const face = normalizedWeight && style === 'italic' ? `${normalizedWeight}italic`
+      : normalizedWeight || (style === 'italic' ? 'italic' : 'regular');
+    staticVariants.add(face);
+    sourceWeightFaces.add(face);
   }
 
   if (styles.size === 0) {
     styles.add('normal');
   }
 
-  return fontDescriptorResult(weights, styles, variableVariants, staticVariants);
+  return { ...fontDescriptorResult(weights, styles, variableVariants, staticVariants), sourceWeightFaces: [...sourceWeightFaces] };
 }
 
 function fontDescriptorResult(weights, styles, variableVariants, staticVariants) {
@@ -20954,7 +26423,7 @@ function extractStageBFontRoleTokens(content, sourcePath) {
 function extractPrimaryStageBFontFamily(value) {
   const source = String(value || '')
     .replace(/^var\([^)]+\)$/i, '')
-    .replace(/\s*!important\s*$/i, '')
+    .replace(CSS_IMPORTANT_SUFFIX, '')
     .trim();
   const first = firstString(splitStageBFontFamilyStack(source)[0]);
   if (!first) return '';
@@ -22065,25 +27534,28 @@ async function normalizeStageBGeneratedArtifacts(prepared) {
   normalizeStageBPageColorVariables(result, colorSystem);
   normalizeStageBTypographyFontFamilies(result, fontSystem, priorResultFontSystem);
   normalizeStageBPageForegroundInheritance(result);
+  const editableHtml = isPixflowEditableHtmlImport(persistedConversionPlan);
   const compilerInheritanceClassIds = [
-    ...normalizeStageBInheritedForegroundColors(result),
+    ...normalizeStageBInheritedForegroundColors(result, editableHtml),
     ...normalizeStageBInheritedIconStyles(result),
   ];
   normalizeStageBNativeButtonVariants(result);
   normalizeStageBStaticLinkSettings(result);
   normalizeStageBInvalidNativeForms(result, stageAHtml);
-  normalizeStageBSourceIdSelectorClasses(result, styleMap);
-  normalizeStageBSectionTagDefaults(result, styleMap);
-  normalizeStageBSourceControlSelectorCss(result, styleMap);
-  normalizeStageBSourceRichTextDescendantCss(result, styleMap);
-  normalizeStageBSourceAttributeSelectorCss(result, styleMap);
+  const sourceCss = extractStageBStyleText(stageAHtml);
+  const baseStyleMap = sourceCss ? { ...styleMap, rules: extractStageBCssRuleSummaries(topLevelStyleRules(sourceCss)) } : styleMap;
+  normalizeStageBSourceIdSelectorClasses(result, baseStyleMap);
+  normalizeStageBSectionTagDefaults(result, baseStyleMap);
+  normalizeStageBSourceControlSelectorCss(result, baseStyleMap);
+  normalizeStageBSourceRichTextDescendantCss(result, baseStyleMap);
+  normalizeStageBSourceAttributeSelectorCss(result, baseStyleMap);
   // Source-backed descendant CSS is restored during normalization. Canonicalize
   // its units and selector specificity in the same pass so a subsequent visual
   // repair does not alter the signed Bricks artifact before QA can consume it.
   normalizeStageBSourceRemUnitsForBricks(result);
   normalizeStageBControlSelectorSpecificity(result);
   normalizeStageBFlexDirectionControlKeys(result);
-  normalizeStageBBricksSettingsShape(result);
+  normalizeStageBBricksSettingsShape(result, { preserveElementStyles: isPixflowEditableHtmlImport(persistedConversionPlan) });
   result.diagnostics = objectValue(result.diagnostics);
   result.diagnostics.nativeEntranceNormalization = normalizeStageBNativeEntranceInteractions(result);
   normalizeStageBHeaderActionLayout(result);
@@ -22127,7 +27599,7 @@ async function normalizeStageBGeneratedArtifacts(prepared) {
   });
   normalizeStageBSectionDisplayDefaults(result);
   normalizeStageBGlobalClassLayoutOwners(result);
-  normalizeStageBHeadingInheritance(result);
+  normalizeStageBHeadingInheritance(result, editableHtml);
   normalizeStageBInlineTextWrappers(result);
   normalizeStageBChildReferences(result);
   normalizeStageBRootOnlyCustomCss(result, colorSystem);
@@ -22175,7 +27647,12 @@ async function normalizeStageBGeneratedArtifacts(prepared) {
   });
   result.diagnostics.baselineClassPreservation = baselineClassPreservation;
   result.diagnostics.bemClassPreservation = baselineClassPreservation;
-  result.diagnostics.directStyleClassPromotion = promoteStageBDirectStylesToClasses(result);
+  // On a deterministic import, inline controls and text-mark fallbacks
+  // belong to that element. Promoting them into a shared source class
+  // changes unrelated instances and can replace the class's own CSS.
+  result.diagnostics.directStyleClassPromotion = isPixflowEditableHtmlImport(persistedConversionPlan)
+    ? { applied: false, reason: 'preserve_element_control_ownership' }
+    : promoteStageBDirectStylesToClasses(result);
   // Direct-style promotion can add layout controls to an existing source
   // class after the first layout-owner pass. Reconcile the final class shape
   // immediately before QA so the class that owns flex/grid controls also owns
@@ -22189,7 +27666,10 @@ async function normalizeStageBGeneratedArtifacts(prepared) {
       result.baseline_preview_content,
     ],
     result.global_classes,
-    { sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(persistedConversionPlan) },
+    {
+      sourceFidelityClone: isPixflowStageBSourceFidelityClonePlan(persistedConversionPlan),
+      editableImport: isPixflowEditableHtmlImport(persistedConversionPlan),
+    },
   );
   // Direct-style promotion intentionally removes unclassed layout controls.
   // Re-apply the header template contract after that pass so wrappers that do
@@ -22246,6 +27726,7 @@ async function normalizeStageBGeneratedArtifacts(prepared) {
   }
   recordStageBInlineInheritanceClass(result);
   recordStageBBlockquoteInheritanceClass(result);
+  formatStageBStoredCssControls(result);
   await writeJsonFile(prepared.resultFile, result);
   await ensureStageBHandoffCritique(prepared, result);
 
@@ -22540,7 +28021,7 @@ function normalizeStageBNativeEntranceInteractions(result) {
   };
 }
 
-export function normalizeStageBBricksSettingsShape(result) {
+export function normalizeStageBBricksSettingsShape(result, { preserveElementStyles = false } = {}) {
   const globalClasses = Array.isArray(result.global_classes)
     ? result.global_classes
     : (Array.isArray(result.globalClasses) ? result.globalClasses : []);
@@ -22657,7 +28138,7 @@ export function normalizeStageBBricksSettingsShape(result) {
 
   for (const element of collectStageBAllElements(result)) {
     const templateArea = stageBElementTemplateArea(result, element);
-    const allowDirectElementStyles = templateArea === 'header' || templateArea === 'footer';
+    const allowDirectElementStyles = preserveElementStyles || templateArea === 'header' || templateArea === 'footer';
     visitSettings(objectValue(element?.settings), element, { allowDirectElementStyles });
   }
   for (const classItem of arrayValue(result.global_classes || result.globalClasses)) {
@@ -23419,7 +28900,7 @@ function ensureStageBCompilerInheritanceClass(globalClasses, kind, patch) {
  * section after conversion. Generated classes are keyed by the responsive
  * typography patch, making this pass shared, deterministic, and idempotent.
  */
-function normalizeStageBInheritedForegroundColors(result) {
+export function normalizeStageBInheritedForegroundColors(result, editableHtml = false) {
   if (!result || typeof result !== 'object') return [];
   const compilerClassIds = new Set();
 
@@ -23486,6 +28967,14 @@ function normalizeStageBInheritedForegroundColors(result) {
       if (color !== null) patch[typographyKey] = { color };
     }
     if (Object.keys(patch).length === 0) continue;
+
+    if (editableHtml && ['heading', 'text', 'text-basic'].includes(element.name)
+      && arrayValue(settings._cssGlobalClasses).length === 0
+      && ![...typographyKeys].some(key => objectValue(settings[key]).color)) {
+      settings._typography = { ...objectValue(settings._typography), color: { raw: 'inherit' } };
+      element.settings = settings;
+      continue;
+    }
 
     const signature = JSON.stringify(patch);
     let classItem = classByPatch.get(signature);
@@ -23711,6 +29200,7 @@ function normalizeStageBSourceIdSelectorClasses(result, styleMap) {
   if (idRules.size === 0) return;
 
   const globalClasses = arrayValue(result.global_classes || result.globalClasses);
+  const classById = new Map(globalClasses.map((classItem) => [classItem.id, classItem]));
   const buckets = [
     arrayValue(result.content),
     arrayValue(result.header_content),
@@ -23723,12 +29213,21 @@ function normalizeStageBSourceIdSelectorClasses(result, styleMap) {
     for (const element of elements) {
       const sourceId = findStageBAttributeValue(element, 'id');
       if (!sourceId || !idRules.has(sourceId)) continue;
+      const settings = objectValue(element.settings);
+      if (settings._cssId === sourceId) continue;
+      const name = `pixflow-source-id-${slugify(sourceId)}`;
+      // Editable conversion already chose a conflict-safe name for this ID.
+      // The legacy normalization must not reintroduce the unsuffixed class.
+      const hasPlannedClass = arrayValue(settings._cssGlobalClasses).some((id) => {
+        const plannedName = firstString(classById.get(id)?.name);
+        return id === deterministicBricksId(`stage-b-html-id:${sourceId}:${plannedName}`);
+      });
+      if (hasPlannedClass) continue;
       const classItem = ensureStageBGlobalClass(globalClasses, {
         id: deterministicBricksId(`stage-b-source-id-class:${sourceId}`),
-        name: `pixflow-source-id-${slugify(sourceId)}`,
+        name,
         settings: idRules.get(sourceId),
       });
-      const settings = objectValue(element.settings);
       settings._cssGlobalClasses = uniqueStrings([...arrayValue(settings._cssGlobalClasses), classItem.id]);
       element.settings = settings;
     }
@@ -23791,6 +29290,7 @@ function normalizeStageBSectionTagDefaults(result, styleMap) {
 
 function findStageBAttributeValue(element, name) {
   const wanted = firstString(name).toLowerCase();
+  if (wanted === 'id' && firstString(element?.settings?._cssId)) return firstString(element.settings._cssId);
   for (const attribute of arrayValue(objectValue(element?.settings)._attributes)) {
     if (firstString(attribute?.name).toLowerCase() === wanted) {
       return firstString(attribute?.value);
@@ -23997,19 +29497,24 @@ function normalizeStageBIconPlaceholderContracts(result, iconSystem) {
   return { added, placeholders: [...placeholders].sort() };
 }
 
-function normalizeStageBHeadingInheritance(result) {
+export function normalizeStageBHeadingInheritance(result, editableHtml = false) {
   // Pixflow-owned: Bricks Theme Styles set default heading color/font. Source
   // HTML often relies on inherited section/body typography, so only add
   // inherited heading controls when neither the element nor attached classes
   // specify the property.
   const globalClasses = arrayValue(result.global_classes || result.globalClasses);
   const classById = new Map(globalClasses.map((classItem) => [firstString(classItem?.id), classItem]).filter(([id]) => id));
-  const inheritColorClass = ensureStageBGlobalClass(globalClasses, {
-    id: deterministicBricksId('stage-b-heading-inherit:color'),
-    name: 'pixflow-source-heading-inherit-color',
-    settings: { _typography: { color: { raw: 'inherit' } } },
-  });
-  classById.set(inheritColorClass.id, inheritColorClass);
+  const inheritColorClassId = deterministicBricksId('stage-b-heading-inherit:color');
+  const ensureInheritColorClass = () => {
+    if (!classById.has(inheritColorClassId)) {
+      classById.set(inheritColorClassId, ensureStageBGlobalClass(globalClasses, {
+        id: inheritColorClassId,
+        name: 'pixflow-source-heading-inherit-color',
+        settings: { _typography: { color: { raw: 'inherit' } } },
+      }));
+    }
+    return classById.get(inheritColorClassId);
+  };
   const inheritFontClassId = deterministicBricksId('stage-b-heading-inherit:font');
   const buckets = [
     arrayValue(result.content),
@@ -24029,17 +29534,20 @@ function normalizeStageBHeadingInheritance(result) {
         .map((classId) => objectValue(classById.get(firstString(classId))?.settings)._typography)
         .map(objectValue);
       if (!hasStageBTypographyColor([elementTypography, ...attachedTypography])) {
-        classIds.push(inheritColorClass.id);
+        if (editableHtml && !classIds.length) elementTypography.color = { raw: 'inherit' };
+        else classIds.push(ensureInheritColorClass().id);
       }
-      if (elementTypography.color && objectValue(elementTypography.color).raw === 'inherit') {
+      if (!(editableHtml && !classIds.length) && objectValue(elementTypography.color).raw === 'inherit') {
         delete elementTypography.color;
-        classIds.push(inheritColorClass.id);
+        classIds.push(ensureInheritColorClass().id);
       }
       if (firstString(elementTypography['font-family']) === 'inherit' || firstString(elementTypography.fontFamily) === 'inherit') {
         delete elementTypography['font-family'];
         delete elementTypography.fontFamily;
       }
-      settings._cssGlobalClasses = uniqueStrings(classIds.filter((classId) => classId !== inheritFontClassId));
+      const retainedClassIds = uniqueStrings(classIds.filter((classId) => classId !== inheritFontClassId));
+      if (retainedClassIds.length) settings._cssGlobalClasses = retainedClassIds;
+      else delete settings._cssGlobalClasses;
       if (Object.keys(elementTypography).length > 0) {
         settings._typography = elementTypography;
       } else {
@@ -24106,6 +29614,25 @@ function ensureStageBGlobalClass(globalClasses, classItem) {
   return classItem;
 }
 
+// Format serialized builder controls after class merging and token substitution.
+function formatStageBStoredCssControls(result) {
+  const visited = new Set();
+  const groups = [result.content, result.global_classes, result.baseline_preview_content,
+    result.header_content, result.footer_content, result.stage_b_header?.content, result.stage_b_footer?.content];
+  for (const group of groups) {
+    for (const item of arrayValue(group)) {
+      const settings = item?.settings;
+      if (!settings || visited.has(settings)) continue;
+      visited.add(settings);
+      for (const key of Object.keys(settings)) {
+        if ((key === '_cssCustom' || key.startsWith('_cssCustom:')) && typeof settings[key] === 'string') {
+          settings[key] = formatBricksControlCss(settings[key]);
+        }
+      }
+    }
+  }
+}
+
 function normalizeStageBRootOnlyCustomCss(result, colorSystem = {}) {
   // Pixflow-owned: keep custom CSS for selectors Bricks cannot express, but
   // remove routine %root% declarations after they have been mapped to native
@@ -24151,6 +29678,280 @@ function stripStageBRootOnlyRoutineCustomCss(customCss, settings = null, context
   return rewriteStageBRootScopedCustomCss(text, settings, context).trim();
 }
 
+function hasPixflowBricks25Controls(compatibility) {
+  const version = firstString(compatibility?.bricksVersion).match(/^(\d+)\.(\d+)/);
+  return Boolean(version && (Number(version[1]) > 2
+    || (Number(version[1]) === 2 && Number(version[2]) >= 5)));
+}
+
+function isPixflowEditableGradientImage(value) {
+  const layers = splitPixflowCssCommaList(value);
+  const gradient = /^(?:repeating-)?(?:linear|radial|conic)-gradient\([\s\S]+\)$/i;
+  const imageUrl = /^url\(\s*(?:"https:\/\/[^"]+"|'https:\/\/[^']+'|https:\/\/[^\s"'()]+)\s*\)$/i;
+  return !/[;{}]/.test(value) && layers.some(layer => gradient.test(layer))
+    && layers.every(layer => gradient.test(layer) || imageUrl.test(layer));
+}
+
+const PIXFLOW_EDITABLE_NATIVE_GRID_PROPERTIES = new Map([
+  ['grid-column', '_gridItemColumnSpan'],
+  ['grid-row', '_gridItemRowSpan'],
+  ['grid-auto-columns', '_gridAutoColumns'],
+  ['grid-auto-rows', '_gridAutoRows'],
+  ['grid-auto-flow', '_gridAutoFlow'],
+]);
+
+// Attribute-qualified layout belongs to the original wrapper. Keep the
+// qualifier on its selector so other consumers of that class do not change.
+// Do not replace a state-dependent rule with unconditional image settings.
+function assignPixflowImageContexts(elements, classInfo) {
+  const byId = new Map(elements.map(element => [element.id, element]));
+  const classes = new Map(classInfo.globalClasses.map(owner => [owner.id, owner]));
+  const wrappers = new Map();
+  for (const image of elements) {
+    if (image.name !== 'image') continue;
+    const parent = byId.get(image.parent);
+    const wrapper = parent?.settings?.customTag === 'picture' ? byId.get(parent.parent) : parent;
+    if (!wrapper) continue;
+    const classId = arrayValue(wrapper.settings?._cssGlobalClasses)
+      .find(id => classInfo.sourceClassNameByClassId.has(id));
+    const owner = classes.get(classId) || wrapper;
+    for (const { name, value } of arrayValue(wrapper.settings?._attributes)) {
+      if (!name.startsWith('data-') || name === 'data-pf-source-id') continue;
+      if (!wrappers.has(name)) wrappers.set(name, new Map());
+      const targets = wrappers.get(name);
+      if (!targets.has(owner)) targets.set(owner, new Set());
+      targets.get(owner).add(value);
+    }
+  }
+  if (!wrappers.size) return;
+  for (const rule of classInfo.editableDeclarations) {
+    if (rule.media || rule.condition || rule.important) continue;
+    const match = rule.selector?.match(/^\[(data-[\w-]+)(?:=["']?([\w-]+)["']?)?\](?::not\(\.[\w-]+\))?(?:\s+img)?$/);
+    if (!match || !wrappers.has(match[1])) continue;
+    const key = { 'object-fit': '_objectFit', 'object-position': '_objectPosition' }[rule.property];
+    const settings = key ? { [key]: rule.value } : mapPixflowNativeIdDescendantDeclaration(
+      rule.property, rule.value, { ...classInfo.fontOptions, cssVariables: classInfo.cssVariables });
+    if (!Object.keys(settings).length) continue;
+    for (const [owner, values] of wrappers.get(match[1])) {
+      if (match[2] && !values.has(match[2])) continue;
+      const selector = '&' + rule.selector;
+      const selectors = owner.selectors ||= [];
+      let target = selectors.find(item => item.selector === selector);
+      if (!target) {
+        target = { id: deterministicBricksId('image-context:' + owner.id + ':' + selector), selector, settings: {} };
+        selectors.push(target);
+      }
+      mergePixflowStageBSettings(target.settings, settings);
+    }
+  }
+}
+
+// A folded inline descendant still consumes the original class. Count both
+// source and projected members before transferring a shared local effect.
+function assignPixflowSharedInlineCss(elements, root, classInfo) {
+  const counts = new Map();
+  for (const node of flattenPixflowHtmlElements(root)) {
+    for (const name of new Set(pixflowStageBHtmlClassList(node))) {
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+  }
+  const members = new Map();
+  for (const { settings } of elements) {
+    for (const id of arrayValue(settings?._cssGlobalClasses)) {
+      if (!members.has(id)) members.set(id, []);
+      members.get(id).push(settings);
+    }
+  }
+  const rules = classInfo.editableDeclarations || [];
+  const written = new Set(rules.map(rule => rule.property));
+  if (written.has('all')) return;
+  for (const owner of classInfo.globalClasses) {
+    const name = classInfo.sourceClassNameByClassId.get(owner.id);
+    const group = members.get(owner.id);
+    if (!name || !group || counts.get(name) !== group.length) continue;
+    const css = group[0]._cssCustom;
+    if (!css || !/^\s*%root%\s*\{[^{}]*\}\s*$/.test(css)
+      || group.some(settings => settings._cssCustom !== css)) continue;
+    const declarations = parseStageBCssDeclarations(css.slice(css.indexOf('{') + 1, css.lastIndexOf('}')));
+    // Moving an inline declaration to class specificity must never let a
+    // competing rule win. Keep mixed values, state rules and priorities local.
+    if (!Object.keys(declarations).length || Object.entries(declarations).some(([property, value]) =>
+      CSS_IMPORTANT_SUFFIX.test(value) || written.has(property)
+      || (!property.startsWith('--') && written.has(property.split('-')[0])))) continue;
+    owner.settings._cssCustom = [owner.settings._cssCustom, css].filter(Boolean).join('\n');
+    for (const settings of group) delete settings._cssCustom;
+  }
+}
+
+// Keep the condition on the class. A plain tag descendant has its own
+// declarations and can inherit a different value from the variant root.
+const PIXFLOW_EDITABLE_CLASS_VARIANT = /^%root%\.[a-z_][\w-]*(?:\s+[a-z][\w-]*)?$/i;
+
+// Scripted pages can still have static descendant rules. A rule such as
+// .meter .track i can appear in both class sheets. Plan the move before
+// rewriting either sheet so class order cannot leave a competing copy.
+function planPixflowNestedClassControls(classes, classOwners, { nativeSelectorOwners, editableDeclarations }) {
+  const groups = new Map();
+  const pattern = /^(\.[a-z_][\w-]*)\s+(\.?[a-z_][\w-]*(?:\s+\.?[a-z_][\w-]*)+)$/i;
+  for (const owner of classes.values()) {
+    const css = owner.settings?._cssCustom;
+    if (!css || !css.includes('%root%')) continue;
+    const prefix = '.' + encodePixflowCssIdentifier(owner.name);
+    for (const item of parsePixflowStylesheetDeclarations(css)) {
+      const full = item.selector.replace('%root%', () => prefix).replace(/\s+/g, ' ');
+      const match = pattern.exec(full);
+      const placeholder = full === prefix + '::placeholder';
+      const root = placeholder ? owner : match && classes.get(match[1].slice(1));
+      if (!root || !classOwners.has(root.id)) continue;
+      const selector = placeholder ? '&::placeholder' : match[2];
+      const group = groups.get(full) || { root, selector, properties: new Map() };
+      groups.set(full, group);
+      const prev = group.properties.get(item.property);
+      // Keep responsive overrides, resets and interaction timelines in
+      // source order. In particular, transform and transition longhands
+      // can be controlled by JS through another parent selector.
+      const safe = !item.important && !item.media && !item.condition
+        && (placeholder ? /^(?:color|font-size|font-weight|font-style|letter-spacing|opacity)$/.test(item.property)
+          : /^(?:opacity|display|width|height|font-style|padding|margin-(?:top|right|bottom|left))$/.test(item.property));
+      group.properties.set(item.property, safe && (!prev || prev.value === item.value)
+        ? { value: item.value, onRoot: root === owner || prev?.onRoot }
+        : { value: null });
+    }
+  }
+  // Generated sheets may have evaluated an unresolved var() to its
+  // fallback. Use the authored expression so later overrides still work.
+  for (const declaration of editableDeclarations) {
+    const group = groups.get(declaration.selector.replace(/\s+/g, ' '));
+    const item = group?.properties.get(declaration.property);
+    if (!item) continue;
+    if (declaration.media || declaration.condition || declaration.important
+      || (item.authored && item.authored !== declaration.value)) item.onRoot = false;
+    item.authored = declaration.value;
+  }
+  const moved = new Map();
+  for (const [full, { root, selector, properties }] of groups) {
+    if (nativeSelectorOwners.has(full) || root.selectors?.some(item => item.selector === selector)) continue;
+    const settings = {};
+    const values = new Map();
+    for (const [property, item] of properties) {
+      if (!item.onRoot || !item.value || !item.authored) continue;
+      const native = mapPixflowNativeIdDescendantDeclaration(property, item.authored, { frozenSource: true });
+      if (!Object.keys(native).length || native._cssCustom) continue;
+      mergePixflowStageBSettings(settings, native);
+      values.set(property, item.value);
+    }
+    if (!values.size) continue;
+    (root.selectors ||= []).push({ id: deterministicBricksId('nested-css:' + root.id + ':' + selector), selector, settings });
+    nativeSelectorOwners.set(full, { id: root.id, selector });
+    moved.set(full, values);
+  }
+  return moved;
+}
+
+function applyPixflowEditableFallbackControls(elementBuckets, classInfo, compatibility, frozenSource) {
+  const { globalClasses, nativeSelectorOwners } = classInfo;
+  const gridElements = new Set(['section', 'container', 'block', 'div']);
+  const hasNativeControls = hasPixflowBricks25Controls(compatibility);
+  const classOwners = new Map();
+  const classes = new Map(globalClasses.map(owner => [owner.name, owner]));
+  let nested = null;
+  const lift = (owner, acceptsPlacement) => {
+    const settings = owner.settings;
+    if (!firstString(settings?._cssCustom)) return;
+    const contested = new Set();
+    // A class toggled by a script is still an editable Bricks selector.
+    // Keep the condition on its owner, never apply it to the initial state.
+    const classVariants = hasNativeControls && classes.get(owner.name) === owner
+      && /%root%\.[a-z_][\w-]*(?:\s+[a-z][\w-]*)?\s*\{/i.test(settings._cssCustom);
+    if (frozenSource || classVariants) {
+      const selectors = new Map();
+      for (const item of parsePixflowStylesheetDeclarations(settings._cssCustom)) {
+        if (!item.property) continue;
+        // Two states on the same target can compete, so retain their
+        // source order. The same state on disjoint tags does not compete.
+        const group = classVariants && PIXFLOW_EDITABLE_CLASS_VARIANT.test(item.selector)
+          ? item.selector.split(/\s+/)[0] : item.selector;
+        if (selectors.has(item.property) && selectors.get(item.property) !== group) contested.add(item.property);
+        selectors.set(item.property, group);
+      }
+    }
+    const css = rewriteStageBRootScopedCustomCss(settings._cssCustom, settings, {
+      editableFallbackControls: {
+        acceptsPlacement, supportsCustomGradient: hasNativeControls, frozenSource, classVariants, owner, classes, contested, nativeSelectorOwners, nested,
+      },
+    });
+    if (css.trim()) settings._cssCustom = css;
+    else delete settings._cssCustom;
+  };
+  for (const element of elementBuckets.flat()) {
+    const acceptsPlacement = gridElements.has(element.name);
+    lift(element, acceptsPlacement);
+    for (const id of arrayValue(element.settings?._cssGlobalClasses)) {
+      classOwners.set(id, acceptsPlacement && (classOwners.get(id) ?? true));
+    }
+  }
+  if (hasNativeControls && !frozenSource) nested = planPixflowNestedClassControls(classes, classOwners, classInfo);
+  for (const globalClass of globalClasses) {
+    if (classOwners.has(globalClass.id)) lift(globalClass, classOwners.get(globalClass.id));
+  }
+}
+
+// Bricks selectors are relative to the owner and only accept a leading &.
+// For '.parent %root%' use the existing parent class, keeping the entire
+// child condition intact. An unknown prefix or unsupported value stays put.
+function liftPixflowScopedSelector(header, body, { owner, classes, contested, classVariants, nativeSelectorOwners }) {
+  if (!header.includes('%root%') || /[,{}]|::|@/.test(header) || /[{}]|!\s*important/i.test(body)) return null;
+  let selector = header.replace(/^%root%/, '&');
+  if (!selector.startsWith('&')) {
+    const prefix = header.match(/^\.([a-z_][\w-]*)(?=\s|[.>:\[])/i);
+    if (!prefix || !classes.has(prefix[1]) || classes.get(owner.name) !== owner) return null;
+    selector = '&' + header.slice(prefix[0].length).replace('%root%', '.' + encodePixflowCssIdentifier(owner.name));
+    owner = classes.get(prefix[1]);
+  }
+  // Avoid dynamic functions, pseudo-elements and nested selector lists.
+  if (!/^&(?:[a-z0-9_.#\s>-]|\[data-[\w-]+(?:=(?:"[\w-]+"|'[\w-]+'|[\w-]+))?\]|:(?:hover|active|focus|focus-visible)\b)+$/i.test(selector)
+    || /^&[a-z0-9_-]/i.test(selector)) return null;
+  // Component-scoped utility rules frequently repeat in multiple bundles.
+  // Bricks hoists native selector CSS, changing precedence against the base
+  // class and ID branches if a competing control is already present.
+  if (/\[data-v-/i.test(selector) && owner.settings && Object.keys(owner.settings).some(key => key !== '_cssCustom')) return null;
+  const entries = parsePixflowDeclarationBlock(body);
+  if (!entries.length || new Set(entries.map(([key]) => key)).size !== entries.length) return null;
+  const lifted = {};
+  const fallback = [];
+  const variantProperties = new Set();
+  for (const [property, value] of entries) {
+    const native = mapPixflowNativeIdDescendantDeclaration(property, value, { frozenSource: true });
+    if (contested.has(property) || !Object.keys(native).length || native._cssCustom) {
+      fallback.push(property + ': ' + value + ';');
+    } else {
+      mergePixflowStageBSettings(lifted, native);
+      variantProperties.add(property);
+    }
+  }
+  if (!Object.keys(lifted).length) return null;
+  // A script-applied class is absent from the initial DOM. Record just
+  // the declarations actually owned by this selector so a page-level
+  // duplicate cannot override edits in Bricks.
+  if (classVariants && PIXFLOW_EDITABLE_CLASS_VARIANT.test(header)) {
+    const key = '.' + encodePixflowCssIdentifier(owner.name) + selector.slice(1);
+    const previous = nativeSelectorOwners.get(key);
+    if (previous && (previous.id !== owner.id || previous.selector !== selector)) return null;
+    nativeSelectorOwners.set(key, {
+      id: owner.id, selector, variantProperties: new Set([...(previous?.variantProperties || []), ...variantProperties]),
+    });
+  }
+  const selectors = owner.selectors ||= [];
+  const existing = selectors.find(item => item.selector === selector);
+  if (existing) mergePixflowStageBSettings(existing.settings, lifted);
+  else selectors.push({
+    id: deterministicBricksId('scoped-css:' + owner.id + ':' + selector),
+    selector,
+    settings: lifted,
+  });
+  return fallback.length ? header + ' {\n  ' + fallback.join('\n  ') + '\n}' : '';
+}
+
 function rewriteStageBRootScopedCustomCss(customCss, settings, context = {}) {
   // Pixflow-owned: model repair passes may append native declarations beside
   // pseudo rules, inside media queries, or on a Bricks-supported state. Walk
@@ -24180,6 +29981,10 @@ function rewriteStageBRootScopedCustomCss(customCss, settings, context = {}) {
 
     const mediaMatch = header.match(/^@media\s+(.+)$/i);
     if (mediaMatch) {
+      if (context.editableFallbackControls) {
+        blocks.push(originalBlock);
+        continue;
+      }
       const suffixes = pixflowStageBResponsiveSuffixesForMediaCondition(mediaMatch[1]);
       if (suffixes.length === 0) {
         blocks.push(originalBlock);
@@ -24209,7 +30014,20 @@ function rewriteStageBRootScopedCustomCss(customCss, settings, context = {}) {
       && stateMatches.every(Boolean)
       && stateMatches.every((match) => firstString(match?.[1]).toLowerCase() === firstString(stateMatches[0]?.[1]).toLowerCase());
     if (!baseRootRule && !stateRootRule) {
-      blocks.push(originalBlock);
+      const controls = context.editableFallbackControls;
+      if (controls?.nested?.size && controls.classes.get(controls.owner.name) === controls.owner) {
+        const full = header.replace('%root%', () => '.' + encodePixflowCssIdentifier(controls.owner.name)).replace(/\s+/g, ' ');
+        const moved = controls.nested.get(full);
+        if (moved) {
+          const remaining = parsePixflowDeclarationBlock(body).filter(([key, value]) => moved.get(key) !== value);
+          if (remaining.length) blocks.push(header + ' {\n  ' + remaining.map(([key, value]) => key + ': ' + value + ';').join('\n  ') + '\n}');
+          continue;
+        }
+      }
+      const simpleVariant = controls?.classVariants && PIXFLOW_EDITABLE_CLASS_VARIANT.test(header);
+      const rewritten = controls?.frozenSource || simpleVariant
+        ? liftPixflowScopedSelector(header, body, controls) : null;
+      if (rewritten !== '') blocks.push(rewritten ?? originalBlock);
       continue;
     }
 
@@ -24228,6 +30046,32 @@ function rewriteStageBRootScopedCustomCss(customCss, settings, context = {}) {
       : '';
     const customDeclarations = {};
     for (const [property, value] of Object.entries(parsedDeclarations)) {
+      if (context.editableFallbackControls) {
+        const { acceptsPlacement, supportsCustomGradient } = context.editableFallbackControls;
+        if (stateRootRule && context.editableFallbackControls.frozenSource
+          && property === 'text-decoration' && /^(?:none|underline|line-through)$/.test(value)) {
+          const state = stateMatches[0][1].toLowerCase();
+          mergePixflowStageBSettings(settings, { ['_typography:' + state]: { 'text-decoration': value } });
+          continue;
+        }
+        if (baseRootRule && !CSS_IMPORTANT_SUFFIX.test(value)) {
+          const borderSide = property.match(/^border-(top|right|bottom|left)-style$/)?.[1];
+          if (borderSide && settings._border?.style === value
+            && firstString(settings._border.width?.[borderSide])) continue;
+          const placementKey = acceptsPlacement && PIXFLOW_EDITABLE_NATIVE_GRID_PROPERTIES.get(property);
+          if (placementKey) {
+            settings[placementKey] = value;
+            continue;
+          }
+          if (supportsCustomGradient && /^(?:background|background-image)$/.test(property)
+            && isPixflowEditableGradientImage(value)) {
+            settings._gradient = { gradientType: 'custom', custom: value };
+            continue;
+          }
+        }
+        customDeclarations[property] = value;
+        continue;
+      }
       if (
         property.startsWith('--')
         && context.managedCssVariables instanceof Set
@@ -24239,7 +30083,7 @@ function rewriteStageBRootScopedCustomCss(customCss, settings, context = {}) {
         // the final Stage B gate.
         continue;
       }
-      if (/!important\s*$/i.test(value)) {
+      if (CSS_IMPORTANT_SUFFIX.test(value)) {
         customDeclarations[property] = value;
         continue;
       }
@@ -24835,12 +30679,17 @@ async function analyzeStageBResult(prepared, options = {}) {
   if (Object.keys(stagedIconSystem).length > 0 && Object.keys(resultIconSystem).length === 0) {
     warnings.push(stageBIssue('stage_b_icon_system_missing', 'p1', 'stage-b-icon-system.json exists but bricks-result.json.stage_b_icon_system is missing; Stage B insertion cannot preinstall source Tabler SVG icons.'));
   }
-  const pageSettingsIssues = inspectStageBPageSettings(pageSettings, result);
-  issues.push(...pageSettingsIssues.errors);
-  warnings.push(...pageSettingsIssues.warnings);
   const sourceMap = objectValue(await readOptionalJson(prepared.sourceMapFile || ''));
   const stageAHtml = await readOptionalText(firstString(sourceMap?.source?.artifactFile));
+  const editableHtml = isPixflowEditableHtmlImport({ conversionPolicy });
+  const pageSettingsIssues = inspectStageBPageSettings(pageSettings, result, editableHtml ? stageAHtml : '');
+  issues.push(...pageSettingsIssues.errors);
+  warnings.push(...pageSettingsIssues.warnings);
   const sourceContainsH1 = /<h1\b/i.test(stageAHtml);
+  const editableSourceIds = editableHtml
+    ? new Set(flattenPixflowHtmlElements(parsePixflowStageBHtmlDocument(stageAHtml))
+      .map(node => pixflowStageBAttr(node, 'id')).filter(Boolean))
+    : new Set();
   const styleMap = objectValue(await readOptionalJson(prepared.styleMapFile || ''));
   const sourceFidelityIssues = inspectStageBSourceCssFidelity({
     styleMap,
@@ -24951,12 +30800,10 @@ async function analyzeStageBResult(prepared, options = {}) {
     .filter(Boolean);
   const templateContainsH1 = [headerContent, footerContent].some((elements) => (
     (headerIncluded || footerIncluded)
-    && elements.some((element) => (
-      firstString(element?.name) === 'heading'
-      && /^h1$/i.test(firstString(objectValue(element?.settings).tag, objectValue(element?.settings).customTag))
-    ))
+    && elements.some(element => stageBSemanticHeadingTag(element) === 'h1')
   ));
   const validation = inspectStageBBricksPayload(content, globalClasses, prepared.workspaceDir, {
+    editableSourceIds,
     // Uploaded HTML is a clone contract: do not invent an H1 when the source
     // document does not have one. Generated page routes still retain the
     // semantic H1 requirement, while source-faithful clones follow the input.
@@ -24982,6 +30829,7 @@ async function analyzeStageBResult(prepared, options = {}) {
       issues.push(stageBIssue('stage_b_header_content_empty', 'p0', 'stage_b_header.content must contain Bricks elements when includeHeader is true.'));
     } else {
       headerValidation = inspectStageBBricksPayload(headerContent, globalClasses, prepared.workspaceDir, {
+        editableSourceIds,
         requireTopLevelSection: false,
         iconSystem,
         inlineMarkupClassNames,
@@ -25030,6 +30878,7 @@ async function analyzeStageBResult(prepared, options = {}) {
       issues.push(stageBIssue('stage_b_footer_content_empty', 'p0', 'stage_b_footer.content must contain Bricks elements when includeFooter is true.'));
     } else {
       footerValidation = inspectStageBBricksPayload(footerContent, globalClasses, prepared.workspaceDir, {
+        editableSourceIds,
         requireTopLevelSection: false,
         iconSystem,
         inlineMarkupClassNames,
@@ -25163,6 +31012,26 @@ function countStageBSafeCssStateControls(elements) {
   }, 0);
 }
 
+function stageBSemanticHeadingTag(element) {
+  if (!['div', 'heading', 'block', 'section'].includes(element?.name)) return '';
+  const settings = objectValue(element.settings);
+  const tag = firstString(settings.tag === 'custom' ? settings.customTag : settings.tag).toLowerCase();
+  return /^h[1-6]$/.test(tag) ? tag : '';
+}
+
+function stageBIsInlineHeadingPart(element, byId) {
+  if (element.settings?.tag !== 'custom' || !headingInlineTags.has(element.settings?.customTag)) return false;
+  const seen = new Set();
+  let parent = byId.get(element.parent);
+  while (parent && !seen.has(parent.id)) {
+    if (stageBSemanticHeadingTag(parent)) return true;
+    if (parent.name !== 'div' || !headingInlineTags.has(parent.settings?.customTag)) return false;
+    seen.add(parent.id);
+    parent = byId.get(parent.parent);
+  }
+  return false;
+}
+
 function inspectStageBBricksPayload(content, globalClasses, workspaceDir = '', options = {}) {
   const errors = [];
   const warnings = [];
@@ -25248,6 +31117,7 @@ function inspectStageBBricksPayload(content, globalClasses, workspaceDir = '', o
   }
 
   const globalClassById = buildStageBGlobalClassMap(globalClasses);
+  const elementsById = new Map(content.filter(Boolean).map(element => [element.id, element]));
 
   for (const [index, element] of content.entries()) {
     if (!element || typeof element !== 'object' || Array.isArray(element)) {
@@ -25266,7 +31136,8 @@ function inspectStageBBricksPayload(content, globalClasses, workspaceDir = '', o
     ids.add(id);
     const safeCssStateIsland = name === 'html'
       && isStageBSafeCssStateControlIsland(firstString(objectValue(element.settings).html));
-    if (!allowed.has(name) && !safeCssStateIsland) {
+    const isWordSpace = name === 'html' && /^(?:&#(?:9|10|12|13|32);)+$/.test(element.settings?.html || '');
+    if (!allowed.has(name) && !safeCssStateIsland && !isWordSpace) {
       errors.push(stageBIssue('stage_b_unsupported_element', 'p0', `Unsupported Bricks element "${name}".`));
     } else {
       supportedElementCount += 1;
@@ -25306,7 +31177,7 @@ function inspectStageBBricksPayload(content, globalClasses, workspaceDir = '', o
         `Element "${id}" sets direct style keys (${disallowedDirectStyleKeys.slice(0, 10).join(', ')}). Stage B must put source CSS in global classes, not Bricks element/ID styling.`
       ));
     }
-    if (firstString(settings._cssId)) {
+    if (firstString(settings._cssId) && !options.editableSourceIds?.has(settings._cssId)) {
       errors.push(stageBIssue('stage_b_css_id_option_disallowed', 'p0', `Element "${id}" sets Bricks _cssId. Preserve source ids as _attributes only when needed for anchors; do not write the Bricks ID option in Stage B.`));
     }
     const elementIconUsages = safeCssStateIsland
@@ -25330,17 +31201,14 @@ function inspectStageBBricksPayload(content, globalClasses, workspaceDir = '', o
     const settingsIssues = inspectStageBBricksSettings(settings, `Element "${id}"`);
     errors.push(...settingsIssues.errors);
     warnings.push(...settingsIssues.warnings);
+    const semanticTag = stageBSemanticHeadingTag(element);
+    if (semanticTag) headingTagCounts[semanticTag] += 1;
     if (name === 'heading') {
       if (Object.prototype.hasOwnProperty.call(settings, 'tagName')) {
         errors.push(stageBIssue('stage_b_heading_uses_tag_name', 'p0', `Heading element "${id}" uses tagName; Bricks requires settings.tag for semantic heading tags.`));
       }
-      const tag = firstString(settings.tag).toLowerCase();
-      const customTag = firstString(settings.customTag).toLowerCase();
-      const semanticTag = /^h[1-6]$/.test(tag) ? tag : (/^h[1-6]$/.test(customTag) ? customTag : '');
-      if (!semanticTag) {
+      if (!semanticTag && !stageBIsInlineHeadingPart(element, elementsById)) {
         errors.push(stageBIssue('stage_b_heading_tag_missing', 'p0', `Heading element "${id}" must set settings.tag to h1-h6 so Bricks renders the intended semantic tag.`));
-      } else if (Object.prototype.hasOwnProperty.call(headingTagCounts, semanticTag)) {
-        headingTagCounts[semanticTag] += 1;
       }
     }
     const attributeIssues = inspectStageBElementAttributes(settings, id);
@@ -25462,6 +31330,10 @@ const STAGE_B_SCRIPT_LIBRARY_SETTINGS = {
   pixflowJsLibraryThree: 'three',
   pixflowJsLibraryD3: 'd3',
   pixflowJsLibraryP5: 'p5',
+  pixflowJsLibraryChartJs: 'chart-js',
+  pixflowJsLibraryAnimeLegacy: 'anime-js-legacy',
+  pixflowJsLibraryAnimeModule: 'anime-js-module',
+  pixflowJsLibraryUnicornStudio: 'unicorn-studio',
 };
 
 const STAGE_B_SCRIPT_LIBRARY_ALIASES = {
@@ -25482,6 +31354,10 @@ const STAGE_B_SCRIPT_LIBRARY_ALIASES = {
   p5: 'p5',
   p5js: 'p5',
   'p5-js': 'p5',
+  'chart-js': 'chart-js',
+  'anime-js-legacy': 'anime-js-legacy',
+  'anime-js-module': 'anime-js-module',
+  'unicorn-studio': 'unicorn-studio',
 };
 
 function normalizeStageBScriptLibraryIds(value) {
@@ -25513,7 +31389,7 @@ function normalizeStageBScriptLibraryIds(value) {
     if (id === 'gsap-scrolltrigger') normalized.push('gsap');
   }
 
-  return ['gsap', 'gsap-scrolltrigger', 'three', 'd3', 'p5'].filter((id) => normalized.includes(id));
+  return [...Object.values(STAGE_B_SCRIPT_LIBRARY_SETTINGS)].filter((id) => normalized.includes(id));
 }
 
 function isTruthySettingValue(value) {
@@ -25546,7 +31422,7 @@ function detectStageBScriptLibraryUsage(value) {
   return normalizeStageBScriptLibraryIds(ids);
 }
 
-function inspectStageBPageSettings(pageSettings, result = {}) {
+function inspectStageBPageSettings(pageSettings, result = {}, editableSource = '') {
   const errors = [];
   const warnings = [];
   const settings = objectValue(pageSettings);
@@ -25556,6 +31432,7 @@ function inspectStageBPageSettings(pageSettings, result = {}) {
     'customScriptsBodyHeader',
     'customScriptsBodyFooter',
     'pixflowScriptFragments',
+    'pixflowHtmlImportMotion',
     'headerDisabled',
     'footerDisabled',
     ...Object.keys(STAGE_B_SCRIPT_LIBRARY_SETTINGS),
@@ -25570,6 +31447,9 @@ function inspectStageBPageSettings(pageSettings, result = {}) {
     settings.pixflow_js_libraries,
   ]);
   const usedLibraries = detectStageBScriptLibraryUsage(settings);
+  const authoredGlyphs = new Set(extractStageBScripts(editableSource)
+    .flatMap(script => script.javascriptCode.match(/<svg\b[\s\S]*?<\/svg>/gi) || [])
+    .filter(isPixflowLiteralSvgGlyph));
   for (const [key, value] of Object.entries(settings)) {
     if (!allowedKeys.has(key)) {
       warnings.push(stageBIssue('stage_b_page_settings_unknown_key', 'p1', `Page settings include "${key}". Keep Stage B page settings to Bricks custom CSS/script fields and Pixflow JS library toggles.`));
@@ -25581,9 +31461,15 @@ function inspectStageBPageSettings(pageSettings, result = {}) {
         !firstString(fragment?.id)
         || !firstString(fragment?.code)
         || firstString(fragment?.placement) !== 'bodyFooter'
+        || (fragment.scriptType !== undefined && (!['importmap', 'module'].includes(fragment.scriptType)
+          || settings.pixflowHtmlImportMotion !== true))
       ))) {
         errors.push(stageBIssue('stage_b_page_script_fragments_invalid', 'p0', 'pixflowScriptFragments must contain identified bodyFooter code fragments.'));
       }
+      continue;
+    }
+    if (key === 'pixflowHtmlImportMotion') {
+      if (value !== true) errors.push(stageBIssue('stage_b_page_settings_value_invalid', 'p0', 'HTML import motion must be enabled with a boolean.'));
       continue;
     }
     if (STAGE_B_SCRIPT_LIBRARY_SETTINGS[key]) {
@@ -25603,7 +31489,8 @@ function inspectStageBPageSettings(pageSettings, result = {}) {
       continue;
     }
     if (key === 'customCss') {
-      if (/@import\b|@font-face\b|fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(value)) {
+      const withoutLocalAliases = editableSource ? value.replace(pixflowSafeLocalFontAliasRule, '') : value;
+      if (/@import\b|@font-face\b|fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(withoutLocalAliases)) {
         errors.push(stageBIssue('stage_b_page_settings_font_import', 'p0', 'Page customCss must not import fonts. Use stage-b-font-system.json and Pixflow font installation.'));
       }
       if (/<script\b|https?:\/\/|cdn\./i.test(value)) {
@@ -25617,10 +31504,12 @@ function inspectStageBPageSettings(pageSettings, result = {}) {
     if (/fonts\.googleapis\.com|fonts\.gstatic\.com|@font-face|document\.createElement\(['"]link['"]\)/i.test(value)) {
       errors.push(stageBIssue('stage_b_page_script_font_import', 'p0', `Page setting "${key}" must not load fonts. Use stage-b-font-system.json and Pixflow's Bricks Google Font installer.`));
     }
-    if (/https?:\/\/|cdn\.|unpkg\.com|jsdelivr\.net|cdnjs\.cloudflare\.com|document\.createElement\(['"]script['"]\)|import\s*\(/i.test(value)) {
+    const codeWithoutAuthoredGlyphs = value.replace(/<svg\b[\s\S]*?<\/svg>/gi, markup =>
+      authoredGlyphs.has(markup) ? '' : markup);
+    if (/https?:\/\/|cdn\.|unpkg\.com|jsdelivr\.net|cdnjs\.cloudflare\.com|document\.createElement\(['"]script['"]\)|import\s*\(/i.test(codeWithoutAuthoredGlyphs)) {
       errors.push(stageBIssue('stage_b_page_script_external_library', 'p0', `Page setting "${key}" must not load external JavaScript. Use Pixflow page-scoped JS library toggles for supported libraries.`));
     }
-    if (/<svg\b/i.test(value)) {
+    if (/<svg\b/i.test(codeWithoutAuthoredGlyphs)) {
       errors.push(stageBIssue('stage_b_page_script_raw_svg_icon', 'p0', `Page setting "${key}" contains raw SVG markup. Use stage-b-icon-system.json and Pixflow's SVG icon installer.`));
     }
   }
@@ -26896,7 +32785,7 @@ function stageBCustomCssTargetsOnlyUnexposedInlineMarkup(customCss, inlineMarkup
 }
 
 function isPixflowStageBAllowedHtmlAttributeName(value) {
-  return /^(?:data|aria)-[A-Za-z0-9_-]+$|^(?:id|role|tabindex|title|href|type|name|hidden|inert|dir|lang|draggable|contenteditable|spellcheck|download|hreflang|referrerpolicy|action|method|enctype|accept-charset|novalidate|cite|scope|headers|colspan|rowspan|datetime|min|max|low|high|optimum|value|width|height|open|reversed|start)$/i.test(firstString(value));
+  return /^(?:data|aria)-[A-Za-z0-9_-]+$|^(?:id|role|tabindex|title|href|type|name|hidden|inert|popover|popovertarget|popovertargetaction|dir|lang|translate|theme|draggable|contenteditable|spellcheck|download|hreflang|referrerpolicy|action|method|enctype|accept-charset|novalidate|for|cite|scope|headers|colspan|rowspan|datetime|min|max|low|high|optimum|value|width|height|open|reversed|start)$/i.test(firstString(value));
 }
 
 function normalizeStageBSourceRichTextDescendantCss(result, styleMap) {
@@ -27436,11 +33325,7 @@ function collectStageBInlineMarkupClassNamesFromValue(value, classNames) {
   if (!value) return;
   if (typeof value === 'string') {
     for (const match of value.matchAll(/\bclass\s*=\s*(["'])(.*?)\1/gi)) {
-      for (const className of String(match[2] || '').split(/\s+/)) {
-        if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(className)) {
-          classNames.push(className);
-        }
-      }
+      classNames.push(...classListFromAttr(decodeHtmlEntities(match[2])));
     }
     return;
   }
@@ -37826,7 +43711,8 @@ class CliError extends Error {
   }
 }
 
-if (path.resolve(firstString(process.argv[1])) === path.resolve(fileURLToPath(import.meta.url))) {
+if (typeof PIXFLOW_HTML_COMPILER_WORKER === 'undefined'
+  && path.resolve(firstString(process.argv[1])) === path.resolve(fileURLToPath(import.meta.url))) {
   main().catch((error) => {
     if (error instanceof CliError) {
       printError(error.message);

@@ -14,6 +14,7 @@ export function reconcilePixflowHtmlClassLifecycle({
   classPlan = {},
   pageSettings = {},
   classIdBySourceName = new Map(),
+  pageOwnsDetachedStyles = false,
 } = {}) {
   const originalClasses = [...arrayValue(globalClasses)];
   const elements = arrayValue(elementBuckets).flatMap(arrayValue);
@@ -55,6 +56,8 @@ export function reconcilePixflowHtmlClassLifecycle({
     firstString(record(pageSettings).customScriptsHeader),
     firstString(record(pageSettings).customScriptsBodyHeader),
     firstString(record(pageSettings).customScriptsBodyFooter),
+    ...arrayValue(record(pageSettings).pixflowScriptFragments)
+      .filter(fragment => fragment?.scriptType === 'module').map(fragment => firstString(fragment.code)),
   ].filter(Boolean).join('\n');
   for (const className of collectRetainedScriptClassHooks(script)) {
     const classItem = classByPublicName.get(className);
@@ -79,7 +82,10 @@ export function reconcilePixflowHtmlClassLifecycle({
     }
   }
 
-  const retainedIds = new Set(reasonsById.keys());
+  const stylesheetOnlyIds = new Set(pageOwnsDetachedStyles
+    ? [...reasonsById].filter(([, reasons]) => !reasons.has('direct_element_reference')).map(([id]) => id)
+    : []);
+  const retainedIds = new Set([...reasonsById.keys()].filter(id => !stylesheetOnlyIds.has(id)));
   const retained = originalClasses.filter((item) => retainedIds.has(firstString(item?.id)));
   const retainedIdSet = new Set(retained.map((item) => firstString(item?.id)));
   const orphanReferences = [];
@@ -107,8 +113,8 @@ export function reconcilePixflowHtmlClassLifecycle({
       publicName: firstString(classItem?.name),
       kind: firstString(decision.kind, 'class'),
       status: firstString(decision.status, 'created'),
-      disposition: retainedIds.has(id) ? 'retained' : 'pruned',
-      reasons: retainedIds.has(id) ? reasons : ['unreachable_from_emitted_output'],
+      disposition: retainedIds.has(id) ? 'retained' : (stylesheetOnlyIds.has(id) ? 'stylesheet_only' : 'pruned'),
+      reasons: retainedIds.has(id) || stylesheetOnlyIds.has(id) ? reasons : ['unreachable_from_emitted_output'],
       references: [...(referencesById.get(id) || [])].sort(),
       nativeControlKeyCount: nativeKeys.length,
       customCssBytes: byteLength(customCss),
@@ -190,7 +196,7 @@ export function reconcilePixflowHtmlClassRenameDependencies({
 } = {}) {
   const lifecycle = record(lifecycleReport);
   const aliases = arrayValue(lifecycle.classes)
-    .filter((item) => firstString(item?.disposition) === 'retained')
+    .filter((item) => ['retained', 'stylesheet_only'].includes(firstString(item?.disposition)))
     .map((item) => ({
       sourceName: firstString(item?.sourceName),
       publicName: firstString(item?.publicName),
@@ -232,6 +238,18 @@ export function reconcilePixflowHtmlClassRenameDependencies({
     mergeRenameDependencyCounts(statsBySource, rewritten.selectorHitsBySource, 'scriptSelectorAliasCount');
     mergeRenameDependencyCounts(statsBySource, rewritten.hookHitsBySource, 'scriptHookRewriteCount');
   };
+  const applyNativeSelectors = (owner) => {
+    for (const entry of arrayValue(owner?.selectors)) {
+      const source = firstString(entry?.selector);
+      if (!source || renameMap.size === 0) continue;
+      const rewritten = rewriteSelectorClassDependencies(source, renameMap, false);
+      if (rewritten.value === source) continue;
+      entry.selector = rewritten.value;
+      cssConsumerCount += 1;
+      cssSelectorAliasCount += rewritten.count;
+      mergeRenameDependencyCounts(statsBySource, rewritten.hitsBySource, 'cssSelectorAliasCount');
+    }
+  };
 
   const page = record(pageSettings);
   applyCss(page, 'customCss');
@@ -242,9 +260,13 @@ export function reconcilePixflowHtmlClassRenameDependencies({
 
   const themeSettings = record(record(themeStylePayload).settings);
   applyCss(record(themeSettings.css), 'stylesheet');
-  for (const classItem of arrayValue(globalClasses)) applyCss(record(classItem?.settings), '_cssCustom');
+  for (const classItem of arrayValue(globalClasses)) {
+    applyCss(record(classItem?.settings), '_cssCustom');
+    applyNativeSelectors(classItem);
+  }
   for (const element of arrayValue(elementBuckets).flatMap(arrayValue)) {
     applyCss(record(element?.settings), '_cssCustom');
+    applyNativeSelectors(element);
   }
 
   const unresolvedBindings = [];
@@ -296,6 +318,11 @@ function rewriteCssClassDependencies(value, renameMap) {
       continue;
     }
     const character = source[index];
+    if (character === '\\') {
+      output += source.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
     if (character === '"' || character === "'") {
       const stop = readQuotedCssValueEnd(source, index);
       output += source.slice(index, stop);
@@ -315,12 +342,16 @@ function rewriteCssClassDependencies(value, renameMap) {
     }
     if (selectorContext && character === '.') {
       const identifier = readCssIdentifier(source, index + 1);
-      const sourceName = decodeCssIdentifier(identifier.value);
-      const publicName = renameMap.get(sourceName);
-      if (identifier.value && publicName) {
-        output += `:is(.${identifier.value},.${encodeCssIdentifier(publicName)})`;
-        count += 1;
-        hitsBySource.set(sourceName, (hitsBySource.get(sourceName) || 0) + 1);
+      if (identifier.value) {
+        const sourceName = decodeCssIdentifier(identifier.value);
+        const publicName = renameMap.get(sourceName);
+        if (publicName) {
+          output += `:is(.${identifier.value},.${encodeCssIdentifier(publicName)})`;
+          count += 1;
+          hitsBySource.set(sourceName, (hitsBySource.get(sourceName) || 0) + 1);
+        } else {
+          output += '.' + identifier.value;
+        }
         index = identifier.end;
         continue;
       }
@@ -341,16 +372,21 @@ function rewriteCssClassDependencies(value, renameMap) {
   return { value: output, count, hitsBySource };
 }
 
-function rewriteSelectorClassDependencies(value, renameMap) {
+function rewriteSelectorClassDependencies(value, renameMap, keepOriginal = true) {
   const source = String(value || '');
   const hitsBySource = new Map();
   let count = 0;
   let output = '';
   let index = 0;
   while (index < source.length) {
+    if (source[index] === '\\') {
+      output += source.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
     if (source[index] === '[') {
       const stop = readCssAttributeSelectorEnd(source, index);
-      const rewritten = rewriteCssClassAttributeSelector(source.slice(index, stop), renameMap);
+      const rewritten = rewriteCssClassAttributeSelector(source.slice(index, stop), renameMap, keepOriginal);
       output += rewritten.value;
       count += rewritten.count;
       mergeCountMap(hitsBySource, rewritten.hitsBySource);
@@ -359,12 +395,17 @@ function rewriteSelectorClassDependencies(value, renameMap) {
     }
     if (source[index] === '.') {
       const identifier = readCssIdentifier(source, index + 1);
-      const sourceName = decodeCssIdentifier(identifier.value);
-      const publicName = renameMap.get(sourceName);
-      if (identifier.value && publicName) {
-        output += `:is(.${identifier.value},.${encodeCssIdentifier(publicName)})`;
-        count += 1;
-        hitsBySource.set(sourceName, (hitsBySource.get(sourceName) || 0) + 1);
+      if (identifier.value) {
+        const sourceName = decodeCssIdentifier(identifier.value);
+        const publicName = renameMap.get(sourceName);
+        if (publicName) {
+          const mapped = '.' + encodeCssIdentifier(publicName);
+          output += keepOriginal ? `:is(.${identifier.value},${mapped})` : mapped;
+          count += 1;
+          hitsBySource.set(sourceName, (hitsBySource.get(sourceName) || 0) + 1);
+        } else {
+          output += '.' + identifier.value;
+        }
         index = identifier.end;
         continue;
       }
@@ -375,7 +416,7 @@ function rewriteSelectorClassDependencies(value, renameMap) {
   return { value: output, count, hitsBySource };
 }
 
-function rewriteCssClassAttributeSelector(value, renameMap) {
+function rewriteCssClassAttributeSelector(value, renameMap, keepOriginal = true) {
   const source = String(value || '');
   const match = source.match(/^(\[\s*class\s*([~|^$*]?=)\s*)(["'])([^"']*)(\3)(\s+[is])?(\s*\])$/i);
   const hitsBySource = new Map();
@@ -397,8 +438,37 @@ function rewriteCssClassAttributeSelector(value, renameMap) {
     hitsBySource.set(sourceName, (hitsBySource.get(sourceName) || 0) + 1);
   }
   const mapped = `${match[1]}${match[3]}${mappedValue}${match[3]}${match[6] || ''}${match[7]}`;
-  return { value: `:is(${source},${mapped})`, count, hitsBySource };
+  return { value: keepOriginal ? `:is(${source},${mapped})` : mapped, count, hitsBySource };
 }
+
+function literalSelectorCalls(source) {
+  const aliases = [
+    ...source.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*=\s*document\s*\)\s*=>\s*\3\.querySelector(?:All)?\(\s*\2\s*\)/g),
+    ...source.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\(\s*([A-Za-z_$][\w$]*)\s*\)|([A-Za-z_$][\w$]*))\s*=>\s*document\.querySelector(?:All)?\(\s*([A-Za-z_$][\w$]*)\s*\)/g),
+  ].filter(match => !match[4] || (match[2] || match[3]) === match[4])
+    .map(match => match[1].replaceAll('$', '\\$'));
+  const selectorFunctions = ['\\b(?:querySelector(?:All)?|matches|closest)', ...aliases.map(name => `(?<![\\w$.])${name}`)];
+  const prefixes = [String.raw`(?:${selectorFunctions.join('|')})\s*\(\s*`];
+  if (/\b(?:gsap|ScrollTrigger)\s*\./.test(source)) {
+    const tween = String.raw`(?:to|from|fromTo|set)`;
+    prefixes.push(String.raw`\b(?:gsap\s*\.\s*(?:${tween}|utils\s*\.\s*(?:toArray|selector))|ScrollTrigger\s*\.\s*batch)\s*\(\s*`);
+    prefixes.push(String.raw`[{,]\s*(?:"(?:trigger|endTrigger|pin|scroller)"|'(?:trigger|endTrigger|pin|scroller)'|(?:trigger|endTrigger|pin|scroller))\s*:\s*`);
+    const timelines = [...source.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:window\s*\.\s*)?gsap\s*\.\s*timeline\s*\(/g)]
+      .map(match => match[1].replaceAll('$', '\\$'));
+    if (timelines.length) prefixes.push(String.raw`(?<![\w$.])(?:${timelines.join('|')})\s*\.\s*${tween}\s*\(\s*`);
+    if (/\bgsap\s*\.\s*timeline\s*\(/.test(source)) {
+      prefixes.push(String.raw`\bgsap\s*\.\s*timeline\s*\(\s*\)\s*\.\s*${tween}\s*\(\s*`);
+      prefixes.push(String.raw`(?<=\n)[\t ]+\.\s*${tween}\s*\(\s*`);
+    }
+  }
+  if (/\banime\s*\(/.test(source)) {
+    prefixes.push(String.raw`\banime\s*\(\s*\{\s*(?:"targets"|'targets'|targets)\s*:\s*`);
+  }
+  return new RegExp(String.raw`((?:${prefixes.join('|')}))(["'])((?:\\.|(?!\2)[^\\\r\n])*)(\2)`, 'g');
+}
+
+const SCRIPT_CLASS_LIST_CALL = /(\bclassList\s*\.\s*(?:add|remove|toggle|contains|replace)\s*\()((?:[^()'"`]|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")*)(\))/gi;
+const SCRIPT_CLASS_LIST_LITERAL = /(^|,)(\s*)(["'])([^\s"'\\]+)\3(?=\s*(?:,|$))/g;
 
 function rewriteScriptClassDependencies(value, renameMap) {
   let source = String(value || '');
@@ -406,7 +476,7 @@ function rewriteScriptClassDependencies(value, renameMap) {
   const hookHitsBySource = new Map();
   let selectorAliasCount = 0;
   let hookRewriteCount = 0;
-  source = source.replace(/(\b(?:querySelector(?:All)?|matches|closest)\s*\(\s*)(["'])([^"'\r\n]*)(\2)/g, (full, prefix, quote, selector) => {
+  source = source.replace(literalSelectorCalls(source), (full, prefix, quote, selector) => {
     const rewritten = rewriteSelectorClassDependencies(selector, renameMap);
     selectorAliasCount += rewritten.count;
     mergeCountMap(selectorHitsBySource, rewritten.hitsBySource);
@@ -419,17 +489,17 @@ function rewriteScriptClassDependencies(value, renameMap) {
     hookHitsBySource.set(className, (hookHitsBySource.get(className) || 0) + 1);
     return `${prefix}${quote}${publicName}${quote}`;
   });
-  source = source.replace(/(classList\s*\.\s*(?:add|remove|toggle|contains)\s*\()([^)]*)(\))/gi, (full, prefix, args, suffix) => {
-    const rewrittenArgs = args.replace(/(["'])([A-Za-z0-9_-]+)(\1)/g, (token, quote, className) => {
+  source = source.replace(SCRIPT_CLASS_LIST_CALL, (full, prefix, args, suffix) => {
+    const rewrittenArgs = args.replace(SCRIPT_CLASS_LIST_LITERAL, (token, boundary, whitespace, quote, className) => {
       const publicName = renameMap.get(className);
       if (!publicName) return token;
       hookRewriteCount += 1;
       hookHitsBySource.set(className, (hookHitsBySource.get(className) || 0) + 1);
-      return `${quote}${publicName}${quote}`;
+      return `${boundary}${whitespace}${quote}${publicName}${quote}`;
     });
     return `${prefix}${rewrittenArgs}${suffix}`;
   });
-  source = source.replace(/(setAttribute\s*\(\s*["']class["']\s*,\s*)(["'])([^"']*)(\2)/gi, (full, prefix, quote, classNames) => {
+  source = source.replace(/(setAttribute\s*\(\s*["']class["']\s*,\s*|\.className\s*=\s*|(?<=\s)class\s*=\s*)(["'])([\w\s-]*)(\2)/gi, (full, prefix, quote, classNames) => {
     let changed = false;
     const mapped = classNames.split(/(\s+)/).map((token) => {
       const publicName = renameMap.get(token);
@@ -594,14 +664,36 @@ function collectMarkupClassNames(value) {
   return [...names];
 }
 
-function collectRetainedScriptClassHooks(script) {
+export function collectRetainedScriptClassHooks(script, { classListChangesOnly = false } = {}) {
   const names = new Set();
   const source = String(script || '');
-  for (const match of source.matchAll(/classList\s*\.\s*(?:add|remove|toggle|contains)\s*\(([^)]*)\)/gi)) {
-    for (const token of match[1].matchAll(/["']([A-Za-z0-9_-]+)["']/g)) names.add(token[1]);
+  if (!classListChangesOnly) {
+    for (const match of source.matchAll(literalSelectorCalls(source))) {
+      for (const name of classNamesFromCss(match[3])) names.add(name);
+    }
+    for (const match of source.matchAll(/\bgetElementsByClassName\s*\(\s*(["'])([\w\s-]+)\1\s*\)/g)) {
+      for (const name of match[2].split(/\s+/)) if (name) names.add(name);
+    }
   }
-  for (const match of source.matchAll(/setAttribute\s*\(\s*["']class["']\s*,\s*["']([^"']+)["']/gi)) {
-    for (const name of match[1].split(/\s+/)) if (name) names.add(name);
+  for (const match of source.matchAll(SCRIPT_CLASS_LIST_CALL)) {
+    for (const token of match[2].matchAll(SCRIPT_CLASS_LIST_LITERAL)) names.add(token[4]);
+  }
+  for (const match of source.matchAll(/(?:setAttribute\s*\(\s*["']class["']\s*,\s*|\.className\s*=\s*)(["'])([\w\s-]+)\1/gi)) {
+    for (const name of match[2].split(/\s+/)) if (name) names.add(name);
+  }
+  if (classListChangesOnly) return [...names];
+  for (const match of source.matchAll(/(?<=\s)class\s*=\s*(["'])([\w\s-]+)\1/gi)) {
+    for (const name of match[2].split(/\s+/)) if (name) names.add(name);
+  }
+  // Identify the literal portions of markup templates without executing them.
+  // A simple conditional can also supply a literal state class to a row.
+  for (const [, , classes] of source.matchAll(/(?<=\s)class\s*=\s*(["'])((?:[\w\s-]|\$\{[^{}\r\n]+\})+)\1/gi)) {
+    if (!classes.includes('${')) continue;
+    const staticClasses = classes.replace(/\$\{([^{}]+)\}/g, (_match, expression) => {
+      const branch = expression.match(/\?\s*(["'])([\w\s-]*)\1\s*:\s*(["'])([\w\s-]*)\3\s*$/);
+      return branch ? ' ' + branch[2] + ' ' + branch[4] + ' ' : ' ';
+    });
+    for (const name of staticClasses.trim().split(/\s+/)) if (name) names.add(name);
   }
   return [...names];
 }

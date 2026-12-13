@@ -6,6 +6,7 @@ export type PixflowShellConfig = {
   restBaseUrl?: string;
   restNonce?: string;
   appAssetBaseUrl?: string;
+  htmlCompilerUrl?: string;
   theme?: unknown;
   accentColor?: unknown;
 };
@@ -22,6 +23,7 @@ export type PixflowDesignWordPressConfig = {
   ajaxUrl?: string;
   apiBaseUrl?: string;
   appAssetBaseUrl?: string;
+  htmlCompilerUrl?: string;
   bridgeAllowedOrigin?: string;
   bridgeBaseUrl?: string;
   bridgeManifestUrl?: string;

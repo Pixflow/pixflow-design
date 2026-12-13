@@ -243,6 +243,22 @@ describe('ordinary Build measured-style ownership', () => {
     expect(measured._cssCustom ?? '').not.toContain('font-size: 80px !important');
   });
 
+  it('keeps uploaded typography and responsive spacing editable after browser measurement', () => {
+    const { result, report } = conversionFixture({
+      sourceContract: 'editable-html-import',
+      authoredHeading: true,
+      authoredButtonPadding: true,
+    });
+    const [heading, button] = result.content;
+    expect(heading.settings._typography['font-size']).toBe('5rem');
+    expect(button.settings._padding.top).toBe('2rem');
+    expect(button.settings['_padding:mobile_portrait'].top).toBe('1rem');
+    expect(result.global_classes).toEqual([]);
+    expect(heading.settings._cssCustom).toBeUndefined();
+    expect(button.settings._cssCustom).toBeUndefined();
+    expect(report.authoritativeProjectionCount).toBe(0);
+  });
+
   it('keeps measured fidelity for generic HTML-to-Bricks and Website Clone profiles', () => {
     const htmlToBricks = conversionFixture({ conversionProfile: 'uploaded_html' });
     const websiteClone = conversionFixture({

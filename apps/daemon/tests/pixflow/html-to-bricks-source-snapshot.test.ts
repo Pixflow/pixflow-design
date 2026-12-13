@@ -36,6 +36,23 @@ const capture = async ({ viewports }: Parameters<NonNullable<Parameters<typeof p
 }));
 
 describe('HTML to Bricks source snapshot', () => {
+  it('keeps declared Google Fonts variants for the compiler while offline capture excludes remote stylesheets', async () => {
+    const workspaceDir = await temporaryWorkspace();
+    const variants = 'family=Bodoni+Moda:ital,opsz,wght@0,6..96,400;1,6..96,400';
+    const stylesheet = 'https://fonts.googleapis.com/css2?display=swap&amp;' + variants;
+    const lookalike = 'https://fonts.googleapis.com.example.test/css2?' + variants;
+    let sandbox = '';
+    const result = await prepareHtmlToBricksSourceSnapshot({
+      html: '<html><head><link href="' + stylesheet + '" rel="stylesheet"><link rel="stylesheet" href="' + lookalike + '"></head><body><main>Hello</main></body></html>',
+      workspaceDir, sourceId: 'font-request', canonicalPath: 'index.html',
+      inputKind: 'single_document', selectionReason: 'fixture', resourceBase: '.',
+      capture: async (input) => { sandbox = input.html; return capture(input); },
+    });
+    expect(result.html).toContain(stylesheet);
+    expect(result.html).not.toContain(lookalike);
+    expect(sandbox).not.toContain('fonts.googleapis.com');
+  });
+
   it('allows only source-declared remote font files during sandbox capture', async () => {
     const workspaceDir = await temporaryWorkspace();
     let allowedExternalAssetUrls: string[] | undefined;
@@ -58,6 +75,19 @@ describe('HTML to Bricks source snapshot', () => {
     });
 
     expect(allowedExternalAssetUrls).toEqual([fontUrl]);
+  });
+
+  it('compiles stock Play CDN styles offline and leaves the archived input intact', async () => {
+    const workspaceDir = await temporaryWorkspace();
+    const html = '<html><head><script src="https://cdn.tailwindcss.com"></script></head><body><p class="text-center">Hello</p></body></html>';
+    const result = await prepareHtmlToBricksSourceSnapshot({
+      html, workspaceDir, sourceId: 'default-tailwind', canonicalPath: 'index.html',
+      inputKind: 'single_document', selectionReason: 'fixture', resourceBase: '.', capture,
+    });
+    expect(result.html).toMatch(/\.text-center\s*\{\s*text-align:\s*center/);
+    expect(result.html).toContain('line-height: 1.5');
+    expect(result.html).not.toContain('<script src="https://cdn.tailwindcss.com"');
+    expect(await fs.readFile(path.join(workspaceDir, result.manifest.canonicalHtml.resolvedPath), 'utf8')).toBe(html);
   });
 
   it('materialises a document bundle and captures immutable responsive evidence', async () => {
@@ -83,8 +113,8 @@ describe('HTML to Bricks source snapshot', () => {
       },
     });
 
-    expect(result.html).not.toContain('data-pf-source-id="pf-source-00001"');
-    expect(sandboxHtml).toContain('data-pf-source-id="pf-source-00001"');
+    expect(result.html).toContain('<main data-pf-source-id="pf-source-00001">');
+    expect(sandboxHtml).toContain('<main data-pf-source-id="pf-source-00001">');
     expect(result.html).not.toContain('<script');
     expect(result.html).not.toContain('onclick=');
     expect(result.html).toContain('action="/submit"');
@@ -120,6 +150,42 @@ describe('HTML to Bricks source snapshot', () => {
     expect(resolvedCss).toContain('@keyframes pulse');
     expect(resolvedCss).toContain('data:image/svg+xml;base64,');
     await validateHtmlToBricksSourceManifest(workspaceDir, result.manifest);
+  });
+
+  it('keeps one source identity after removing an earlier body script', async () => {
+    const workspaceDir = await temporaryWorkspace();
+    let sandboxHtml = '';
+    const result = await prepareHtmlToBricksSourceSnapshot({
+      html: `<html><body><script>fetch('/private')</script>
+        <svg aria-hidden="true"><filter id="scene" /></svg>
+        <header><h1>Opening</h1></header><main data-pf-source-id="author-value" class='content'>Main</main>
+      </body></html>`,
+      workspaceDir, sourceId: 'stable-static-ids', canonicalPath: 'index.html',
+      inputKind: 'single_document', selectionReason: 'fixture', resourceBase: '.',
+      capture: async input => {
+        sandboxHtml = input.html;
+        return capture(input);
+      },
+    });
+    const id = sandboxHtml.match(/<main\b[^>]*data-pf-source-id="(pf-source-\d+)"/)?.[1];
+    expect(id).toBeTruthy();
+    expect(result.html).toContain(`<main data-pf-source-id="${id}" class='content'>`);
+    expect(result.html).not.toContain('author-value');
+  });
+
+  it('keeps authored motion that registers a plugin without importing the library itself', async () => {
+    const workspaceDir = await temporaryWorkspace();
+    const result = await prepareHtmlToBricksSourceSnapshot({
+      html: `<main><section class="deck">Deck</section></main>
+        <script src="https://cdn.example.test/gsap.min.js"></script>
+        <script>gsap.registerPlugin(ScrollTrigger); gsap.to('.deck', { opacity: 1 });</script>
+        <script>fetch('/private'); gsap.to('.deck', { opacity: 0 });</script>`,
+      workspaceDir, sourceId: 'inline-motion', canonicalPath: 'index.html',
+      inputKind: 'single_document', selectionReason: 'fixture', resourceBase: '.', capture,
+    });
+    expect(result.html).toContain('gsap.registerPlugin(ScrollTrigger)');
+    expect(result.html).not.toContain('cdn.example.test');
+    expect(result.html).not.toContain("fetch('/private')");
   });
 
   it('stops before capture when a saved-page stylesheet imports missing local CSS', async () => {
@@ -224,6 +290,39 @@ describe('HTML to Bricks source snapshot', () => {
     expect(scripts[1]).toMatchObject({ libraries: ['gsap'], finalStrategy: 'library' });
     expect(scripts[2]).toMatchObject({ libraries: ['gsap', 'gsap-scrolltrigger'], finalStrategy: 'library', retainForConversion: true });
     expect(scripts[3]).toMatchObject({ executedDuringCapture: false, retainForConversion: false });
+  });
+
+  it('retains tagged media setup without freezing decorative nodes recreated by the visual script', async () => {
+    const workspaceDir = await temporaryWorkspace();
+    const result = await prepareHtmlToBricksSourceSnapshot({
+      html: `<!doctype html><html><body>
+        <div id="cdn" data-r="owner/assets" data-t="v1" data-p="demo" hidden></div>
+        <script>window.__A = function(name) { const d = document.getElementById('cdn'); return d.dataset.r + d.dataset.t + d.dataset.p + name; };</script>
+        <main><img data-c="assets/gallery|jpg"><div id="bands"></div></main>
+        <script>document.querySelectorAll('[data-c]').forEach(e => e.src = __A(e.dataset.c));</script>
+        <script>requestAnimationFrame(() => document.getElementById('bands').appendChild(document.createElement('b')));</script>
+        </body></html>`,
+      workspaceDir, sourceId: 'tagged-media', canonicalPath: 'index.html',
+      inputKind: 'single_document', selectionReason: 'fixture', resourceBase: '.',
+      capture: async input => (await capture(input)).map(viewport => ({
+        ...viewport,
+        frozenBodyHtml: '<main><div id="bands"><b>decorative duplicate</b></div></main>',
+      })),
+    });
+    expect(result.html).toContain('data-c="assets/gallery|jpg"');
+    expect(result.html).toContain('window.__A =');
+    expect(result.html).toContain('appendChild');
+    expect(result.html).not.toContain('decorative duplicate');
+  });
+
+  it('preserves scrolling scripts that mention drift and still excludes the Drift SDK', () => {
+    const scripts = classifyHtmlToBricksScripts({
+      html: `<script>/* names drift on scroll */ document.body.classList.add('loaded');</script>
+        <script>window.drift.load('example'); document.body.classList.add('loaded');</script>`,
+      resources: [], canonicalPath: 'index.html', resourceBase: '.',
+    });
+    expect(scripts.map(script => script.retainForConversion)).toEqual([true, false]);
+    expect(scripts[1]?.disposition).toBe('application');
   });
 
   it('does not mistake a site folder named CRISP for the Crisp chat application', () => {
@@ -380,6 +479,18 @@ describe('HTML to Bricks source snapshot', () => {
     expect(captureHtml).not.toMatch(/id="main-container"[^>]*opacity\s*:\s*0/i);
   });
 
+  it('keeps the authored tree for a retained visual script that creates its own children', async () => {
+    const result = await prepareHtmlToBricksSourceSnapshot({
+      html: '<html><body><div id="wall"></div><script>document.body.classList.add("loaded"); document.getElementById("wall").appendChild(document.createElement("img"));</script></body></html>',
+      workspaceDir: await temporaryWorkspace(), sourceId: 'dynamic-wall',
+      canonicalPath: 'index.html', inputKind: 'single_document', selectionReason: 'fixture', resourceBase: '.',
+      capture,
+    });
+    expect(result.html).toMatch(/<div\b[^>]*id="wall"><\/div>/);
+    expect(result.html).toContain('appendChild(');
+    expect(result.html).not.toContain('<form');
+  });
+
   it('converts the frozen hydrated DOM and retains only bounded visual behaviour code', async () => {
     const workspaceDir = await temporaryWorkspace();
     const result = await prepareHtmlToBricksSourceSnapshot({
@@ -458,6 +569,23 @@ describe('HTML to Bricks source snapshot', () => {
         staticReplay: { compared: index !== 1, matched: index !== 1, differenceRatio: 0 },
       })),
     })).rejects.toThrow('static replay was not recorded for every required viewport');
+  });
+
+  it('keeps authored node identities stable when an earlier visual script adds children', async (context) => {
+    if (!await resolvePixflowCaptureBrowser()) return context.skip();
+    const workspaceDir = await temporaryWorkspace();
+    const result = await prepareHtmlToBricksSourceSnapshot({
+      html: '<html><body><main><div id="wall"></div><p id="after">After the gallery</p></main><script>document.body.classList.add("loaded"); document.getElementById("wall").appendChild(document.createElement("span"));</script></body></html>',
+      workspaceDir, sourceId: 'stable-gallery-identity', canonicalPath: 'index.html',
+      inputKind: 'single_document', selectionReason: 'fixture', resourceBase: '.',
+    });
+    for (const entry of result.manifest.evidence.computedStyles) {
+      const { nodes } = JSON.parse(await fs.readFile(path.join(workspaceDir, entry.resolvedPath), 'utf8'));
+      expect(nodes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ selector: '#after', sourceNodeId: 'pf-source-00003' }),
+        expect.objectContaining({ tag: 'span', sourceNodeId: expect.stringMatching(/^pf-runtime-/) }),
+      ]));
+    }
   });
 
   it('captures browser-authoritative matched-rule and winning-cascade evidence', async (context) => {

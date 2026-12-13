@@ -115,7 +115,8 @@ export function uploadWithProgress(url: string, init: RequestInit | undefined, p
     xhr.timeout = 300000;
     xhr.withCredentials = init?.credentials === 'include';
     new Headers(init?.headers).forEach((value, key) => xhr.setRequestHeader(key, value));
-    xhr.upload.onprogress = event => { if (event.lengthComputable && event.total > 0) progress(Math.min(100, Math.round(event.loaded / event.total * 100))); };
+    xhr.upload.onprogress = event => { if (event.lengthComputable && event.total > 0) progress(Math.min(99, Math.floor(event.loaded / event.total * 100))); };
+    xhr.upload.onload = () => progress(100);
     xhr.onload = () => resolve(new Response(xhr.responseText, {status:xhr.status, headers:{'Content-Type':xhr.getResponseHeader('Content-Type') ?? 'application/json'}}));
     xhr.onerror = () => reject(new Error('Upload connection failed.'));
     xhr.ontimeout = () => reject(new Error('Upload timed out.'));

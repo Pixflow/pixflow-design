@@ -239,7 +239,7 @@ export type PixflowBricksAgentSessionPayload = {
   // Identifies the source authority used only by ordinary Build in Bricks.
   // Other HTML-to-Bricks routes must not be treated as HTML-native editable
   // pages merely because they also carry an HTML artifact.
-  sourceContract?: 'build-in-bricks-html-first';
+  sourceContract?: 'build-in-bricks-html-first' | 'editable-html-import' | 'editable-html-empty-document';
   /** Canonical ordinary Build source metadata. */
   buildSource?: PixflowBricksSourceMetadata | null;
   buildContextRevision?: string | null;

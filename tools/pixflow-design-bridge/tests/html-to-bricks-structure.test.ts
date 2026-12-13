@@ -31,7 +31,7 @@ function buildBaseline(html: string, plan: Record<string, any> = {}): Record<str
   const output = execFileSync(process.execPath, [
     '--input-type=module',
     '--eval',
-    `const { buildPixflowStageBHtmlBaseline } = await import(${JSON.stringify(bridgeModuleUrl)});
+    `const { buildPixflowStageBHtmlBaseline, buildStageBFontSystem } = await import(${JSON.stringify(bridgeModuleUrl)});
      const baseline = await buildPixflowStageBHtmlBaseline({
        htmlFile: ${JSON.stringify(htmlFile)},
        plan: {
@@ -42,12 +42,16 @@ function buildBaseline(html: string, plan: Record<string, any> = {}): Record<str
          ...${JSON.stringify(plan)},
        },
      });
+     if (${Boolean(plan.conversionPolicy)}) {
+       baseline.fontSystem = await buildStageBFontSystem(${JSON.stringify(directory)}, ${JSON.stringify(htmlFile)}, 'Structure test', {}, {conversionPolicy:${JSON.stringify(plan.conversionPolicy)}});
+     }
      process.stdout.write(JSON.stringify(baseline));`,
   ], { encoding: 'utf8' });
   return JSON.parse(output);
 }
 
 function attributeValue(element: Record<string, any>, name: string): string {
+  if (name === 'id' && element.settings?._cssId) return String(element.settings._cssId);
   return String(element.settings?._attributes?.find((attribute: Record<string, any>) => attribute.name === name)?.value || '');
 }
 
@@ -248,6 +252,28 @@ describe('Pixflow HTML structure IR', () => {
     expect(attributeValue(custom, 'role')).toBe('region');
     expect(custom.children.length).toBeGreaterThan(0);
     expect(baseline.content.some((element: Record<string, any>) => String(element.settings?.html || '').includes('<feature-card'))).toBe(false);
+  });
+
+  it('preserves collapsible spacing between native text and inline siblings in a div', () => {
+    const baseline = buildBaseline(`<!doctype html><html><head><style>.stack { display: flex }</style></head>
+      <body><main><section>
+        <div id="years">39
+          <span>+</span> years</div>
+        <div id="entries" class="stack">98 <span>%</span></div>
+        <div id="rooms">24<span>+</span></div>
+        <div id="cards">50 <span style="display:block">rooms</span></div>
+      </section></main></body></html>`, {
+        conversionPolicy: { conversionProfile: 'uploaded_html', sourceContract: 'editable-html-import' },
+      });
+    const childTexts = (id: string) => {
+      const parent = baseline.content.find((element: Record<string, any>) => attributeValue(element, 'id') === id);
+      return baseline.content.filter((element: Record<string, any>) => element.parent === parent?.id)
+        .map((element: Record<string, any>) => element.settings.text);
+    };
+    expect(childTexts('years')).toEqual(['39&#32;', '+', '&#32;years']);
+    expect(childTexts('entries')).toEqual(['98', '%']);
+    expect(childTexts('rooms')).toEqual(['24', '+']);
+    expect(childTexts('cards')).toEqual(['50', 'rooms']);
   });
 
   it('keeps interactive FAQ headings structural instead of flattening controls into heading HTML', () => {
@@ -539,6 +565,265 @@ describe('Pixflow HTML structure IR', () => {
       expect.objectContaining({ type: 'textarea', name: 'message' }),
     ]));
     expect(baseline.structureReport.exactFallbackElementCount).toBe(0);
+  });
+
+  it('imports a visual newsletter with native fields and browser validation disabled', () => {
+    const baseline = buildBaseline(`<!doctype html><section>
+      <form id="newsletter" novalidate><input type="email" required placeholder="you@email.com" aria-label="Email address">
+      <button type="submit">Join the list</button></form></section>`);
+    const form = baseline.content.find((element: Record<string, any>) => element.name === 'form');
+    expect(form?.settings).toMatchObject({
+      disableBrowserValidation: true,
+      submitButtonText: 'Join the list',
+      actions: [],
+      fields: [expect.objectContaining({ type: 'email', required: true })],
+      _attributes: expect.arrayContaining([expect.objectContaining({ name: 'id', value: 'newsletter' })]),
+    });
+  });
+
+  it('preserves standalone bold tags in editable imports for CSS selectors and scripts', () => {
+    const baseline = buildBaseline(`<!doctype html><style>.word b{font-size:100px}</style>
+      <section><div class="word"><b id="word">SABLE</b></div></section>`, { sourceContract: 'editable-html-import' });
+    const word = baseline.content.find((element: Record<string, any>) => element.settings?.text === 'SABLE');
+    expect(word).toMatchObject({name:'text-basic', settings:{tag:'custom', customTag:'b'}});
+  });
+
+  it('keeps import-only styles in the original header order, responsive scope, and element controls', () => {
+    const baseline = buildBaseline(`<!doctype html><style>
+      .ann { background: #222; } footer .columns { display: grid; grid-template-columns: repeat(4,1fr); }
+      @media(max-width:820px){footer .columns{grid-template-columns:repeat(2,1fr)}}
+      @media(prefers-reduced-motion:reduce){.entry{opacity:1}}
+      </style><div class="ann">Studio updates</div><nav id="site-nav">Navigation</nav>
+      <main><section><p class="entry" style="margin-bottom:14px;color:#333">Opening copy</p></section></main>
+      <footer id="site-footer"><div class="columns">Footer links</div></footer>`, {
+      sourceContract:'editable-html-empty-document',
+      headerPlan: { detected:true, includeHeader:true, selectedSectionOdId:'site-nav' },
+      footerPlan: { detected:true, includeFooter:true, selectedSectionOdId:'site-footer' },
+    });
+    expect(baseline.headerContent.length).toBeGreaterThanOrEqual(2);
+    expect(baseline.headerContent.findIndex((element: Record<string, any>) => element.settings?.tag === 'nav')).toBeGreaterThan(0);
+    const copy = baseline.content.find((element: Record<string, any>) => element.settings?.text === 'Opening copy');
+    expect(copy?.settings).toMatchObject({ _margin:{bottom:'14px'}, _typography:{color:{raw:'#333'}} });
+    expect(baseline.globalClasses.some((entry: Record<string, any>) => entry.name.startsWith('pixflow-inline-'))).toBe(false);
+    expect(baseline.pageSettings.customCss).toMatch(/#brx-footer footer \.columns/);
+    expect(baseline.pageSettings.customCss).toMatch(/@media \(prefers-reduced-motion:reduce\)[^\n]*opacity: 1/);
+  });
+
+  it('keeps authored ID styles on their element when an old helper class already exists', () => {
+    const baseline = buildBaseline(`<!doctype html><style>#studio{padding:34px 0}</style>
+      <section id="studio"><h2>Studio</h2></section>`, {
+      sourceContract: 'editable-html-empty-document',
+      existingGlobalClasses: [{ id:'shared', name:'pixflow-source-id-studio', settings:{ _padding:{ top:'4px' } } }],
+    });
+    const section = baseline.content.find((element: Record<string, any>) => attributeValue(element, 'id') === 'studio');
+    expect(section?.settings).toMatchObject({ _cssId: 'studio', _padding: { top: expect.stringContaining('34px') } });
+    expect(section?.settings._cssGlobalClasses || []).not.toContain('shared');
+    expect(baseline.globalClasses.some((entry: Record<string, any>) => entry.name.startsWith('pixflow-source-id-'))).toBe(false);
+
+    // The planner normally permits claiming an empty class. A source ID
+    // should stay local to the import even when the existing class is empty.
+    const empty = buildBaseline(`<!doctype html><style>#studio{padding:34px 0}</style>
+      <section id="studio"><h2>Studio</h2></section>`, {
+      sourceContract: 'editable-html-empty-document',
+      existingGlobalClasses: [{ id: 'shared', name: 'pixflow-source-id-studio', settings: {} }],
+    });
+    expect(empty.globalClasses.some((entry: Record<string, any>) => entry.id === 'shared')).toBe(false);
+  });
+
+  it('preserves the system fallback of an unavailable font in an exact standalone import', () => {
+    const body = '<style>body{font-family:Archivo, system-ui, sans-serif}</style><section><p>Sample</p></section>';
+    const plan = { conversionPolicy:{conversionProfile:'uploaded_html', sourceContract:'editable-html-empty-document'} };
+    const undeclared = buildBaseline(body, plan);
+    const declared = buildBaseline('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo">' + body, plan);
+    expect(undeclared.fontSystem.fonts.some((font: Record<string, unknown>) => font.family === 'Archivo')).toBe(false);
+    expect(declared.fontSystem.fonts.some((font: Record<string, unknown>) => font.family === 'Archivo')).toBe(true);
+  });
+
+  it('keeps the original fallback when the destination has an undeclared webfont', () => {
+    const font = '<style>:root{--body:Archivo, Arial, sans-serif}body{font-family:var(--body)}</style>';
+    const source = font + '<section><h1>Source typography</h1></section>';
+    const plan = { sourceContract: 'editable-html-empty-document', installedFontFamilies: ['Archivo'] };
+    const fallback = buildBaseline(source, plan);
+    expect(fallback.pageSettings.customCss).toContain('--body: Arial, sans-serif');
+    const declared = buildBaseline('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo">' + source, plan);
+    expect(declared.pageSettings.customCss).toContain('--body: Archivo, Arial, sans-serif');
+  });
+
+  it('preserves authored cover-crop resolution and leaves responsive sources alone', () => {
+    const baseline = buildBaseline(`<!doctype html><style>#gallery .photo img,.cover{object-fit:cover}</style>
+      <section id="gallery"><div class="photo"><img id="crop" src="https://example.com/photo.jpg">
+      <img id="responsive" src="https://example.com/photo.jpg" srcset="https://example.com/small.jpg 480w"></div>
+      <img id="class-crop" class="cover" src="https://example.com/photo.jpg">
+      <img id="ordinary" src="https://example.com/photo.jpg"></section>`, {
+      sourceContract: 'editable-html-empty-document',
+    });
+    const resolution = (id: string) => attributeValue(
+      baseline.content.find((element: Record<string, any>) => attributeValue(element, 'id') === id) || {},
+      'data-pixflow-image-resolution',
+    );
+    expect(resolution('crop')).toBe('source');
+    expect(resolution('class-crop')).toBe('source');
+    expect(resolution('responsive')).toBe('');
+    expect(resolution('ordinary')).toBe('');
+  });
+
+  it('resolves static tagged media into editable images and native videos without running source scripts', () => {
+    const baseline = buildBaseline(`<!doctype html><main><section>
+      <div id="cdn" data-r="owner/media-kit" data-t="v1.2.3" data-p="art" hidden></div>
+      <script>window.__A = function(path) { throw new Error(path); };</script>
+      <img data-c="assets/gallery|jpg" alt="Gallery">
+      <picture><source media="(max-width:820px)" data-c-srcset="assets/hero-small|webp"><img data-c="assets/hero|jpg" alt="Hero"></picture>
+      <video data-src="clips/intro|mp4" muted></video>
+      <script>const image = __A('assets/texture|jpg'); const traversal = __A('../hidden|jpg');</script>
+      </section></main>`, { sourceContract: 'editable-html-empty-document' });
+    const root = 'https://cdn.jsdelivr.net/gh/owner/media-kit@v1.2.3/art/';
+    expect(baseline.content.find((node: Record<string, any>) => node.name === 'image').settings.image.url)
+      .toBe(root + 'assets/gallery.jpg');
+    expect(baseline.content.find((node: Record<string, any>) => node.name === 'html').settings.html)
+      .toContain(`srcset="${root}assets/hero-small.webp"`);
+    expect(baseline.content.find((node: Record<string, any>) => node.name === 'video').settings.fileUrl)
+      .toBe(root + 'clips/intro.mp4');
+    expect(JSON.stringify(baseline.pageSettings)).toContain(root + 'assets/texture.jpg');
+    expect(JSON.stringify(baseline.pageSettings)).toContain("__A('../hidden|jpg')");
+  });
+
+  it('retains a bounded script-filled image and preserves Three.js module settings', () => {
+    const baseline = buildBaseline('<!doctype html><section><img id="detail-art" alt=""></section>'
+      + '<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>'
+      + '<script type="module">import * as THREE from "three"; const scene = new THREE.Scene();'
+      + 'const image = document.querySelector("#detail-art");image.src="https://example.com/art.png";</script>', {
+      sourceContract: 'editable-html-empty-document',
+      preserveStandaloneModules: true,
+    });
+    expect(baseline.content.some((node: Record<string, any>) => node.name === 'html'
+      && node.settings.html.includes('id="detail-art"'))).toBe(true);
+    expect(baseline.pageSettings).toMatchObject({
+      pixflowJsLibraryThree: '1',
+      pixflowHtmlImportMotion: true,
+      pixflowScriptFragments: [{ scriptType: 'importmap' }, { scriptType: 'module', dependencies: ['three'] }],
+    });
+  });
+
+  it('keeps definition-only SVGs so imported CSS can still reference their filters', () => {
+    const baseline = buildBaseline(`<!doctype html><main><section>
+      <svg width="0" height="0" aria-hidden="true"><filter id="ripple"><feTurbulence/></filter></svg>
+      <p style="filter:url(#ripple)">Ripple effect</p></section></main>`,
+    { sourceContract: 'editable-html-empty-document' });
+    const svg = baseline.content.find((node: Record<string, any>) => node.name === 'svg');
+    expect(JSON.stringify(svg?.settings)).toContain('id=\\"ripple\\"');
+    expect(baseline.content.some((node: Record<string, any>) => node.name === 'icon')).toBe(false);
+  });
+
+  it('merges responsive padding sides and keeps descendant font shorthands in native controls', () => {
+    const baseline = buildBaseline(`<!doctype html><style>
+      .intro h2{font:italic 400 42px/1.1 Georgia,serif}
+      @media(max-width:767px){.intro,.other{padding:0 16px}.intro{padding-top:24px}}
+      </style><section class="intro"><h2>Title</h2></section><section class="other">Content</section>`, {
+      sourceContract: 'editable-html-empty-document',
+      bricksVersion: '2.5',
+    });
+    const classes = new Map(baseline.globalClasses.map((entry: Record<string, any>) => [entry.name, entry.settings]));
+    expect(classes.get('intro')).toMatchObject({ '_padding:mobile_portrait': {
+      top: expect.stringContaining('24px'),
+      right: expect.stringContaining('16px'),
+      left: expect.stringContaining('16px'),
+    } });
+    expect(baseline.globalClasses.find((entry: Record<string, any>) => entry.name === 'intro')?.selectors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ selector: 'h2', settings: { _typography: {
+        'font-size': '42px', 'font-style': 'italic', 'line-height': '1.1', 'font-family': 'Georgia',
+        'font-weight': '400', fallback: 'serif',
+      } } })]),
+    );
+    expect(baseline.content.find((entry: Record<string, any>) => entry.name === 'heading').settings._typography).toBeUndefined();
+  });
+
+  it('keeps an absolutely positioned hero heading in native Bricks controls', () => {
+    const baseline = buildBaseline(`<style>
+      .hero { position: relative; }
+      .hero h1 { position: absolute; left: 0; right: 0; bottom: 3svh; font-size: 60px; }
+      </style><section class="hero"><h1>Hero</h1></section>`, {
+      sourceContract: 'editable-html-empty-document',
+    });
+    const heading = baseline.content.find((entry: Record<string, any>) => entry.name === 'heading');
+    const styleOwners = [heading.settings, ...baseline.globalClasses
+      .filter((entry: Record<string, any>) => heading.settings._cssGlobalClasses?.includes(entry.id))
+      .map((entry: Record<string, any>) => entry.settings)];
+    expect(styleOwners).toContainEqual(expect.objectContaining({
+      _position: 'absolute', _left: '0', _right: '0', _bottom: '3svh',
+    }));
+  });
+
+  it('lets native font controls and authored overflow widths win in editable documents', () => {
+    const baseline = buildBaseline(`<style>
+      .scene { --art-width:96vw; }
+      .art { width:var(--art-width); }
+      .scene .caption { font:italic 400 44px/.98 "Unavailable Serif", "Times New Roman", serif; max-width:8ch; }
+      @media (max-width:820px) { .scene { --art-width:112vw; } }
+      </style><section class="scene"><div class="art"></div><p class="caption">Caption</p></section>`, {
+      sourceContract: 'editable-html-empty-document',
+    });
+    const classes = new Map(baseline.globalClasses.map((entry: Record<string, any>) => [entry.name, entry.settings]));
+    expect(classes.get('art')).toMatchObject({ _width: 'var(--art-width)', _widthMax: 'none' });
+    expect(classes.get('caption')).toMatchObject({ _widthMax: '8ch', _typography: { 'font-size': '44px', 'font-style': 'italic' } });
+    expect(baseline.pageSettings.customCss).not.toMatch(/\.scene\s+\.caption\s*\{[^}]*\bfont:/);
+  });
+
+  it('keeps body states set by retained interactions and neutralizes Bricks caption defaults', () => {
+    const baseline = buildBaseline(`<style>body.menu-open .panel {opacity:1;pointer-events:auto}
+        .pinned { position:sticky; top:var(--stick,0px); }</style>
+      <section><div class="panel">Menu</div><figure><figcaption><p>Caption</p></figcaption></figure></section>
+      <script>document.body.classList.toggle('menu-open'); document.body.classList.add('pinned');
+        document.body.style.setProperty('--stick', '-80px');</script>`, { sourceContract: 'editable-html-empty-document' });
+    expect(baseline.pageSettings.customCss).toContain('body.menu-open .panel');
+    expect(baseline.pageSettings.customCss).toMatch(/\.pinned\s*\{[^}]*top:\s*var\(--stick,\s*0px\)/);
+    const caption = baseline.content.find((entry: Record<string, any>) => entry.settings.customTag === 'figcaption');
+    expect(caption).toBeDefined();
+    expect(caption?.settings._margin).toBeUndefined();
+    expect(caption?.settings._typography).toBeUndefined();
+    expect(baseline.themeStylePayload.settings.css.stylesheet).toMatch(
+      /figcaption:where\(:not\(\.bricks-image-caption, \.bricks-image-caption-custom\)\) \{ color: inherit; font-size: inherit; margin: 0; text-align: inherit; \}/,
+    );
+  });
+
+  it('keeps responsive positioning for media inside an editable picture fragment', () => {
+    const baseline = buildBaseline(`<style>
+      .art img {position:absolute;inset:0}
+      @media (min-width:821px) and (min-aspect-ratio:1/1) {.art img,.art video{inset:auto;top:30px}}
+      </style><section class="art"><picture><source srcset="https://example.com/portrait.png" media="(max-width:600px)"><img src="https://example.com/landscape.png" alt="Landscape"></picture></section>`, {
+      sourceContract: 'editable-html-empty-document',
+    });
+    expect(baseline.pageSettings.customCss).toMatch(/\.art img:where\(picture\s*>\s*img\)\s*\{[^}]*position:\s*absolute/);
+    expect(baseline.pageSettings.customCss).toMatch(/min-aspect-ratio:1\/1[^{}]*\{[^{}]*img:where\(picture\s*>\s*img\)\s*\{[^}]*top:\s*30px/);
+  });
+
+  it('preserves stylesheet rules for picture fragments and nodes created by a visual script', () => {
+    const baseline = buildBaseline('<style>'
+      + '.stack .band { position:absolute; left:0; right:0 } '
+      + '@media(max-width:600px){.stack picture{--size:80vw;width:var(--size);inset:auto}}'
+      + '</style><section class="stack"><picture><img src="https://example.com/art.png" alt="Art"></picture>'
+      + '<script>const band = document.createElement("div"); band.className = "band";'
+      + 'document.querySelector(".stack").appendChild(band);</script></section>', {
+      sourceContract: 'editable-html-empty-document',
+    });
+    expect(baseline.pageSettings.customCss).toMatch(/\.stack \.band\s*\{[^}]*position:\s*absolute/);
+    expect(baseline.pageSettings.customCss).toMatch(/\.stack picture\s*\{[^}]*width:\s*var\(--size\)/);
+  });
+
+  it('uses native styling for descendant form fields and submit buttons without introducing visible required markers', () => {
+    const baseline = buildBaseline('<style>'
+      + '.contact input,.contact select{background:transparent;border-bottom:1px solid #555}'
+      + '.contact button{background:transparent;border:1px solid #777;border-radius:999px}'
+      + '</style><section class="contact"><form><label>Email<input type="email" name="email" required></label>'
+      + '<label>City<select name="city"><option>London</option></select></label>'
+      + '<button>Send</button></form></section>', { sourceContract: 'editable-html-empty-document' });
+    const form = baseline.content.find((element: Record<string, any>) => element.name === 'form');
+    expect(form?.settings).toMatchObject({
+      fieldBackgroundColor: { raw: 'transparent' },
+      submitButtonBackgroundColor: { raw: 'transparent' },
+      submitButtonBorder: { style: 'solid' },
+    });
+    expect(form?.settings.requiredAsterisk).toBeUndefined();
+    expect(form?.settings.fields[0].required).toBe(true);
   });
 
   it('preserves bounded CSS-state radio components instead of splitting them into Bricks forms', () => {
