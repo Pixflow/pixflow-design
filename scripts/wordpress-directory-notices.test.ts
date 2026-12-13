@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -41,6 +42,20 @@ test('directory attribution includes only emitted dependencies and their real li
     await writeDirectoryNotices(root, plugin);
     assert.match(await readFile(join(plugin, 'THIRD-PARTY-NOTICES.txt'), 'utf8'), /Source-only package licence/);
     await rm(join(dependency, 'LICENSE'));
+    await assert.rejects(writeDirectoryNotices(root, plugin), /has no licence text/);
+    const emblaLicense = 'wordpress/directory/vendor/embla-carousel/LICENSE.txt';
+    await mkdir(join(root, 'wordpress/directory/vendor/embla-carousel'), { recursive: true });
+    await copyFile(fileURLToPath(new URL('../' + emblaLicense, import.meta.url)), join(root, emblaLicense));
+    const upstreamBytes = await readFile(join(root, emblaLicense));
+    assert.equal(createHash('sha256').update(upstreamBytes).digest('hex'), '992490064b90ec94c302fe5f29dcc14cb44145857064e46f9ffe6c8f511c1093');
+    const embla = {
+      name: 'embla-carousel-react', version: '8.6.0', license: 'MIT',
+      repository: { url: 'git+https://github.com/davidjerleke/embla-carousel' },
+    };
+    await writeFile(join(dependency, 'package.json'), JSON.stringify(embla));
+    await writeDirectoryNotices(root, plugin);
+    assert.match(await readFile(join(plugin, 'THIRD-PARTY-NOTICES.txt'), 'utf8'), /Copyright \(c\) David Jerleke/);
+    await writeFile(join(dependency, 'package.json'), JSON.stringify({ ...embla, version: '8.6.1' }));
     await assert.rejects(writeDirectoryNotices(root, plugin), /has no licence text/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

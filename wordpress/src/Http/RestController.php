@@ -1701,7 +1701,7 @@ class RestController
             'minimumPluginVersion' => defined('PIXFLOW_DESIGN_VERSION') ? PIXFLOW_DESIGN_VERSION : '',
             'assets' => [],
             'installers' => [
-                'windows' => 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-win-x64-setup.exe',
+                'windows' => 'https://pixflow.dev/download-bridge',
                 'macos' => 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg',
                 'macosArm64' => 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg',
                 'linux' => 'https://pixflow.dev/downloads/pixflow-design-bridge/install.sh',

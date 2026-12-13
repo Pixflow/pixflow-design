@@ -23,7 +23,7 @@ final class RuntimeCapabilityService
             'baseUrl' => 'http://127.0.0.1:7456',
             'manifestUrl' => $manifest_url,
             'installers' => [
-                'windows' => 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-win-x64-setup.exe',
+                'windows' => 'https://pixflow.dev/download-bridge',
                 'macos' => 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg',
                 'macosArm64' => 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg',
                 'linux' => 'https://pixflow.dev/downloads/pixflow-design-bridge/install.sh',

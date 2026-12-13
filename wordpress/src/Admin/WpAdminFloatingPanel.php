@@ -57,12 +57,47 @@ final class WpAdminFloatingPanel
         ]);
     }
 
-    public function enqueue_assets(): void
+    public function enqueue_assets(string $hook = ''): void
     {
         if (!WpAdminSurfacePolicy::can_render_admin_surface()) {
             return;
         }
 
         $this->assets->enqueue_wp_admin_assets($this->context->snapshot());
+        $ordinary_screens = ['index.php', 'upload.php', 'edit.php', 'edit-comments.php', 'edit-tags.php', 'users.php',
+            'plugins.php', 'tools.php', 'about.php', 'site-health.php', 'profile.php', 'options-general.php'];
+        if (!in_array($hook, $ordinary_screens, true)) return;
+
+        // Both handles serve the same toolbar CSS. Keep the later panel copy in cascade order.
+        add_action('admin_print_styles', static function (): void {
+            if (wp_style_is(AssetRegistrar::WP_ADMIN_STYLE_HANDLE, 'enqueued')) wp_dequeue_style('pixflow-design-admin-bar');
+        }, 1);
+        $app = AssetRegistrar::APP_SCRIPT_HANDLE;
+        $handles = array_filter(wp_scripts()->registered[$app]->deps ?? [], static fn($h) => str_starts_with($h, 'pixflow-'));
+        $handles[] = $app;
+        // Keep the host, toolbar and status controller available during startup.
+        // WordPress still resolves versions, dependencies and inline configuration.
+        $filter = static function (array $candidates, string $host, callable $registry): callable {
+            return static function (string $tag, string $handle) use ($candidates, $host, $registry): string {
+                if (!in_array($handle, $candidates, true)) return $tag;
+                // Another admin integration can depend on a shared Pixflow asset.
+                // Leave that dependency eager, including dependencies of dependencies.
+                $assets = $registry();
+                $pending = array_diff($assets->queue, $candidates, [$host]);
+                $visited = [];
+                while ($pending) {
+                    $name = array_pop($pending);
+                    if (isset($visited[$name])) continue;
+                    $visited[$name] = true;
+                    $deps = $assets->registered[$name]->deps ?? [];
+                    if (in_array($handle, $deps, true)) return $tag;
+                    array_push($pending, ...$deps);
+                }
+                return '<template data-pixflow-asset>'.$tag.'</template>';
+            };
+        };
+        add_filter('script_loader_tag', $filter($handles, AssetRegistrar::WP_ADMIN_SCRIPT_HANDLE, 'wp_scripts'), 100, 2);
+        $handles[] = AssetRegistrar::STYLE_HANDLE;
+        add_filter('style_loader_tag', $filter($handles, AssetRegistrar::WP_ADMIN_STYLE_HANDLE, 'wp_styles'), 100, 2);
     }
 }

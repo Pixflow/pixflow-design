@@ -295,7 +295,7 @@ async function writeBridgeReleaseFiles(size) {
     minimumPluginVersion: releaseIdentity.pluginVersion,
     assets: [asset],
     installers: {
-      windows: `${bridgeBaseUrl}/packages/pixflow-design-bridge-win-x64-setup.exe`,
+      windows: `${bridgeBaseUrl}/packages/pixflow-design-bridge-${version}-win-x64-setup.exe`,
       linux: `${bridgeBaseUrl}/install.sh`,
     },
   }, null, 2)}\n`, 'utf8');

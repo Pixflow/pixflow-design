@@ -19,6 +19,7 @@ namespace {
     function esc_url_raw($value) { return $value; }
     function sanitize_text_field($value) { return $value; }
     function home_url() { return 'https://fixture.test'; }
+    function admin_url($path) { return 'https://fixture.test/wp-admin/'.$path; }
     function untrailingslashit($value) { return rtrim($value,'/'); }
     function wp_parse_url($value,$component) { return parse_url($value,$component); }
     function get_bloginfo($value) { return 'Fixture'; }

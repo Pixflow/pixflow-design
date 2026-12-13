@@ -21,6 +21,27 @@ final class AdminBridgeStatus
     public function register(): void
     {
         add_action('admin_enqueue_scripts', [$this, 'enqueue_assets']);
+        add_action('admin_post_pixflow_download_windows_bridge', [$this, 'download_windows_bridge']);
+    }
+
+    /** Resolve the published installer only when a signed-in user requests it. */
+    public function download_windows_bridge(): void
+    {
+        $base = 'https://pixflow.dev/downloads/pixflow-design-bridge/';
+        $response = wp_remote_get($base . 'latest.json', ['timeout' => 5, 'limit_response_size' => 65536]);
+        $destination = 'https://pixflow.dev/download-bridge';
+        if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
+            $release = json_decode(wp_remote_retrieve_body($response), true);
+            $version = $release['version'] ?? null;
+            if (($release['product'] ?? '') === 'pixflow-design-bridge' && is_string($version)
+                && preg_match('/^\d+\.\d+\.\d+$/D', $version)) {
+                $installer = $base . "packages/pixflow-design-bridge-{$version}-win-x64-setup.exe";
+                if (($release['installers']['windows'] ?? null) === $installer) $destination = $installer;
+            }
+        }
+        nocache_headers();
+        wp_redirect($destination);
+        exit;
     }
 
     public function enqueue_assets(): void
@@ -67,7 +88,7 @@ final class AdminBridgeStatus
             'executionMode' => (string) ($app_config['mode'] ?? 'daemon'),
             'bridgeBaseUrl' => esc_url_raw($this->bridge_config->base_url()),
             'bridgeRequiredVersion' => defined('PIXFLOW_DESIGN_BRIDGE_VERSION') ? PIXFLOW_DESIGN_BRIDGE_VERSION : '0.0.0',
-            'bridgeInstallWindowsUrl' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-win-x64-setup.exe'),
+            'bridgeInstallWindowsUrl' => admin_url('admin-post.php?action=pixflow_download_windows_bridge'),
             'bridgeInstallMacArm64Url' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg'),
             'bridgeInstallUnixUrl' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/install.sh'),
             'siteHash' => hash('sha256', untrailingslashit(home_url())),

@@ -39,7 +39,7 @@ function host(flag: unknown, native = false) {
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
   runInNewContext(`${source.slice(start, end)}\nbindWorkspaceMenu();`, {
-    window, document, config: { workspaceAvailable: flag, appConfig: { theme: 'dark' } }, setPanelUiLabel: vi.fn(),
+    window, document, URLSearchParams, state: { open: false }, loadRuntime: (ready: () => void) => ready(), config: { workspaceAvailable: flag, appConfig: { theme: 'dark' } }, setPanelUiLabel: vi.fn(),
   });
   const click = () => trigger.handlers.click?.({ preventDefault() {}, stopPropagation() {} });
   const message = (type: string, origin = window.location.origin, sender: unknown = window) =>

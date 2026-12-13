@@ -4,6 +4,38 @@ import { JSDOM } from 'jsdom';
 import { expect, it, vi } from 'vitest';
 const source = readFileSync(resolve(import.meta.dirname, '../../../../wordpress/assets/admin/wp-admin-floating-panel.js'), 'utf8');
 
+it('loads the workspace on demand and retries only the failed dependency before mounting', async () => {
+  const dom = new JSDOM(`<div id="wp-admin-bar-pixflow-design"><a class="ab-item" href="#">Pixflow</a></div>
+    <template data-pixflow-asset><script src="/shared.js"></script></template>
+    <template data-pixflow-asset><script src="/app.js"></script></template>`,
+    { url: 'https://site.test/wp-admin/', runScripts: 'outside-only' });
+  try {
+    const win = dom.window;
+    Object.defineProperty(win.document, 'readyState', { value: 'complete' });
+    const mount = vi.fn(() => ({}));
+    Object.assign(win, { pixflowDesignWpAdmin: { userId: 1, assetLoadError: 'Could not load content.' },
+      PixflowDesignApp: { mount }, PixflowDesignFloatingPanel: { setUiLabel() {}, createPanelController: () => null }, alert: vi.fn() });
+    vi.spyOn(win.console, 'error').mockImplementation(() => {});
+    win.eval(source);
+    const trigger = win.document.querySelector('a')!;
+    const script = (src: string) => win.document.querySelector(`script[src="${src}"]`);
+    expect(script('/shared.js')).toBeNull();
+    trigger.click();
+    await vi.waitFor(() => expect(script('/shared.js')).not.toBeNull());
+    expect(script('/app.js')).toBeNull();
+    script('/shared.js')!.dispatchEvent(new win.Event('load'));
+    await vi.waitFor(() => expect(script('/app.js')).not.toBeNull());
+    script('/app.js')!.dispatchEvent(new win.Event('error'));
+    await vi.waitFor(() => expect(win.alert).toHaveBeenCalledOnce());
+    expect(mount).not.toHaveBeenCalled();
+    trigger.click();
+    await vi.waitFor(() => expect(script('/app.js')).not.toBeNull());
+    script('/app.js')!.dispatchEvent(new win.Event('load'));
+    await vi.waitFor(() => expect(mount).toHaveBeenCalledOnce());
+    expect(win.document.querySelectorAll('script[src="/shared.js"]')).toHaveLength(1);
+  } finally { dom.window.close(); }
+});
+
 it.each(['same', 'different-user', 'missing-run'] as const)('auto-opens only the owned pending conversation: %s', scenario => {
   const dom = new JSDOM('<body></body>', {url:'https://site.test/wp-admin/', runScripts:'outside-only'});
   try {

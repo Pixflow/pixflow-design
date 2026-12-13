@@ -60,8 +60,8 @@ if ($version === '' || $assetUrl === '') {
     bridge_fail('Release manifest is missing version or package URL.');
 }
 
-if ($windowsInstallerUrl === '' || !str_ends_with($windowsInstallerUrl, '.exe')) {
-    bridge_fail('Release manifest is missing the Windows setup installer URL.');
+if (basename($windowsInstallerUrl) !== basename($versionedInstallerPath)) {
+    bridge_fail('Release manifest must advertise the versioned Windows installer.');
 }
 
 foreach ([$versionedInstallerPath, $stableInstallerPath] as $installerPath) {
@@ -73,6 +73,10 @@ foreach ([$versionedInstallerPath, $stableInstallerPath] as $installerPath) {
     if ($modifiedAt === false || $modifiedAt < $buildStartedAt) {
         bridge_fail("Windows setup installer is stale and was not rebuilt during this run: {$installerPath}");
     }
+}
+
+if (hash_file('sha256', $versionedInstallerPath) !== hash_file('sha256', $stableInstallerPath)) {
+    bridge_fail('The Windows download alias differs from the versioned installer.');
 }
 
 if (isset($manifest['resources'])) {

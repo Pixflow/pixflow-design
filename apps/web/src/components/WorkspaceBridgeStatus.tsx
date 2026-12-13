@@ -92,7 +92,7 @@ export function WorkspaceBridgeStatus() {
 
   function requestReconnect() {
     if (status?.state === 'checking') return;
-    window.dispatchEvent(new CustomEvent('pixflow-design:bridge-reconnect-request', {
+    window.dispatchEvent(new CustomEvent(status?.state === 'update' ? 'pixflow-design:bridge-download-request' : 'pixflow-design:bridge-reconnect-request', {
       detail: { source: 'workspace-header' },
     }));
   }

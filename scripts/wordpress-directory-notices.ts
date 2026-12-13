@@ -40,12 +40,20 @@ export async function writeDirectoryNotices(root: string, pluginDirectory: strin
   for (const relative of [...packages].sort()) {
     const directory = join(root, relative);
     const metadata = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
-    const licenseFiles = (await readdir(directory)).filter(name => /^(?:licen[cs]e|notice|copying)(?:[._-].*)?$/i.test(name));
+    let licenseDirectory = directory;
+    let licenseFiles = (await readdir(directory)).filter(name => /^(?:licen[cs]e|notice|copying)(?:[._-].*)?$/i.test(name));
+    // The three 8.6.0 npm distributions omit their shared repository licence.
+    if (!licenseFiles.length && metadata.version === '8.6.0' && metadata.license === 'MIT'
+      && metadata.repository?.url === 'git+https://github.com/davidjerleke/embla-carousel'
+      && ['embla-carousel', 'embla-carousel-react', 'embla-carousel-reactive-utils'].includes(metadata.name)) {
+      licenseDirectory = join(root, 'wordpress/directory/vendor/embla-carousel');
+      licenseFiles = ['LICENSE.txt'];
+    }
     if (!licenseFiles.length) throw new Error(`Bundled dependency has no licence text: ${metadata.name}`);
     const license = metadata.license ?? metadata.licenses ?? 'See included licence text';
     const texts: string[] = [];
     for (const file of licenseFiles.sort()) {
-      const text = await readFile(join(directory, file), 'utf8');
+      const text = await readFile(join(licenseDirectory, file), 'utf8');
       texts.push(`${file}\n${text}`);
     }
     inventory.push({ name: metadata.name, version: metadata.version, license, texts: licenseFiles });

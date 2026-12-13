@@ -135,7 +135,9 @@ class AssetRegistrar
         wp_localize_script(
             self::WP_ADMIN_SCRIPT_HANDLE,
             'pixflowDesignWpAdmin',
-            array_replace($this->build_wp_admin_config($context), $host_options)
+            array_replace($this->build_wp_admin_config($context), [
+                'assetLoadError' => __('Could not load content.', 'pixflow-design'),
+            ], $host_options)
         );
     }
 
@@ -201,6 +203,7 @@ class AssetRegistrar
             'restNonce' => wp_create_nonce('wp_rest'),
             'bridgeBaseUrl' => esc_url_raw($this->bridge_config->base_url()),
             'bridgeRequiredVersion' => PIXFLOW_DESIGN_BRIDGE_VERSION,
+            'bridgeInstallWindowsUrl' => admin_url('admin-post.php?action=pixflow_download_windows_bridge'),
             'bridge' => [
                 'required' => false,
                 'status' => 'optional',
@@ -270,7 +273,7 @@ class AssetRegistrar
             'baseUrl' => esc_url_raw($this->bridge_config->base_url()),
             'manifestUrl' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/latest.json'),
             'installers' => [
-                'windows' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-win-x64-setup.exe'),
+                'windows' => admin_url('admin-post.php?action=pixflow_download_windows_bridge'),
                 'macos' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg'),
                 'macosArm64' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg'),
                 'linux' => esc_url_raw('https://pixflow.dev/downloads/pixflow-design-bridge/install.sh'),

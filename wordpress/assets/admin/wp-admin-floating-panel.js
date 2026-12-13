@@ -246,7 +246,59 @@
     updatePanelChrome();
   }
 
-  function openPanel() {
+  var loadingAssets;
+  function loadRuntime(ready) {
+    var templates = Array.from(document.querySelectorAll('template[data-pixflow-asset]'));
+    if (!templates.length && !loadingAssets) { ready(); return; }
+    if (!loadingAssets) {
+      async function activate(template) {
+        for (var original of Array.from(template.content.children)) {
+          var asset = document.createElement(original.localName);
+          for (var attr of original.attributes) asset.setAttribute(attr.name, attr.value);
+          if (original.nonce) asset.nonce = original.nonce;
+          asset.textContent = original.textContent;
+          var loaded = asset.src || asset.href ? new Promise(function (resolve, reject) {
+            asset.onload = resolve;
+            asset.onerror = function () { asset.remove(); reject(new Error('Pixflow asset failed to load')); };
+          }) : null;
+          template.before(asset);
+          if (loaded) await loaded;
+          original.remove();
+        }
+        template.remove();
+      }
+      loadingAssets = (async function () {
+        // Start script transfers together on first open. WordPress dependencies
+        // and their inline settings still execute in their original order.
+        var preloads = [];
+        for (var template of templates) {
+          for (var script of template.content.querySelectorAll('script[src]')) {
+            var link = document.createElement('link');
+            link.rel = 'preload';
+            link.as = 'script';
+            link.href = script.getAttribute('src');
+            for (var name of ['crossorigin', 'integrity', 'referrerpolicy']) {
+              if (script.hasAttribute(name)) link.setAttribute(name, script.getAttribute(name));
+            }
+            if (script.nonce) link.nonce = script.nonce;
+            document.head.appendChild(link);
+            preloads.push(link);
+          }
+        }
+        try {
+          var styles = templates.filter(function (t) { return t.content.querySelector('link'); });
+          var results = await Promise.allSettled(styles.map(activate));
+          var failed = results.find(function (result) { return result.status === 'rejected'; });
+          if (failed) throw failed.reason;
+          for (var template of templates) if (!styles.includes(template)) await activate(template);
+        } finally { preloads.forEach(function (link) { link.remove(); }); }
+      })().finally(function () { loadingAssets = null; });
+    }
+    loadingAssets.then(ready, function (error) { console.error(error); window.alert(config.assetLoadError); });
+  }
+
+  function openPanel() { loadRuntime(openLoadedPanel); }
+  function openLoadedPanel() {
     ensureShell();
     state.open = true;
     shell.classList.add('is-open');
@@ -433,7 +485,8 @@
       post({ type: 'pixflow-design:workspace-visibility', open: false });
       trigger.focus();
     }
-    function open(command, show) {
+    function open(command, show) { loadRuntime(function () { openLoaded(command, show); }); }
+    function openLoaded(command, show) {
       show = show !== false;
       if (!overlay) {
         if (!window.PixflowDesignApp) return;
@@ -476,6 +529,12 @@
         keepWorkspaceOnToolClose = false;
       }
     });
+    function openDeepLink() {
+      if (overlay || state.open || !/^#(?:pixflow-route-|pixflow=)/.test(window.location.hash)) return;
+      if (workspaceAvailable() || (config.appConfig && config.appConfig.onboardingCompleted === false)) open();
+    }
+    openDeepLink();
+    window.addEventListener('hashchange', openDeepLink);
     if (/^[1-9]\d*$/.test(new URLSearchParams(window.location.search).get('pixflow_media_id') || '') && workspaceAvailable()) open({type:'pixflow-design:open-workspace-tool', tool:'media'});
     trigger.setAttribute('role', 'button');
     trigger.setAttribute('aria-haspopup', 'menu');

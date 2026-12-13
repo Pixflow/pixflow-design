@@ -52,9 +52,10 @@ final class ProUpgradeNotice
         ];
     }
 
-    public function enqueue(): void
+    public function enqueue(string $hook = ''): void
     {
-        if ($this->offer(false) === null) return;
+        // The Plugins row also uses these assets after the banner is dismissed.
+        if ($this->offer($hook !== 'plugins.php') === null) return;
         wp_enqueue_style('pixflow-pro-upgrade-notice', PIXFLOW_DESIGN_ASSETS_URL . 'pro-upgrade-notice.css', [],
             (string) filemtime(PIXFLOW_DESIGN_ASSETS_DIR . 'pro-upgrade-notice.css'));
         wp_enqueue_script('pixflow-pro-upgrade-notice', PIXFLOW_DESIGN_ASSETS_URL . 'app/pixflow-pro-upgrade-notice.js', [],

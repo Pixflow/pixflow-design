@@ -74,7 +74,7 @@
     var platform = String(window.navigator && window.navigator.platform || '');
     var userAgent = String(window.navigator && window.navigator.userAgent || '');
     var isWindows = /\bWindows\b/i.test(userAgent) || /^win/i.test(platform);
-    if (isWindows) return config.bridgeInstallWindowsUrl || 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-win-x64-setup.exe';
+    if (isWindows) return config.bridgeInstallWindowsUrl || 'https://pixflow.dev/download-bridge';
     if (/mac|darwin/i.test(platform + ' ' + userAgent)) {
       return config.bridgeInstallMacArm64Url || 'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-mac-arm64.dmg';
     }
@@ -412,10 +412,6 @@
   }
 
   function reconnectDirect() {
-    if (hasResolvedOnce && currentState === 'update') {
-      window.open(installerUrl(), '_blank', 'noopener,noreferrer');
-      return;
-    }
     // Preserve explicit recovery intent if a read-only heartbeat is in flight.
     if (probeInFlight) {
       reconnectQueued = true;
@@ -467,6 +463,11 @@
       setState('missing', 'Pixflow Bridge', 'Pixflow Design Bridge is offline. Click to retry. Local CLI and local files are unavailable until it reconnects.');
     }
     window.addEventListener('pixflow-design:bridge-reconnect-request', requestReconnect);
+    window.addEventListener('pixflow-design:bridge-download-request', function (event) {
+      if (currentState !== 'update') return;
+      event.stopImmediatePropagation();
+      window.open(installerUrl(), '_blank', 'noopener,noreferrer');
+    });
     function onExecutionMode(event) {
       var mode = event && event.detail && event.detail.mode;
       if (mode !== 'api' && mode !== 'daemon') return;

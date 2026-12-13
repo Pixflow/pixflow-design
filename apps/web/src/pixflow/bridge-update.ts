@@ -27,7 +27,7 @@ export type PixflowBridgeReleaseManifest = {
 
 export const PIXFLOW_BRIDGE_MANIFEST_URL = 'https://pixflow.dev/downloads/pixflow-design-bridge/latest.json';
 export const PIXFLOW_BRIDGE_WINDOWS_INSTALLER_URL =
-  'https://pixflow.dev/downloads/pixflow-design-bridge/packages/pixflow-design-bridge-win-x64-setup.exe';
+  'https://pixflow.dev/download-bridge';
 // Keep platform-specific fallbacks available before the public release
 // manifest finishes loading. This prevents a macOS user who opens Downloads
 // immediately from being offered the generic Unix installer.

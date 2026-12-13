@@ -73,3 +73,39 @@ it('preserves entitlement synchronization when connecting after a site switch', 
     expect(win.pixflowDesignBridgeStatus.connectionRoute).toBe('direct');
   } finally { dom.window.close(); }
 });
+
+it('separates cached and detected Bridge updates from background reconnects and queued probes', async () => {
+  const dom = new JSDOM('<body/>', { url: 'https://site.test', runScripts: 'outside-only' });
+  try {
+    const win = dom.window as any;
+    Object.defineProperty(win.document, 'readyState', { value: 'complete' });
+    Object.defineProperty(win.navigator, 'platform', { value: 'Win32' });
+    const download = 'https://site.test/wp-admin/admin-post.php?action=pixflow_download_windows_bridge';
+    win.pixflowDesignAdminBridge = { siteHash: 'site', bridgeRequiredVersion: '2.3.3', bridgeBaseUrl: 'http://127.0.0.1:7456', bridgeInstallWindowsUrl: download };
+    win.localStorage.setItem('pixflow-design:bridge-preconnect:site', JSON.stringify({ checkedAt: Date.now(), state: 'update', version: '2.2.0' }));
+    const opened: string[] = [];
+    win.open = (url: string) => opened.push(url);
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    win.fetch = async () => {
+      await gate;
+      return { ok: true, headers: { get: () => null }, json: async () => ({ ok: true, version: '2.2.0', site: { key: 'site' } }) };
+    };
+    for (const asset of ['pixflow-design-floating-panel.js', 'admin/bridge-status.js']) {
+      win.eval(readFileSync(resolve(import.meta.dirname, '../../../../wordpress/assets', asset), 'utf8'));
+    }
+    expect(win.pixflowDesignBridgeStatus.state).toBe('update');
+    for (const source of ['native-extension', 'license-pairing', 'native-extension']) {
+      win.dispatchEvent(new win.CustomEvent('pixflow-design:bridge-reconnect-request', { detail: { source } }));
+    }
+    finish();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(win.pixflowDesignBridgeStatus.state).toBe('update');
+    expect(opened).toEqual([]);
+    const control = win.PixflowDesignFloatingPanel.createBridgeStatusControl({ initialStatus: win.pixflowDesignBridgeStatus });
+    control.querySelector('.pixflow-agent-bridge-status__reconnect').click();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toBe(download);
+    control.destroy();
+  } finally { dom.window.close(); }
+});
