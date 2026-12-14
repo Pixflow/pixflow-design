@@ -7,36 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Opt in to automatic Bricks 2.5 draft saves in Pixflow Settings → Bricks after enabling Drafts in Bricks.
-
-### Fixed
-
-- Review saved Bricks drafts at their exact revision and start agent runs on sites with large style catalogues.
-
 ## [2.4.0]
 
 ### Added
 
-- Browse Skills below the Workspace Home composer or open the full Skills catalogue.
+- After enabling Drafts in Bricks 2.5, open Pixflow Settings → Bricks to opt in to automatic draft saves for supported agent edits. The setting is off by default.
+- Find Skills below the composer or open the full catalogue.
 
 ### Changed
 
-- Setup distinguishes an unpaired site from an offline Bridge, offers Claude sign-in and named models, and confirms the provider and installed edition.
-
-- Automatically optimise generated still images before adding them to the Media Library, using WebP at 80% quality when it reduces file size.
+- Setup distinguishes an unpaired site from an offline Bridge. Sign in to Claude, choose a model and check your provider and installed edition before finishing.
+- WordPress admin screens can defer loading the floating panel until it is needed.
+- Pixflow uses WebP at 80% quality for generated still images when it reduces the file size. Captions stay empty unless requested or required by the design.
 
 ### Fixed
 
-- Keep large Bricks conversations and unsent drafts after reload when browser storage fills up. If a draft cannot be saved, you can retry after freeing space.
+- Large Bricks chats use IndexedDB for recovery. Restore drafts and queued messages after reload, retry unsaved drafts after freeing storage and reopen chat history on SQLite sites.
+- Review the exact Bricks draft an agent saved, including previews that WordPress would otherwise redirect to the public page.
+- The builder preview uses saved Bricks colours and the Sleek preset respects shared button padding.
+- Large Bricks style catalogues can load separately from the initial agent request.
+- Bridge download links now point to the current Windows installer.
 
-- Show your saved Bricks colours in the builder preview and use your shared button padding in the Sleek preset.
-- Recover builder chat drafts and queued messages after storage interruptions, and keep chat history available on SQLite sites.
-- Keep generated and placeholder image captions empty unless requested or required by the saved design.
-- Improve assistant file-tool guidance and distinguish existing Bricks elements from the available element catalogue.
-- Verify native tabs in saved-page previews and wait for visible images to decode before measuring their layout.
-- Keep authorised page previews available when WordPress normally redirects the page to its public permalink.
+### Security
+
+- Updated permission checks for projects, media and saved content.
 
 ## [2.3.3]
 
