@@ -8,8 +8,8 @@ define('ABSPATH', __DIR__);
 require dirname(__DIR__) . '/src/autoload.php';
 
 final class WP_REST_Request {
-    public function __construct(private string $token) {}
-    public function get_header(string $name): string { return $name === 'authorization' ? 'Bearer ' . $this->token : ''; }
+    public function __construct(private string $token, private bool $probe = false) {}
+    public function get_header(string $name): string { if ($name === 'x-pixflow-pairing-check' && $this->probe) return '1'; return $name === 'authorization' ? 'Bearer ' . $this->token : ''; }
 }
 function get_current_user_id(): int { return $GLOBALS['user_id']; }
 function wp_set_current_user(int $id): void { $GLOBALS['user_id'] = $id; }
@@ -48,6 +48,17 @@ $capabilities[8][] = 'manage_options';
 wp_set_current_user(0);
 check($central->can_deliver_to_bridge($request), 'An administrator pairing must still authorize grant delivery.');
 
+$probe = $service->issue();
+$probe_request = new WP_REST_Request($probe['token'], true);
+wp_set_current_user(0);
+$unchanged = $site_options;
+check($central->can_deliver_to_bridge($probe_request), 'A paired admin can check the credential.');
+check($site_options === $unchanged, 'Checking a credential must not update the database.');
+wp_set_current_user(8);
+check($service->revoke($probe['tokenId']), 'Admin can revoke a credential.');
+wp_set_current_user(0);
+check(!$central->can_deliver_to_bridge($probe_request), 'A revoked credential fails the same lightweight check.');
+wp_set_current_user(8);
 $first = $service->issue();
 $second = $service->issue();
 $before_replace = static function () use ($service, $first): void {

@@ -547,3 +547,34 @@ it('starts a Windows update only with a ticket from the paired WordPress origin 
   expect((await post({ 'X-Pixflow-Local-Update': '1' })).status).toBe(202);
   expect(start).toHaveBeenCalledTimes(2);
 });
+
+it('reports rejected access only to its site and preserves it across worker sleep until reauthorised', async () => {
+  let rejected = true;
+  let sleeping = false;
+  const site = { key: 'one', origin: 'https://one.test', url: 'https://one.test', label: 'One', dataDir: '', syncRoot: '' };
+  const proof = createServer((req, res) => {
+    if (req.headers.origin !== site.origin || req.url !== '/api/pixflow/central-entitlement?observe=1') res.statusCode = 400;
+    res.end(JSON.stringify({ valid: !rejected, pairingRejected: rejected, browserAdminUntil: 1000 }));
+  });
+  servers.push(proof);
+  await new Promise<void>(resolve => proof.listen(0, '127.0.0.1', resolve));
+  const upstream = 'http://127.0.0.1:' + (proof.address() as import('node:net').AddressInfo).port;
+  const options = { getState: () => 'running' as const, getWebUrl: () => null,
+    getDaemonUrl: () => sleeping ? null : upstream, getSite: () => site,
+    getRuntimeState: () => sleeping ? 'sleeping' as const : 'ready' as const };
+  const gateway = await startGateway({ ...options, version: 'test',
+    resolveSite: (key, origin) => (!key || key === site.key) && origin === site.origin ? options : null });
+  const read = async (origin = site.origin) => (await fetch(gateway + '/api/health?access=1',
+    { headers: { Origin: origin, 'X-Pixflow-Site-Key': site.key } })).json();
+  expect(await read()).toMatchObject({ ok: true, code: 'PIXFLOW_PAIRING_REJECTED' });
+  const popup = () => fetch(gateway + '/api/health', { headers: { Origin: site.origin } });
+  expect((await popup()).status).toBe(403);
+  expect(await read()).not.toHaveProperty('browserAdminUntil');
+  expect(await read('https://other.test')).toMatchObject({ code: 'PIXFLOW_SITE_NOT_CONNECTED' });
+  sleeping = true;
+  expect(await read()).toMatchObject({ code: 'PIXFLOW_PAIRING_REJECTED' });
+  sleeping = false;
+  rejected = false;
+  expect(await read()).not.toHaveProperty('code');
+  expect((await popup()).status).toBe(200);
+});

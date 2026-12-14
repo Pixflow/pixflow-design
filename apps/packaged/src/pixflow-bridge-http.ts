@@ -61,9 +61,10 @@ export async function startPixflowBridgeHttpGateway(options: PixflowBridgeGatewa
   const port = options.port ?? DEFAULT_PORT;
   // Read-only directory membership belongs to this Bridge session, not to the
   // lifetime of a site's optional worker. It grants no execution or management.
+  const rejectedSites = new Set<string>();
   const directoryReaders = new Map<string, { digest: string; until: number }>();
   const server = createServer((req, res) => {
-    void handleRequest(req, res, options, directoryReaders).catch((error: unknown) => {
+    void handleRequest(req, res, options, directoryReaders, rejectedSites).catch((error: unknown) => {
       writeCorsHeaders(req, res);
       writeJson(res, 500, {
         ok: false,
@@ -98,6 +99,7 @@ async function handleRequest(
   res: ServerResponse,
   options: PixflowBridgeGatewayOptions,
   directoryReaders: Map<string, { digest: string; until: number }>,
+  rejectedSites: Set<string>,
 ): Promise<void> {
   // Browsers must address this loopback service by its literal local authority.
   // Checking Origin alone misses same-origin requests after DNS rebinding.
@@ -217,8 +219,32 @@ async function handleRequest(
     const daemon = runtimeState === undefined ? await readDaemonStatus(options).catch(() => null) : null;
     const connected = runtimeState === undefined ? daemon !== null : runtimeState !== 'unavailable';
     const site = daemon?.site ?? options.getSite?.() ?? null;
-    writeJson(res, 200, {
+    // Transport liveness is independent of WordPress authorisation. Read only
+    // the selected worker's local flag, without acquiring or waking a runtime.
+    // Extension 1.0.4 uses a status-only, origin-only request after native
+    // enrolment. resolveSite has already required one unambiguous installation.
+    const popup = !!options.resolveSite && !!origin && !siteKey && !req.headers['sec-fetch-site'];
+    const selected = publicSiteInfo(site, origin);
+    const scoped = !!selected && typeof selected.key === 'string' && (popup || (!!siteKey && selected.key === siteKey));
+    const readerKey = JSON.stringify([origin, selected?.key]);
+    const target = scoped && (popup || requestUrl.searchParams.get('access') === '1')
+      && (runtimeState === 'ready' || runtimeState === 'working') ? options.getDaemonUrl() : null;
+    if (target) {
+      const grant = await requestJson(new URL('/api/pixflow/central-entitlement?observe=1', target), 250,
+        'GET', { Origin: origin }).catch(() => null);
+      if (target === options.getDaemonUrl() && isRecord(grant)) {
+        if (grant.pairingRejected === true) {
+          rejectedSites.add(readerKey);
+          directoryReaders.delete(readerKey);
+        } else if (grant.valid === true) rejectedSites.delete(readerKey);
+      }
+    }
+    const rejected = scoped && rejectedSites.has(readerKey);
+    // The native popup reads the HTTP status. WordPress consumes the JSON
+    // code and still needs to know that the transport is online for recovery.
+    writeJson(res, popup && rejected ? 403 : 200, {
       ok: options.getState() === "running" && connected,
+      ...(rejected ? { code: 'PIXFLOW_PAIRING_REJECTED' } : {}),
       ...(runtimeState ? { runtimeState } : {}),
       product: "pixflow-design-bridge",
       transport: "tray-gateway",

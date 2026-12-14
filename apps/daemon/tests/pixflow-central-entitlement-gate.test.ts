@@ -308,3 +308,46 @@ describe('Free access remains separate from Pro grants', () => {
     await qa.gate.refresh(); expect((await fetch(`${qa.url}/api/generate`)).status).toBe(200);
   });
 });
+
+it('checks active pairings without renewing a lease and persists WordPress rejection', async () => {
+  let time = start;
+  const site = 'https://qa.test';
+  const qa = await startServer(undefined, () => time, () => site);
+  const file = join(qa.root, 'pairing.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), freeAccess: true,
+    wordpressUrl: site, wordpressPairingToken: 'pfwp_1_fixture' }));
+  const nativeFetch = globalThis.fetch;
+  let status = 200;
+  let checks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    if (!String(input).startsWith(site + '/')) return nativeFetch(input, init);
+    if (new Headers(init?.headers).has('X-Pixflow-Pairing-Check')) checks++;
+    return Response.json({ free_access: true }, { status });
+  }));
+  await qa.gate.refresh();
+  const observe = async (origin = site) => (await fetch(qa.url + '/api/pixflow/central-entitlement?observe=1',
+    { headers: { Origin: origin } })).json() as Promise<{ valid: boolean; pairingRejected?: boolean }>;
+  time += 12;
+  await observe('https://unrelated.test');
+  expect(checks).toBe(0);
+  status = 503;
+  await Promise.all([observe(), observe(), observe()]);
+  expect(checks).toBe(1);
+  expect((await observe()).valid).toBe(true);
+  time += 12;
+  status = 403;
+  await observe();
+  await vi.waitFor(async () => expect(await observe()).toMatchObject({ valid: false, pairingRejected: true }));
+  expect(checks).toBe(2);
+  expect((await fetch(qa.url + '/api/projects')).status).toBe(403);
+  const restarted = createCentralEntitlementGate(qa.root, file, () => time, () => site);
+  const app = express();
+  restarted.registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  servers.push(server);
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('No port');
+  const restored = await (await fetch('http://127.0.0.1:' + address.port + '/api/pixflow/central-entitlement')).json();
+  expect(restored).toMatchObject({ valid: false, pairingRejected: true });
+});

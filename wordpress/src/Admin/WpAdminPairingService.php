@@ -67,7 +67,7 @@ final class WpAdminPairingService
     }
 
     /** @return array{userId:int, tokenId:string}|null */
-    public function authenticate_token(string $token, ?string $required_capability = null): ?array
+    public function authenticate_token(string $token, ?string $required_capability = null, bool $record_use = true): ?array
     {
         $token = trim($token);
         if (!preg_match('/^pfwp_(\d+)_([A-Za-z0-9_\-]+)$/', $token, $match)) return null;
@@ -84,6 +84,11 @@ final class WpAdminPairingService
             if (!WpAdminSurfacePolicy::can_use() || ($required_capability !== null && !current_user_can($required_capability))) {
                 wp_set_current_user($previous_user);
                 return null;
+            }
+            // Status probes must not rewrite the pairing record or impersonate its owner.
+            if (!$record_use) {
+                wp_set_current_user($previous_user);
+                return ['userId' => $user_id, 'tokenId' => (string) $token_id];
             }
             $active = $this->change_records($user_id, static function (array $latest) use ($token_id, $hash): ?array {
                 $record = $latest[$token_id] ?? null;

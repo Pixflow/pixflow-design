@@ -234,6 +234,10 @@ function installWordPressBridge(config: PixflowDesignWordPressConfig): void {
 
   bridgeInstalled = true;
   window.__PIXFLOW_DESIGN_WORDPRESS__ = config;
+  // Only the host's explicit Reconnect control can replace a rejected pairing.
+  // Use the same authenticated WordPress challenge flow as first connection.
+  (window as Window & { pixflowReconnectWordPressPairing?: () => Promise<void> }).pixflowReconnectWordPressPairing =
+    async () => (await import('./license')).pairPixflowBridge({ allowSiteSwitch: true, notifyReconnect: false });
   persistPixflowWordPressConfig(config);
   window.dispatchEvent(new CustomEvent('pixflow-design:wordpress-runtime-ready', { detail: config }));
 

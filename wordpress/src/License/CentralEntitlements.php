@@ -78,11 +78,20 @@ final class CentralEntitlements
         // Deliberately require a paired server credential; browser cookies/nonces do not grant token delivery.
         if (!self::enabled() || !preg_match('/^Bearer (pfwp_[A-Za-z0-9_\-]+)$/D', trim((string) $request->get_header('authorization')), $match)) return false;
         // Renew the installation grant with the same authority required to pair its Bridge.
-        return (new \PixflowDesign\WordPress\Admin\WpAdminPairingService())->authenticate_token($match[1], 'manage_options') !== null;
+        return (new \PixflowDesign\WordPress\Admin\WpAdminPairingService())->authenticate_token($match[1], 'manage_options', !self::pairing_probe($request)) !== null;
     }
 
-    public function deliver_to_bridge(): \WP_REST_Response
+    private static function pairing_probe(\WP_REST_Request $request): bool
     {
+        return $request->get_header('x-pixflow-pairing-check') === '1';
+    }
+
+    public function deliver_to_bridge(?\WP_REST_Request $request = null): \WP_REST_Response
+    {
+        // Same paired admin check as renewal. No grants, licence refresh or writes.
+        if ($request && self::pairing_probe($request)) {
+            return new \WP_REST_Response(['ok' => true], 200, ['Cache-Control' => 'private, no-store']);
+        }
         $state = $this->state();
         $claims = $this->verified($state, 'bridge', 'bridge:mutate');
         if ($claims === null || time() >= $claims['refresh_after']) {

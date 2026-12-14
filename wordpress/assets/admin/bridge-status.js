@@ -19,6 +19,7 @@
   var PRECONNECT_TTL_MS = 24 * 60 * 60 * 1000;
   var HEARTBEAT_INTERVAL_MS = 4000;
   var SITE_HEALTH_TIMEOUT_MS = 5500;
+  var PAIRING_REJECTED = 'WordPress has withdrawn access to this site. Choose Reconnect to pair it again.';
   var BRIDGE_HELP_TITLE = 'Pixflow Bridge connects Local CLI and local files. Click to check the connection.';
 
   function normalizeBaseUrl(value) {
@@ -104,7 +105,7 @@
         updateRequired: nextState === 'update',
         version: currentVersion,
         connectionRoute: route,
-        error: nextState === 'missing' || nextState === 'error' ? nextTitle : ''
+        error: nextState === 'missing' || nextState === 'error' || nextState === 'revoked' ? nextTitle : ''
       };
       window.pixflowDesignBridgeStatus = status;
       window.dispatchEvent(new CustomEvent('pixflow-design:bridge-status', { detail: status }));
@@ -117,9 +118,13 @@
 
     hasResolvedOnce = true;
     currentVersion = cached.version ? String(cached.version) : '';
-    var cachedVersion = cached.version ? ' ' + String(cached.version) : '';
     if (cached.state === 'connected' && cached.siteMismatch !== true) {
-      setState('connected', 'Pixflow Bridge', 'Pixflow Design Bridge is connected' + cachedVersion + '. Click to check the connection.');
+      // A cached process snapshot is never proof of current WordPress access.
+      setState('checking', 'Pixflow Bridge', BRIDGE_HELP_TITLE);
+      return true;
+    }
+    if (cached.state === 'revoked') {
+      setState('revoked', 'Pixflow Bridge', PAIRING_REJECTED);
       return true;
     }
     if (cached.state === 'mismatch') {
@@ -155,7 +160,7 @@
   }
 
   function bridgeJson(path, options) {
-    var url = bridgeApiUrl(path);
+    var url = bridgeApiUrl(path === 'health' ? 'health?access=1' : path);
     if (!url) return Promise.reject(new Error('Pixflow Bridge URL is unavailable.'));
     // Pixflow-owned: the WordPress app installs a fetch broker on admin
     // screens. Bridge ownership, health, and entitlement routes must bypass
@@ -352,6 +357,11 @@
         return;
       }
       hasResolvedOnce = true;
+      if (payload.code === 'PIXFLOW_PAIRING_REJECTED') {
+        persistPreconnect(payload, 'revoked');
+        setState('revoked', 'Pixflow Bridge', PAIRING_REJECTED);
+        return;
+      }
       persistPreconnect(payload, 'connected');
       setState('connected', 'Pixflow Bridge', 'Pixflow Design Bridge is connected' + version + '. Click to check the connection.');
     }).catch(function (error) {
@@ -382,6 +392,18 @@
     // Every explicit recovery surface shares this path. Extension readiness is
     // a transport notification, not another user request (avoid a reconnect loop).
     var source = event && event.detail && event.detail.source;
+    if (currentState === 'revoked' && event && event.detail && event.detail.explicit === true
+      && typeof window.pixflowReconnectWordPressPairing === 'function') {
+      if (extensionReconnectPending) return;
+      extensionReconnectPending = true;
+      setState('checking', 'Pixflow Bridge', BRIDGE_HELP_TITLE);
+      window.pixflowReconnectWordPressPairing().then(function () {
+        reconnectDirect();
+      }, function (error) {
+        setState('revoked', 'Pixflow Bridge', error && error.message || PAIRING_REJECTED);
+      }).finally(function () { extensionReconnectPending = false; });
+      return;
+    }
     if (source !== 'native-extension' && source !== 'license-pairing' && window.chrome && window.chrome.runtime && typeof window.chrome.runtime.sendMessage === 'function') {
       if (extensionReconnectPending) return;
       extensionReconnectPending = true;
@@ -480,7 +502,7 @@
     window.addEventListener('pixflow-design:app-config-changed', onExecutionMode);
     window.addEventListener('open-design:app-config-changed', onExecutionMode);
     bindBridgeHeartbeat();
-    if (bridgeEnabled && cached && (currentState === 'connected' || currentState === 'update')) {
+    if (bridgeEnabled && cached && (currentState === 'checking' || currentState === 'revoked' || currentState === 'update')) {
       window.setTimeout(function () {
         if (!bridgeEnabled) return;
         probe({ force: true, allowSwitch: false });

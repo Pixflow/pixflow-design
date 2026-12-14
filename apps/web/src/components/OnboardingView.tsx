@@ -624,6 +624,7 @@ function OnboardingCliSetupPanel({
   const [bridgeChecking, setBridgeChecking] = useState(false);
   const [bridgeError, setBridgeError] = useState('');
   const [needsPairing, setNeedsPairing] = useState(false);
+  const [accessRejected, setAccessRejected] = useState(false);
   const [bridgeRetry, setBridgeRetry] = useState(0);
   const refreshAgents = useRef(onRefresh);
   refreshAgents.current = onRefresh;
@@ -638,6 +639,7 @@ function OnboardingCliSetupPanel({
     void (async () => {
       const health = await probePixflowOptionalBridge({ force: true });
       if (cancelled) return;
+      setAccessRejected(health.status === 'revoked');
       setNeedsPairing(health.status === 'unpaired');
       if (health.status === 'unpaired') {
         setBridgeConnected(false);
@@ -666,6 +668,14 @@ function OnboardingCliSetupPanel({
       const detail = event instanceof CustomEvent
         ? event.detail as OnboardingBridgeStatusPayload
         : null;
+      if (detail?.state === 'revoked') {
+        setAccessRejected(true);
+        setNeedsPairing(false);
+        setBridgeError(t('ui.finalAnnotation.bridgeDisconnected'));
+      } else if (onboardingBridgeIsConnected(detail)) {
+        if (accessRejected) refreshAgents.current();
+        setAccessRejected(false);
+      }
       setBridgeConnected(onboardingBridgeIsConnected(detail));
       if (onboardingBridgeIsConnected(detail)) setBridgeError('');
     }
@@ -676,7 +686,7 @@ function OnboardingCliSetupPanel({
       window.removeEventListener('pixflow-design:bridge-status', onBridgeStatus);
       window.removeEventListener('pixflow-design:bridge-reconnect-request', retryAfterPairing);
     };
-  }, []);
+  }, [accessRejected, t]);
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('pixflow-design:bridge-onboarding-watch', {
@@ -703,13 +713,17 @@ function OnboardingCliSetupPanel({
         {!bridgeChecking && !bridgeConnected && <div className={onboardingStyles.bridgeRecovery}>
           {needsPairing && <p role="status">{t('ui.nativeShell.siteNeedsPairing')} Pixflow Bridge (Chrome) → <strong>{t('ui.nativeShell.connectThisSite')}</strong></p>}
           <div className={onboardingStyles.bridgeActions}>
-            <Button variant="primary" onClick={() => setBridgeRetry((value) => value + 1)}>{t('ui.direct-site.retryConnection')}</Button>
-            <Button
+            {accessRejected
+              ? <Button variant="primary" onClick={() => window.dispatchEvent(new CustomEvent('pixflow-design:bridge-reconnect-request', {
+                detail: { source: 'onboarding', explicit: true },
+              }))}>{t('ui.xaiOAuthControl.reconnect')}</Button>
+              : <Button variant="primary" onClick={() => setBridgeRetry((value) => value + 1)}>{t('ui.direct-site.retryConnection')}</Button>}
+            {!accessRejected && <Button
               variant="ghost"
               className={onboardingStyles.bridgeDownload}
               onClick={() => onDownloadBridge(bridgeInstallerUrl)}
             >
-              <IconDownload size={15} aria-hidden="true" />{translateUi("ui.entryShell.downloadPixflowDesignBridge")}</Button>
+              <IconDownload size={15} aria-hidden="true" />{translateUi("ui.entryShell.downloadPixflowDesignBridge")}</Button>}
             {bridgeDownloadStarted ? (
               <span role="status">{translateUi("ui.entryShell.openTheInstalledBridgeWeLlLook")}</span>
             ) : null}

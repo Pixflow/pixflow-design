@@ -10168,6 +10168,8 @@ export async function startServer({
   }
 
   app.get('/api/health', async (req, res) => {
+    const site = publicSiteStatus(req);
+    if (site && req.headers.origin) centralEntitlements?.observePairing(req.headers.origin);
     const versionInfo = pixflowBridgeVersionInfo(await readCurrentAppVersionInfo());
     res.json({
       ok: true,
@@ -10175,7 +10177,8 @@ export async function startServer({
       runtimeVersion: versionInfo.runtimeVersion,
       product: versionInfo.product,
       instanceId: pixflowBridgeInstanceId,
-      site: publicSiteStatus(req),
+      site,
+      ...(site && req.headers.origin && centralEntitlements?.pairingRejected() ? { code: 'PIXFLOW_PAIRING_REJECTED' } : {}),
     });
   });
 
