@@ -172,3 +172,17 @@ it('pairs Free through the same admin PKCE exchange without contacting licensing
   expect(qa.installed).toHaveBeenCalledWith('', expect.objectContaining({freeAccess:true, keys:{}}));
   expect(JSON.parse(readFileSync(qa.pairingPath, 'utf8'))).toMatchObject({freeAccess:true,wordpressUrl:'https://qa.test'});
 });
+
+it('binds the selected public home separately from the signed installation and REST path', async () => {
+  const qa = await setup({free:true});
+  const started = await qa.start();
+  const split = {...configuration, freeAccess:true, wordpressHomeUrl:'https://qa.test',
+    wordpressUrl:'https://qa.test/wordpress', wordpressRestBaseUrl:'https://qa.test/wordpress/index.php?rest_route=/pixflow-design/v1',
+    identity:{...identity,siteFingerprint:'qa.test/wordpress'}};
+  qa.transport.mockResolvedValueOnce(Response.json({configuration:split,token:''}));
+  expect((await qa.complete(started.requestId)).status).toBe(200);
+  expect(JSON.parse(readFileSync(qa.pairingPath,'utf8'))).toMatchObject(split);
+  const another = await qa.start();
+  qa.transport.mockResolvedValueOnce(Response.json({configuration:{...split,wordpressRestBaseUrl:'https://other.test/api'},token:''}));
+  expect((await qa.complete(another.requestId)).status).toBe(403);
+});

@@ -7,7 +7,7 @@
  * Author URI: https://pixflow.dev
  * Update URI: https://pixflow.dev
  * Requires at least: 6.0
- * Tested up to: 6.8
+ * Tested up to: 7.1
  * Requires PHP: 8.1
  * License: Apache-2.0
  * Text Domain: pixflow-design

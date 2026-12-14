@@ -15,19 +15,16 @@ final class ProjectArchive
     ) {
     }
 
-    public function archive_path(string $uuid, int $version_number): string
+    /** A failed concurrent upload may delete only the files created by that request. */
+    public function new_version_files(string $uuid, int $version_number): array
     {
-        return $this->storage->version_dir($uuid, $version_number) . '/project.zip';
-    }
-
-    public function manifest_path(string $uuid, int $version_number): string
-    {
-        return $this->storage->version_dir($uuid, $version_number) . '/manifest.json';
-    }
-
-    public function preview_path(string $uuid): string
-    {
-        return $this->storage->project_dir($uuid) . '/preview.webp';
+        $dir = $this->storage->version_dir($uuid, $version_number);
+        $attempt = bin2hex(random_bytes(12));
+        return [
+            'archivePath' => "$dir/project-$attempt.zip",
+            'manifestPath' => "$dir/manifest-$attempt.json",
+            'previewPath' => "$dir/preview-$attempt.webp",
+        ];
     }
 
     public function hash_file(string $path): string

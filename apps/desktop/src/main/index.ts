@@ -60,6 +60,8 @@ export {
   createSplashWindow,
   isAllowedChildWindowUrl,
   isAllowedEmbeddedBrowserUrl,
+  isDesktopShellUrl,
+  isMainDesktopFrame,
   isHttpUrl,
   resolveDesktopStatusUrl,
 } from "./runtime.js";
@@ -674,7 +676,7 @@ export async function runDesktopMain(
   });
   options.onDesktopReady?.({ show: () => desktop?.show() });
   disposeMenu = installDesktopMenu(runtime, options);
-  removeDiagnosticsIpc = registerDesktopDiagnosticsIpc(runtime);
+  removeDiagnosticsIpc = registerDesktopDiagnosticsIpc(runtime, desktop.admitsDiagnostics);
   updateScheduler = createDesktopUpdaterScheduler(updater, {
     backoffInitialMs: updater.config.checkBackoffInitialMs,
     backoffMaxMs: updater.config.checkBackoffMaxMs,

@@ -387,7 +387,7 @@ final class WpAdminCapabilityRegistry
                 'id' => 'pixflow/wp-admin/list-media',
                 'label' => 'List Media',
                 'description' => 'Lists bounded WordPress media attachments without exposing file contents.',
-                'inputSchema' => ['type' => 'object', 'properties' => ['search' => ['type' => 'string', 'maxLength' => 160], 'mimeType' => ['type' => 'string', 'enum' => ['image', 'audio', 'video', 'application']], 'page' => ['type' => 'integer', 'minimum' => 1], 'perPage' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50]], 'additionalProperties' => false],
+                'inputSchema' => ['type' => 'object', 'properties' => ['search' => ['type' => 'string', 'maxLength' => 160], 'mimeType' => ['type' => 'string', 'enum' => ['image', 'audio', 'video', 'application']], 'cursor' => ['type' => 'integer', 'minimum' => 0, 'description' => 'Start with 0 and follow nextCursor for restricted inventories.'], 'page' => ['type' => 'integer', 'minimum' => 1], 'perPage' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50]], 'additionalProperties' => false],
                 'outputSchema' => ['type' => 'object', 'additionalProperties' => true],
                 'risk' => 'read_only', 'idempotency' => 'idempotent', 'reversible' => false,
                 'requiresApproval' => false, 'allowedModes' => $read_modes,

@@ -37,15 +37,16 @@ final class BridgePairing
     {
         $challenge = (string)$request->get_param('challenge');
         $site = SiteIdentity::normalize_url(site_url('/'));
+        $home = SiteIdentity::normalize_url(home_url('/'));
         if (!preg_match('/^[A-Za-z0-9_-]{43}$/D', $challenge)) return $this->failure('invalid_pairing_request');
-        if (SiteIdentity::normalize_url((string)$request->get_param('siteUrl')) !== $site) return $this->failure('pairing_site_mismatch');
+        if (SiteIdentity::normalize_url((string)$request->get_param('siteUrl')) !== $home) return $this->failure('pairing_site_mismatch');
         $user = get_current_user_id();
         $rate = 'pixflow_pairing_rate_' . $user;
         $count = (int)get_transient($rate);
         if ($count >= 5) return $this->failure('pairing_rate_limit');
         set_transient($rate, $count + 1, 300);
         $code = bin2hex(random_bytes(32));
-        set_transient('pixflow_pair_' . hash('sha256',$code), ['challenge'=>$challenge,'site'=>$site,'user'=>$user,'expires'=>time()+120], 120);
+        set_transient('pixflow_pair_' . hash('sha256',$code), ['challenge'=>$challenge,'site'=>$site,'home'=>$home,'user'=>$user,'expires'=>time()+120], 120);
         return new \WP_REST_Response(['code'=>$code,'expiresAt'=>time()+120],200,['Cache-Control'=>'no-store']);
     }
 
@@ -60,10 +61,14 @@ final class BridgePairing
         try {
             $record=get_transient($key);
             if (!is_array($record) || $record['expires'] <= time()) return $this->failure('pairing_expired');
-            if ($record['site'] !== SiteIdentity::normalize_url(site_url('/'))) return $this->failure('pairing_site_changed');
+            $home = SiteIdentity::normalize_url(home_url('/'));
+            // Before split-address support a code was authorized against the installation address alone.
+            if ($record['site'] !== SiteIdentity::normalize_url(site_url('/')) || ($record['home'] ?? $record['site']) !== $home) {
+                return $this->failure('pairing_site_changed');
+            }
             if (!hash_equals($record['challenge'],SignedEntitlement::encode(hash('sha256',$verifier,true)))) return $this->failure('invalid_pairing_code');
             if (!user_can((int)$record['user'],'manage_options')) return $this->failure('pairing_admin_required');
-            delete_transient($key);
+            if (!delete_transient($key)) return $this->failure('pairing_expired');
             wp_set_current_user((int)$record['user']);
             $central=new CentralEntitlements();
             $service=new WpAdminPairingService();
@@ -85,6 +90,8 @@ final class BridgePairing
                     }
                 }
                 $configuration ??= FreeBridgeIdentity::configuration($credential['token']);
+                $configuration['wordpressHomeUrl'] = $home;
+                $configuration['wordpressRestBaseUrl'] = rest_url('pixflow-design/v1');
                 $configuration['freeAccess'] = true;
                 return new \WP_REST_Response(['configuration'=>$configuration,'token'=>$token],200,['Cache-Control'=>'no-store']);
             } catch (\Throwable) {
@@ -100,7 +107,7 @@ final class BridgePairing
             'pairing_login_required' => 'Your WordPress login has expired. Sign in again and retry Connect.',
             'pairing_admin_required' => 'Your WordPress account needs administrator permissions to pair the Bridge.',
             'pairing_nonce_invalid' => 'Your WordPress security token is missing or invalid. Reload the page and retry Connect.',
-            'pairing_site_mismatch' => 'The selected Bridge site does not match WordPress Address in Settings > General. Select the matching site and reconnect.',
+            'pairing_site_mismatch' => 'The selected Bridge site does not match Site Address in Settings > General. Select the matching site and reconnect.',
             'invalid_pairing_request' => 'The pairing challenge is invalid. Start Connect again.',
             'license_required' => 'This site has no current license authorization. Revalidate the license in Pixflow settings.',
             'pairing_rate_limit' => 'Too many pairing attempts. Wait five minutes before connecting again.',

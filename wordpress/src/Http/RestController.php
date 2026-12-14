@@ -1372,21 +1372,6 @@ class RestController
         $onboarding_profile = (new UserOnboardingProfile())->get(get_current_user_id());
         $config['onboardingCompleted'] = ($onboarding_profile['completed'] ?? false) === true;
         $config['onboardingRoute'] = ($onboarding_profile['runtimeMode'] ?? '') === 'none' ? 'none' : (($onboarding_profile['runtimeMode'] ?? '') === 'byok' ? 'byok' : 'local');
-        // BYOK credentials belong to the browser config. Older plugin builds
-        // could leave a redacted marker (or a legacy secret) in the WordPress
-        // option; never return that value because it would overwrite the live
-        // browser key when the floating panel hydrates its execution config.
-        unset($config['apiKey']);
-        if (is_array($config['apiProtocolConfigs'] ?? null)) {
-            foreach ($config['apiProtocolConfigs'] as $protocol => $protocol_config) {
-                if (!is_array($protocol_config)) {
-                    continue;
-                }
-                unset($protocol_config['apiKey']);
-                $config['apiProtocolConfigs'][$protocol] = $protocol_config;
-            }
-        }
-
         return array_replace_recursive($config, [
             'runtime' => 'wordpress',
             'runtimeMode' => 'wordpress',

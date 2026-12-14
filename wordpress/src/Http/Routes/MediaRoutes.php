@@ -138,6 +138,7 @@ final class MediaRoutes
         }
         $result = $this->media->list([
             'page' => (int) $request->get_param('page'),
+            'cursor' => $request->get_param('cursor'),
             'perPage' => (int) $request->get_param('perPage'),
             'type' => (string) ($request->get_param('type') ?? 'all'),
             'source' => (string) ($request->get_param('source') ?? 'all'),

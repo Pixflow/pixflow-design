@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { createServer, request, type Server } from 'node:http';
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -64,6 +64,17 @@ it('binds native enrollment to the exact installation and keeps browser calls on
   }
 });
 
+it('binds a browser site directory to the full WordPress home address', () => {
+  const siteOrigin = 'https://site.test';
+  const siteUrl = siteOrigin + '/wordpress';
+  const site = { siteUrl, siteOrigin, siteKey: createHash('sha256').update(siteUrl).digest('hex') };
+  expect(matchesBrowserSite(site, siteOrigin)).toBe(true);
+  expect(matchesBrowserSite({ ...site, siteUrl: siteUrl + '/' }, siteOrigin)).toBe(true);
+  expect(matchesBrowserSite({ ...site, siteUrl: siteOrigin + '/other' }, siteOrigin)).toBe(false);
+  expect(matchesBrowserSite({ ...site, siteOrigin: 'https://other.test' }, 'https://other.test')).toBe(false);
+  expect(matchesBrowserSite({ ...site, siteKey: 'some-directory' }, siteOrigin)).toBe(false);
+});
+
 it('rejects rebinding hosts before proxying, switching or preflight while retaining loopback clients', async () => {
   const switchSite = vi.fn(async () => ({}));
   const gateway = await startGateway({ version: 'test', getState: () => 'running', getDaemonUrl: () => null, getWebUrl: () => null, switchSite });
@@ -115,7 +126,8 @@ it('keeps a verified connection directory live while its caller sleeps, without 
   let sleeping = false;
   let valid = true;
   let otherState: 'ready' | 'working' = 'ready';
-  const proof = createServer((_req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ valid })); });
+  const proof = createServer((req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ valid,
+    browserAdminUntil: req.headers['x-pixflow-browser-access'] === 'fixture-user-proof' ? Math.floor(Date.now() / 1000) + 100 : 0 })); });
   servers.push(proof);
   await new Promise<void>(resolve => proof.listen(0, '127.0.0.1', resolve));
   const upstream = `http://127.0.0.1:${(proof.address() as import('node:net').AddressInfo).port}`;
@@ -131,7 +143,7 @@ it('keeps a verified connection directory live while its caller sleeps, without 
       { key: 'two', label: 'Two', url: 'https://two.test', state: otherState, lastUsedAt: 1 },
     ] }),
   });
-  const headers = { Origin: site.origin, 'X-Pixflow-Site-Key': site.key };
+  const headers = { Origin: site.origin, 'X-Pixflow-Site-Key': site.key, 'X-Pixflow-Browser-Access': 'fixture-user-proof' };
   const list = async () => (await (await fetch(`${gateway}/api/pixflow/sites`, { headers })).json()).sites;
   expect(await list()).toHaveLength(2);
   sleeping = true; otherState = 'working';
@@ -257,8 +269,8 @@ describe('Pixflow bridge HTTP gateway', () => {
   });
 
   it('routes overlapping site requests independently without changing their selected runtime', async () => {
-    const a = await listenJsonServer({ ok: true, site: { key: 'site-a' }, answer: 'a' });
-    const b = await listenJsonServer({ ok: true, site: { key: 'site-b' }, answer: 'b' });
+    const a = await listenJsonServer({ ok: true, site: { key: 'site-a', origin: 'https://site-a.test' }, answer: 'a' });
+    const b = await listenJsonServer({ ok: true, site: { key: 'site-b', origin: 'https://site-b.test' }, answer: 'b' });
     const targets = { 'site-a': a, 'site-b': b };
     const baseUrl = await startGateway({
       version: 'test', getState: () => 'running', getDaemonUrl: () => a, getWebUrl: () => a,
@@ -302,7 +314,10 @@ describe('Pixflow bridge HTTP gateway', () => {
     const siteOptions = { getState: () => 'running' as const, getDaemonUrl: () => workerUrl, getWebUrl: () => null, getSite: () => site };
     const base = await startGateway({ ...siteOptions, version: 'test', resolveSite: () => siteOptions });
     const read = () => fetch(base + '/api/health', { headers: { Origin: site.origin, 'X-Pixflow-Site-Key': site.key } }).then(r => r.json());
-    expect(await read()).toMatchObject({ ok: true, site });
+    const status = await read();
+    expect(status).toMatchObject({ ok: true, site: { key: site.key, url: site.url, origin: site.origin, label: site.label } });
+    expect(status.site).not.toHaveProperty('dataDir');
+    expect(status.site).not.toHaveProperty('syncRoot');
     worker.closeAllConnections();
     await new Promise<void>(resolve => worker.close(() => resolve()));
     expect(await read()).toMatchObject({ ok: false });
@@ -531,4 +546,35 @@ it('starts a Windows update only with a ticket from the paired WordPress origin 
   expect((await post({ 'X-Pixflow-Local-Update': '1', 'Sec-Fetch-Site': 'same-origin' })).status).toBe(403);
   expect((await post({ 'X-Pixflow-Local-Update': '1' })).status).toBe(202);
   expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('reports rejected access only to its site and preserves it across worker sleep until reauthorised', async () => {
+  let rejected = true;
+  let sleeping = false;
+  const site = { key: 'one', origin: 'https://one.test', url: 'https://one.test', label: 'One', dataDir: '', syncRoot: '' };
+  const proof = createServer((req, res) => {
+    if (req.headers.origin !== site.origin || req.url !== '/api/pixflow/central-entitlement?observe=1') res.statusCode = 400;
+    res.end(JSON.stringify({ valid: !rejected, pairingRejected: rejected, browserAdminUntil: 1000 }));
+  });
+  servers.push(proof);
+  await new Promise<void>(resolve => proof.listen(0, '127.0.0.1', resolve));
+  const upstream = 'http://127.0.0.1:' + (proof.address() as import('node:net').AddressInfo).port;
+  const options = { getState: () => 'running' as const, getWebUrl: () => null,
+    getDaemonUrl: () => sleeping ? null : upstream, getSite: () => site,
+    getRuntimeState: () => sleeping ? 'sleeping' as const : 'ready' as const };
+  const gateway = await startGateway({ ...options, version: 'test',
+    resolveSite: (key, origin) => (!key || key === site.key) && origin === site.origin ? options : null });
+  const read = async (origin = site.origin) => (await fetch(gateway + '/api/health?access=1',
+    { headers: { Origin: origin, 'X-Pixflow-Site-Key': site.key } })).json();
+  expect(await read()).toMatchObject({ ok: true, code: 'PIXFLOW_PAIRING_REJECTED' });
+  const popup = () => fetch(gateway + '/api/health', { headers: { Origin: site.origin } });
+  expect((await popup()).status).toBe(403);
+  expect(await read()).not.toHaveProperty('browserAdminUntil');
+  expect(await read('https://other.test')).toMatchObject({ code: 'PIXFLOW_SITE_NOT_CONNECTED' });
+  sleeping = true;
+  expect(await read()).toMatchObject({ code: 'PIXFLOW_PAIRING_REJECTED' });
+  sleeping = false;
+  rejected = false;
+  expect(await read()).not.toHaveProperty('code');
+  expect((await popup()).status).toBe(200);
 });

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   registerPixflowProjectSyncRoutes,
+  projectSyncRestUrl,
   resolveSyncModulePath,
 } from '../src/routes/pixflow-project-sync.js';
 
@@ -30,7 +31,7 @@ afterEach(async () => {
 async function startServer(): Promise<string> {
   const app = express();
   app.use(express.json());
-  registerPixflowProjectSyncRoutes(app);
+  registerPixflowProjectSyncRoutes(app, () => 'https://wp.example/site');
   const server = app.listen(0, '127.0.0.1');
   servers.push(server);
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -40,6 +41,34 @@ async function startServer(): Promise<string> {
 }
 
 describe('Pixflow project sync routes', () => {
+  it('derives the REST destination from the paired installation path', () => {
+    const site = 'https://wp.example/installation/site';
+    const pinned = site + '/?rest_route=/pixflow-design/v1';
+    expect(projectSyncRestUrl(site, site + '/wp-json/pixflow-design/v1')).toBe(pinned);
+    expect(projectSyncRestUrl(site, pinned)).toBe(pinned);
+    expect(projectSyncRestUrl(site, site + '/index.php/custom-rest/pixflow-design/v1')).toBe(pinned);
+    expect(() => projectSyncRestUrl(site, 'https://wp.example/other/wp-json/pixflow-design/v1')).toThrow();
+    expect(() => projectSyncRestUrl(site, 'https://other.example/')).toThrow();
+    expect(() => projectSyncRestUrl('', site)).toThrow();
+  });
+
+  it('passes only the paired endpoint and browser-owned fields to the installed runtime', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pixflow-sync-route-'));
+    roots.push(root);
+    const entry = join(root, 'tools', 'pixflow-design-bridge', 'sync', 'index.mjs');
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(entry, 'export const exportProject = async options => ({ restBaseUrl: options.restBaseUrl, projectId: options.projectId });');
+    process.env.PIXFLOW_DESIGN_WORKSPACE_ROOT = root;
+    const base = await startServer();
+    const request = (body: Record<string, string>) => fetch(base + '/api/pixflow-sync/projects/sample/export', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const restBaseUrl = 'https://wp.example/site/wp-json/pixflow-design/v1';
+    expect((await request({ restBaseUrl, previewPath: 'preview.png' })).status).toBe(400);
+    const allowed = await request({ restBaseUrl });
+    expect(allowed.status).toBe(200);
+    await expect(allowed.json()).resolves.toEqual({ restBaseUrl: 'https://wp.example/site/?rest_route=/pixflow-design/v1', projectId: 'sample' });
+  });
   it('finds sync inside the packaged Bridge app instead of assuming the executable cwd is the workspace', () => {
     const installRoot = mkdtempSync(join(tmpdir(), 'pixflow-sync-packaged-'));
     roots.push(installRoot);

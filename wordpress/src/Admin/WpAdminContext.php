@@ -136,8 +136,7 @@ final class WpAdminContext
         $post_id = $this->positive_int($hints['postId'] ?? ($_GET['post'] ?? null));
         if ($post_id > 0) {
             $post = get_post($post_id);
-            if ($post instanceof \WP_Post
-                && (current_user_can('read_post', $post_id) || current_user_can('edit_post', $post_id))) {
+            if ($post instanceof \WP_Post && WpAdminSurfacePolicy::can_read_post_content($post)) {
                 return [
                     'kind' => 'post',
                     'id' => $post_id,
@@ -154,7 +153,7 @@ final class WpAdminContext
 
         $term_id = $this->positive_int($hints['termId'] ?? ($_GET['tag_ID'] ?? null));
         $taxonomy = sanitize_key((string) ($screen_payload['taxonomy'] ?? ''));
-        if ($term_id > 0 && $taxonomy !== '') {
+        if ($term_id > 0 && WpAdminSurfacePolicy::can_read_taxonomy_terms($taxonomy)) {
             $term = get_term($term_id, $taxonomy);
             if ($term instanceof \WP_Term && !is_wp_error($term)) {
                 return [
@@ -170,9 +169,8 @@ final class WpAdminContext
 
         $user_id = $this->positive_int($hints['userId'] ?? ($_GET['user_id'] ?? null));
         if ($user_id > 0) {
-            $user = get_userdata($user_id);
-            $can_view_user = current_user_can('list_users') || $user_id === get_current_user_id();
-            if ($user instanceof \WP_User && $can_view_user) {
+            $user = WpAdminSurfacePolicy::can_read_user_context($user_id) ? get_userdata($user_id) : false;
+            if ($user instanceof \WP_User) {
                 return [
                     'kind' => 'user',
                     'id' => $user_id,

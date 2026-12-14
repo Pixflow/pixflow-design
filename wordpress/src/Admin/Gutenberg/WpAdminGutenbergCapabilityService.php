@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PixflowDesign\WordPress\Admin\Gutenberg;
 
+use PixflowDesign\WordPress\Admin\WpAdminSurfacePolicy;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -103,8 +105,7 @@ final class WpAdminGutenbergCapabilityService
         if ($unknown !== []) return $this->error('gutenberg_post_field_not_allowed', 'Only title, excerpt, and status are supported in this document transaction.', 422);
         $status = array_key_exists('status', $post_fields) ? sanitize_key((string) $post_fields['status']) : $post->post_status;
         if (!in_array($status, ['draft', 'pending', 'private', 'publish'], true)) return $this->error('gutenberg_status_not_allowed', 'The requested post status is not supported.', 400);
-        $type = get_post_type_object($post->post_type);
-        if ($status === 'publish' && (!$type instanceof \WP_Post_Type || !current_user_can($type->cap->publish_posts ?: 'publish_posts'))) {
+        if (($status === 'publish' || array_key_exists('status', $post_fields)) && !WpAdminSurfacePolicy::can_set_post_status($post->post_type, $status)) {
             return $this->error('gutenberg_publish_forbidden', 'Publishing requires the target post type publish capability.', 403);
         }
         $terms = array_key_exists('terms', $arguments) ? $this->validate_terms($post, $arguments['terms']) : null;
@@ -203,8 +204,13 @@ final class WpAdminGutenbergCapabilityService
     {
         $before = is_array($result['beforeDocument'] ?? null) ? $result['beforeDocument'] : [];
         $post_id = (int) ($before['postId'] ?? $result['post']['id'] ?? 0);
-        if ($before === [] || $post_id < 1 || !current_user_can('edit_post', $post_id)) {
+        $post = $post_id > 0 ? get_post($post_id) : null;
+        if ($before === [] || !$post instanceof \WP_Post || !current_user_can('edit_post', $post_id)) {
             return $this->error('gutenberg_rollback_unavailable', 'The exact Gutenberg rollback state is unavailable.', 409);
+        }
+        $status = (string) ($before['status'] ?? 'draft');
+        if ($status !== $post->post_status && !WpAdminSurfacePolicy::can_set_post_status($post->post_type, $status)) {
+            return $this->error('gutenberg_publish_forbidden', 'Publishing requires the target post type publish capability.', 403);
         }
         $restored = $this->restore_state($before);
         if ($restored instanceof \WP_Error) return $restored;

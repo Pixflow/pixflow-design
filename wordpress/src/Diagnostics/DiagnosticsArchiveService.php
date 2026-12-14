@@ -65,8 +65,7 @@ final class DiagnosticsArchiveService
 
         $key = self::TRANSIENT_PREFIX . $token;
         $payload = get_transient($key);
-        delete_transient($key);
-        if (!is_array($payload) || (int) ($payload['userId'] ?? 0) !== get_current_user_id()) {
+        if (!is_array($payload) || (int) ($payload['userId'] ?? 0) !== get_current_user_id() || !delete_transient($key)) {
             return new \WP_Error('pixflow_diagnostics_ticket_expired', 'This diagnostics download has expired or was already downloaded. Export it again.');
         }
 

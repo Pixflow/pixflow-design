@@ -516,7 +516,8 @@ export async function ensurePixflowLicenseEntitlement(options: {allowSiteSwitch?
       method: 'GET', cache: 'no-store', targetAddressSpace: 'loopback',
       headers: pixflowOptionalBridgeSiteHeaders(),
     } as RequestInit);
-    const body = await response.json().catch(() => null) as { valid?: boolean; pro_valid?: boolean } | null;
+    const body = await response.json().catch(() => null) as { valid?: boolean; pro_valid?: boolean; pairingRejected?: boolean } | null;
+    if (body?.pairingRejected) throw new Error('WordPress has withdrawn access to this site. Choose Reconnect to pair it again.');
     const proRenewed = status.license.valid === true && status.central_entitlement?.valid === true && body?.pro_valid === false;
     if (!response.ok || body?.valid !== true || proRenewed) {
       await pairPixflowBridge({ notifyReconnect: false,allowSiteSwitch:options.allowSiteSwitch });

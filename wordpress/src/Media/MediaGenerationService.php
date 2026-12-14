@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PixflowDesign\WordPress\Media;
 
+use PixflowDesign\WordPress\Http\ProviderHttpTransport;
 use PixflowDesign\WordPress\Projects\ProjectFileService;
 
 if (!defined('ABSPATH')) {
@@ -25,6 +26,7 @@ final class MediaGenerationService
     // provider must become a structured error, never a PHP fatal page.
     private const TIMEOUT = 180;
     private const TASK_TTL = 1800;
+    private const MAX_PROVIDER_BYTES = 32 * 1024 * 1024;
 
     public function __construct(
         private readonly ProjectFileService $files = new ProjectFileService(),
@@ -34,6 +36,7 @@ final class MediaGenerationService
 
     public function generate(array $input): array|\WP_Error
     {
+        if (!current_user_can('upload_files')) return $this->error('pixflow_media_upload_forbidden', 'You cannot add files to the Media Library.', 403);
         if (sanitize_key((string) ($input['surface'] ?? '')) === 'image' && !\PixflowDesign\WordPress\Modules\ImageGenerationAccess::available()) return $this->error('pixflow_pro_image_generation_required', 'Image generation requires Pixflow Design Pro.', 403);
         if (!(new \PixflowDesign\WordPress\License\CentralEntitlements())->allows('ai:generate')) {
             return $this->error('pixflow_entitlement_required', 'A current Pixflow AI entitlement is required.', 403);
@@ -122,6 +125,7 @@ final class MediaGenerationService
      */
     public function poll(array $input): array|\WP_Error
     {
+        if (!current_user_can('upload_files')) return $this->error('pixflow_media_upload_forbidden', 'You cannot add files to the Media Library.', 403);
         $task_id = sanitize_text_field((string) ($input['taskId'] ?? $input['task_id'] ?? ''));
         $project_id = sanitize_text_field((string) ($input['projectId'] ?? $input['project_id'] ?? ''));
         $api_key = trim((string) ($input['apiKey'] ?? ''));
@@ -351,7 +355,7 @@ final class MediaGenerationService
         $url = $this->append_api_path($base, '/images/generations');
         $headers = ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key];
         if ($protocol === 'aihubmix') $headers['APP-Code'] = 'DMCY9912';
-        $remote = $this->remote($url, [
+        $remote = $this->remote($base, $protocol, $url, [
             'headers' => $headers,
             'body' => wp_json_encode($body),
         ]);
@@ -374,7 +378,7 @@ final class MediaGenerationService
         // Imagen catalogue uses predict and returns bytesBase64Encoded.
         if ($protocol === 'nanobanana' || str_contains(strtolower($wire_model), 'gemini')) {
             $url = $this->append_google_path($base, '/models/' . rawurlencode($wire_model) . ':generateContent');
-            $remote = $this->remote($url, [
+            $remote = $this->remote($base, $protocol, $url, [
                 'headers' => $this->google_headers($base, $key),
                 'body' => wp_json_encode([
                     'contents' => [['role' => 'user', 'parts' => [['text' => $prompt]]]],
@@ -391,7 +395,7 @@ final class MediaGenerationService
             return $this->provider_error($remote, 'Google image response did not contain inline image data.');
         }
         $url = $this->append_google_path($base, '/models/' . rawurlencode($wire_model) . ':predict');
-        $remote = $this->remote($url, [
+        $remote = $this->remote($base, $protocol, $url, [
             'headers' => $this->google_headers($base, $key),
             'body' => wp_json_encode([
                 'instances' => [['prompt' => $prompt]],
@@ -410,7 +414,7 @@ final class MediaGenerationService
 
     private function generate_senseaudio_image(string $base, string $key, string $model, string $prompt, string $aspect): array|\WP_Error
     {
-        $remote = $this->remote(rtrim($base, '/') . '/v1/image/sync', [
+        $remote = $this->remote($base, 'senseaudio', rtrim($base, '/') . '/v1/image/sync', [
             'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
             'body' => wp_json_encode(['model' => $model, 'prompt' => substr($prompt, 0, 2000), 'size' => $this->senseaudio_size($aspect)]),
         ]);
@@ -425,7 +429,7 @@ final class MediaGenerationService
 
     private function generate_grok_image(string $base, string $key, string $model, string $prompt, string $aspect): array|\WP_Error
     {
-        $remote = $this->remote($this->append_api_path($base, '/images/generations'), [
+        $remote = $this->remote($base, 'grok', $this->append_api_path($base, '/images/generations'), [
             'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
             'body' => wp_json_encode([
                 'model' => $model,
@@ -447,7 +451,7 @@ final class MediaGenerationService
     private function generate_openrouter_image(string $base, string $key, string $model, string $prompt, string $aspect): array|\WP_Error
     {
         $wire_model = str_starts_with($model, 'openrouter/') ? substr($model, strlen('openrouter/')) : $model;
-        $remote = $this->remote(rtrim($base, '/') . '/chat/completions', [
+        $remote = $this->remote($base, 'openrouter', rtrim($base, '/') . '/chat/completions', [
             'headers' => [
                 'content-type' => 'application/json',
                 'authorization' => 'Bearer ' . $key,
@@ -476,7 +480,7 @@ final class MediaGenerationService
         $origin = ((string) ($parts['scheme'] ?? 'https')) . '://' . (string) ($parts['host'] ?? 'aihubmix.com');
         if (isset($parts['port'])) $origin .= ':' . (int) $parts['port'];
         $url = $origin . '/gemini/v1beta/models/' . rawurlencode($model) . ':generateContent';
-        $remote = $this->remote($url, [
+        $remote = $this->remote($base, 'aihubmix', $url, [
             'headers' => [
                 'content-type' => 'application/json',
                 'x-goog-api-key' => $key,
@@ -517,7 +521,7 @@ final class MediaGenerationService
         $url = $this->append_api_path($base, '/audio/speech');
         $headers = ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key];
         if ($protocol === 'aihubmix') $headers['APP-Code'] = 'DMCY9912';
-        $remote = $this->remote($url, [
+        $remote = $this->remote($base, $protocol, $url, [
             'headers' => $headers,
             'body' => wp_json_encode([
                 'model' => $this->wire_model($model, $protocol),
@@ -538,7 +542,7 @@ final class MediaGenerationService
 
     private function generate_grok_audio(string $base, string $key, string $model, string $prompt, array $input): array|\WP_Error
     {
-        $remote = $this->remote($this->append_api_path($base, '/tts'), [
+        $remote = $this->remote($base, 'grok', $this->append_api_path($base, '/tts'), [
             'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
             'body' => wp_json_encode([
                 'text' => $prompt,
@@ -554,7 +558,7 @@ final class MediaGenerationService
         $wire_model = $model === 'elevenlabs-v3' ? 'eleven_v3' : $model;
         $voice = sanitize_text_field((string) ($input['voice'] ?? '21m00Tcm4TlvDq8ikWAM')) ?: '21m00Tcm4TlvDq8ikWAM';
         $url = rtrim($base, '/') . '/v1/text-to-speech/' . rawurlencode($voice) . '?output_format=mp3_44100_128';
-        $remote = $this->remote($url, [
+        $remote = $this->remote($base, 'elevenlabs', $url, [
             'headers' => ['content-type' => 'application/json', 'xi-api-key' => $key],
             'body' => wp_json_encode([
                 'text' => $prompt,
@@ -568,7 +572,7 @@ final class MediaGenerationService
     private function generate_elevenlabs_sfx(string $base, string $key, string $prompt, array $input): array|\WP_Error
     {
         $duration = max(0.5, min(22, (float) ($input['duration'] ?? 5)));
-        $remote = $this->remote(rtrim($base, '/') . '/v1/sound-generation', [
+        $remote = $this->remote($base, 'elevenlabs', rtrim($base, '/') . '/v1/sound-generation', [
             'headers' => ['content-type' => 'application/json', 'xi-api-key' => $key],
             'body' => wp_json_encode([
                 'text' => $prompt,
@@ -592,7 +596,7 @@ final class MediaGenerationService
         ];
         $voice = sanitize_text_field((string) ($input['voice'] ?? ''));
         if ($voice !== '') $body['reference_id'] = $voice;
-        $remote = $this->remote(rtrim($base, '/') . '/v1/tts', [
+        $remote = $this->remote($base, 'fishaudio', rtrim($base, '/') . '/v1/tts', [
             'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
             'body' => wp_json_encode($body),
         ]);
@@ -602,7 +606,7 @@ final class MediaGenerationService
     private function generate_minimax_audio(string $base, string $key, string $model, string $prompt, array $input): array|\WP_Error
     {
         $wire_model = $model === 'minimax-tts' ? 'speech-02-turbo' : $model;
-        $remote = $this->remote(rtrim($base, '/') . '/t2a_v2', [
+        $remote = $this->remote($base, 'minimax', rtrim($base, '/') . '/t2a_v2', [
             'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
             'body' => wp_json_encode([
                 'model' => $wire_model,
@@ -625,7 +629,7 @@ final class MediaGenerationService
     private function generate_senseaudio_audio(string $base, string $key, string $model, string $prompt, array $input): array|\WP_Error
     {
         $wire_model = $model === 'senseaudio-tts' ? 'senseaudio-tts-1.5-260319' : $model;
-        $remote = $this->remote(rtrim($base, '/') . '/v1/t2a_v2', [
+        $remote = $this->remote($base, 'senseaudio', rtrim($base, '/') . '/v1/t2a_v2', [
             'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
             'body' => wp_json_encode([
                 'model' => $wire_model,
@@ -668,7 +672,7 @@ final class MediaGenerationService
         }
         $url = $this->append_api_path($base, '/videos/generations');
         $headers = ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key];
-        $remote = $this->remote($url, [
+        $remote = $this->remote($base, $protocol, $url, [
             'headers' => $headers,
             'body' => wp_json_encode([
                 'model' => $model,
@@ -707,7 +711,7 @@ final class MediaGenerationService
             if (!preg_match('/--duration\b/i', $full_prompt)) $full_prompt .= ' --duration ' . $duration;
             if (!preg_match('/--ratio\b/i', $full_prompt)) $full_prompt .= ' --ratio ' . $ratio;
             if (!preg_match('/--resolution\b/i', $full_prompt)) $full_prompt .= ' --resolution 720p';
-            $remote = $this->remote(rtrim($base, '/') . '/contents/generations/tasks', [
+            $remote = $this->remote($base, $protocol, rtrim($base, '/') . '/contents/generations/tasks', [
                 'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
                 'body' => wp_json_encode([
                     'model' => $model,
@@ -723,7 +727,7 @@ final class MediaGenerationService
         }
 
         if ($protocol === 'grok') {
-            $remote = $this->remote($this->append_api_path($base, '/videos/generations'), [
+            $remote = $this->remote($base, $protocol, $this->append_api_path($base, '/videos/generations'), [
                 'headers' => ['content-type' => 'application/json', 'authorization' => 'Bearer ' . $key],
                 'body' => wp_json_encode([
                     'model' => $model,
@@ -750,7 +754,7 @@ final class MediaGenerationService
                 $wire_model = substr($wire_model, 0, -strlen($match[0]));
                 $resolution = $match[1];
             }
-            $remote = $this->remote(rtrim($base, '/') . '/videos', [
+            $remote = $this->remote($base, $protocol, rtrim($base, '/') . '/videos', [
                 'headers' => [
                     'content-type' => 'application/json',
                     'authorization' => 'Bearer ' . $key,
@@ -777,7 +781,7 @@ final class MediaGenerationService
         if ($protocol === 'aihubmix') {
             $wire_model = preg_replace('/^aihubmix-/', '', $model);
             $wire_model = is_string($wire_model) && $wire_model !== '' ? $wire_model : $model;
-            $remote = $this->remote(rtrim($base, '/') . '/videos', [
+            $remote = $this->remote($base, $protocol, rtrim($base, '/') . '/videos', [
                 'headers' => [
                     'content-type' => 'application/json',
                     'authorization' => 'Bearer ' . $key,
@@ -816,7 +820,7 @@ final class MediaGenerationService
         $lower_model = strtolower($wire_model);
 
         if (str_contains($lower_model, 'omni-flash')) {
-            $remote = $this->remote($this->append_google_path($base, '/interactions'), [
+            $remote = $this->remote($base, 'google', $this->append_google_path($base, '/interactions'), [
                 'headers' => $this->google_headers($base, $key),
                 'body' => wp_json_encode([
                     'model' => $wire_model,
@@ -844,7 +848,7 @@ final class MediaGenerationService
             return $this->provider_error($remote, 'Google Gemini Omni response did not contain video data.');
         }
 
-        $remote = $this->remote(
+        $remote = $this->remote($base, 'google',
             $this->append_google_path($base, '/models/' . rawurlencode($wire_model) . ':predictLongRunning'),
             [
                 'headers' => $this->google_headers($base, $key),
@@ -877,7 +881,8 @@ final class MediaGenerationService
             if ($this->validate_task_poll_url($url, $base) !== null) {
                 return $this->error('media_task_failed', 'The Google Veo operation URL is invalid.', 502);
             }
-            $remote = wp_safe_remote_get($url, [
+            $remote = $this->remote($base, (string) ($task['provider'] ?? 'google'), $url, [
+                'method' => 'GET',
                 'timeout' => self::TIMEOUT,
                 'redirection' => 0,
                 'headers' => $this->google_headers($base, $key),
@@ -941,7 +946,8 @@ final class MediaGenerationService
         } elseif ($type === 'aihubmix') {
             $headers['APP-Code'] = 'DMCY9912';
         }
-        $remote = wp_remote_get($url, [
+        $remote = $this->remote($base, (string) ($task['provider'] ?? $type), $url, [
+            'method' => 'GET',
             'timeout' => self::TIMEOUT,
             'redirection' => 0,
             'headers' => $headers,
@@ -973,7 +979,8 @@ final class MediaGenerationService
         if ($asset !== '') return $this->download_asset($asset, 'mp4');
         if ($type === 'aihubmix') {
             $content = $this->append_api_path($base, '/videos/' . $upstream_id . '/content');
-            $download = wp_remote_get($content, [
+            $download = $this->remote($base, 'aihubmix', $content, [
+                'method' => 'GET',
                 'timeout' => self::TIMEOUT,
                 'redirection' => 0,
                 'headers' => ['authorization' => 'Bearer ' . $key, 'APP-Code' => 'DMCY9912'],
@@ -1008,21 +1015,18 @@ final class MediaGenerationService
     {
         // Credentials belong to the configured API origin, not to arbitrary
         // model-output URLs or the storage host behind a signed redirect.
-        $origin = static function (string $value): array {
-            $parts = wp_parse_url($value);
-            $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-            return [$scheme, strtolower((string) ($parts['host'] ?? '')), (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80))];
-        };
-        $credential_origin = $origin($base);
-        $headers = $origin($url) === $credential_origin ? $this->google_headers($base, $key) : [];
+        $credential_origin = self::origin($base);
+        $headers = self::origin($url) === $credential_origin ? $this->google_headers($base, $key) : [];
         $require_https = $credential_origin[0] === 'https';
         for ($hop = 0; $hop <= 3; $hop++) {
-            if ($this->validate_url($url) !== null || ($require_https && $origin($url)[0] !== 'https')) {
+            if ($this->validate_url($url) !== null || ($require_https && self::origin($url)[0] !== 'https')) {
                 return $this->error('unsafe_media_url', 'The Google provider returned an unsafe media URL.', 502);
             }
-            $require_https = $require_https || $origin($url)[0] === 'https';
-            if ($origin($url) !== $credential_origin) $headers = [];
-            $remote = wp_safe_remote_get($url, ['timeout' => self::TIMEOUT, 'redirection' => 0, 'headers' => $headers]);
+            $require_https = $require_https || self::origin($url)[0] === 'https';
+            if (self::origin($url) !== $credential_origin) $headers = [];
+            $same_origin = self::origin($url) === $credential_origin;
+            $remote = ProviderHttpTransport::request($url, ['method'=>'GET', 'timeout'=>self::TIMEOUT, 'redirection'=>0, 'headers'=>$headers],
+                $same_origin ? $base : $url, 'google', [], self::MAX_PROVIDER_BYTES, $same_origin);
             if (is_wp_error($remote)) return $remote;
             $status = (int) wp_remote_retrieve_response_code($remote);
             if ($status >= 200 && $status < 300) return ['bytes' => (string) wp_remote_retrieve_body($remote), 'extension' => $extension];
@@ -1045,34 +1049,37 @@ final class MediaGenerationService
         return in_array($duration, [5, 10], true) ? $duration : 5;
     }
 
+    private static function origin(string $url): array
+    {
+        $parts = wp_parse_url($url);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        return [$scheme, strtolower((string) ($parts['host'] ?? '')), (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80))];
+    }
+
     private function validate_task_poll_url(string $url, string $base): ?\WP_Error
     {
         $validation = $this->validate_url($url);
         if ($validation !== null) return $validation;
-        $url_parts = wp_parse_url($url);
-        $base_parts = wp_parse_url($base);
-        $url_host = strtolower((string) ($url_parts['host'] ?? ''));
-        $base_host = strtolower((string) ($base_parts['host'] ?? ''));
-        if ($url_host !== $base_host && $url_host !== 'openrouter.ai' && $base_host !== 'openrouter.ai') {
+        if (self::origin($url) !== self::origin($base)) {
             return $this->error('unsafe_provider_url', 'The provider polling URL does not match the configured provider.', 400);
         }
         return null;
     }
 
-    private function remote(string $url, array $args): array|\WP_Error
+    private function remote(string $base, string $protocol, string $url, array $args): array|\WP_Error
     {
-        return wp_remote_request($url, array_merge([
+        return ProviderHttpTransport::request($url, $args + [
             'method' => 'POST',
             'timeout' => self::TIMEOUT,
             'redirection' => 0,
             'data_format' => 'body',
-        ], $args));
+        ], $base, $protocol, [], self::MAX_PROVIDER_BYTES);
     }
 
     private function download_asset(string $url, string $extension): array|\WP_Error
     {
         if ($this->validate_url($url) !== null) return $this->error('unsafe_media_url', 'The provider returned an unsafe media URL.', 502);
-        $remote = wp_safe_remote_get($url, ['timeout' => self::TIMEOUT, 'redirection' => 0]);
+        $remote = ProviderHttpTransport::request($url, ['method'=>'GET', 'timeout'=>self::TIMEOUT], $url, 'media-asset', [], self::MAX_PROVIDER_BYTES, false);
         if (is_wp_error($remote)) return $remote;
         $status = (int) wp_remote_retrieve_response_code($remote);
         if ($status < 200 || $status >= 300) return $this->error('media_download_failed', 'Could not download the generated media.', 502);
@@ -1129,16 +1136,11 @@ final class MediaGenerationService
 
     private function validate_url(string $url): ?\WP_Error
     {
-        if (!wp_http_validate_url($url)) return $this->error('invalid_provider_url', 'Provider base URL must be an http(s) URL.', 400);
-        $scheme = strtolower((string) wp_parse_url($url, PHP_URL_SCHEME));
-        if (!in_array($scheme, ['http', 'https'], true)) return $this->error('invalid_provider_url', 'Provider base URL must be an http(s) URL.', 400);
-        $host = (string) wp_parse_url($url, PHP_URL_HOST);
-        if ($host === '' || in_array(strtolower($host), ['localhost', '127.0.0.1', '::1'], true)) return $this->error('unsafe_provider_url', 'Local provider URLs are not available from the WordPress runtime.', 400);
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            $flags = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
-            if (filter_var($host, FILTER_VALIDATE_IP, $flags) === false) return $this->error('unsafe_provider_url', 'Private provider URLs are not available from the WordPress runtime.', 400);
+        $parts = wp_parse_url($url);
+        if (!is_array($parts) || empty($parts['host']) || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])
+            || !in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)) {
+            return $this->error('invalid_provider_url', 'Provider base URL must be an HTTP or HTTPS URL without credentials or a fragment.', 400);
         }
-
         return null;
     }
 

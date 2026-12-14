@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import express from 'express';
+import type { Request, Response as ExpressResponse } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCentralEntitlementGate, centralEntitlementsEnabled } from '../src/pixflow-central-entitlement-gate.js';
+import { verifyBrowserAccess } from '../src/pixflow-browser-access.js';
 
 const signer = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const installation = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -15,6 +17,52 @@ const start = 1800000000;
 const installationJwk = installation.publicKey.export({ format: 'jwk' });
 const keyThumbprint = createHash('sha256').update(JSON.stringify({ e: installationJwk.e, kty: 'RSA', n: installationJwk.n })).digest('base64url');
 const identity = { issuer: 'https://preview.pixflow.dev', audience: 'pixflow-design-bridge', installationId: 'qa', siteFingerprint: 'qa.test', keyThumbprint, licenseId: 'license' };
+
+it('checks the installation signature, complete WordPress URL, role and lifetime of a browser credential', () => {
+  const origin = 'https://qa.test';
+  const site = origin + '/wordpress';
+  const pairing = { identity, installationPublicKey: installationJwk };
+  const claims = { site, user: 17, blog: 2, scope: 'editor', iat: start, exp: start + 120 };
+  const ticket = (body: typeof claims, privateKey = installation.privateKey) => {
+    const payload = Buffer.from(JSON.stringify(body)).toString('base64url');
+    const signature = sign('RSA-SHA256', Buffer.from('pixflow-browser-access-v1\n' + payload), privateKey).toString('base64url');
+    return payload + '.' + Buffer.from(JSON.stringify({ [keyThumbprint]: signature })).toString('base64url');
+  };
+  const valid = ticket(claims);
+  expect(verifyBrowserAccess(valid, pairing, site, origin, start)).toEqual({ scope: 'editor', user: 17, blog: 2, exp: start + 120 });
+  expect(verifyBrowserAccess(valid, pairing, site, origin, start + 120)).toBeNull();
+  expect(verifyBrowserAccess(valid, pairing, origin + '/other', origin, start)).toBeNull();
+  expect(verifyBrowserAccess(valid, pairing, site, 'https://other.test', start)).toBeNull();
+  expect(verifyBrowserAccess(ticket(claims, signer.privateKey), pairing, site, origin, start)).toBeNull();
+  expect(verifyBrowserAccess(ticket({ ...claims, exp: start + 121 }), pairing, site, origin, start)).toBeNull();
+  expect(verifyBrowserAccess(ticket({ ...claims, scope: 'other' }), pairing, site, origin, start)).toBeNull();
+  const root = mkdtempSync(join(tmpdir(), 'pixflow-browser-admission-'));
+  roots.push(root);
+  const pairingFile = join(root, 'pairing.json');
+  writeFileSync(pairingFile, JSON.stringify({ ...pairing, identity: { ...identity, siteFingerprint: 'qa.test/wordpress' } }));
+  const gate = createCentralEntitlementGate(root, pairingFile, () => start, () => site);
+  const simulate = (path: string, headers: Record<string, string>, method = 'GET') => {
+    const req = { headers, path, method, socket: { remoteAddress: '127.0.0.1', localPort: 7456 },
+      get: (name: string) => headers[name.toLowerCase()] } as unknown as Request;
+    const res = { locals: {} as { pixflowBrowserReadExpiresAt?: number }, status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), setHeader: vi.fn() };
+    const next = vi.fn();
+    gate.browserAdmission(req, res as unknown as ExpressResponse, next);
+    if (next.mock.calls.length === 1 && headers['x-pixflow-browser-access'] && method === 'GET') {
+      expect(res.locals.pixflowBrowserReadExpiresAt).toBe(claims.exp * 1000);
+    }
+    return next.mock.calls.length === 1;
+  };
+  const local = { host: '127.0.0.1:7456' };
+  const browser = { ...local, origin };
+  expect(simulate('/api/projects', local)).toBe(true);
+  expect(simulate('/api/projects', { ...local, 'sec-fetch-site': 'same-origin' })).toBe(false);
+  expect(simulate('/api/projects', { host: 'other.test:7456' })).toBe(false);
+  expect(simulate('/api/projects', browser)).toBe(false);
+  expect(simulate('/api/agents', { ...browser, 'x-pixflow-browser-access': valid })).toBe(true);
+  expect(simulate('/api/projects', { ...browser, 'x-pixflow-browser-access': valid })).toBe(false);
+  expect(simulate('/api/agents', { ...browser, 'x-pixflow-browser-access': valid }, 'POST')).toBe(false);
+  expect(simulate('/api/projects', { ...browser, 'x-pixflow-browser-access': ticket({ ...claims, scope: 'admin' }) })).toBe(true);
+});
 afterEach(async () => {
   vi.unstubAllGlobals();
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
@@ -259,4 +307,47 @@ describe('Free access remains separate from Pro grants', () => {
     expect((await fetch(`${qa.url}/api/generate`)).status).toBe(403);
     await qa.gate.refresh(); expect((await fetch(`${qa.url}/api/generate`)).status).toBe(200);
   });
+});
+
+it('checks active pairings without renewing a lease and persists WordPress rejection', async () => {
+  let time = start;
+  const site = 'https://qa.test';
+  const qa = await startServer(undefined, () => time, () => site);
+  const file = join(qa.root, 'pairing.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), freeAccess: true,
+    wordpressUrl: site, wordpressPairingToken: 'pfwp_1_fixture' }));
+  const nativeFetch = globalThis.fetch;
+  let status = 200;
+  let checks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    if (!String(input).startsWith(site + '/')) return nativeFetch(input, init);
+    if (new Headers(init?.headers).has('X-Pixflow-Pairing-Check')) checks++;
+    return Response.json({ free_access: true }, { status });
+  }));
+  await qa.gate.refresh();
+  const observe = async (origin = site) => (await fetch(qa.url + '/api/pixflow/central-entitlement?observe=1',
+    { headers: { Origin: origin } })).json() as Promise<{ valid: boolean; pairingRejected?: boolean }>;
+  time += 12;
+  await observe('https://unrelated.test');
+  expect(checks).toBe(0);
+  status = 503;
+  await Promise.all([observe(), observe(), observe()]);
+  expect(checks).toBe(1);
+  expect((await observe()).valid).toBe(true);
+  time += 12;
+  status = 403;
+  await observe();
+  await vi.waitFor(async () => expect(await observe()).toMatchObject({ valid: false, pairingRejected: true }));
+  expect(checks).toBe(2);
+  expect((await fetch(qa.url + '/api/projects')).status).toBe(403);
+  const restarted = createCentralEntitlementGate(qa.root, file, () => time, () => site);
+  const app = express();
+  restarted.registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  servers.push(server);
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('No port');
+  const restored = await (await fetch('http://127.0.0.1:' + address.port + '/api/pixflow/central-entitlement')).json();
+  expect(restored).toMatchObject({ valid: false, pairingRejected: true });
 });

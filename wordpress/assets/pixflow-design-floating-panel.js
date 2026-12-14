@@ -401,7 +401,7 @@
       event.stopPropagation();
       if (control.dataset.state === 'checking') return;
       window.dispatchEvent(new CustomEvent(control.dataset.state === 'update' ? 'pixflow-design:bridge-download-request' : 'pixflow-design:bridge-reconnect-request', {
-        detail: { source: String(options.surface || 'floating-panel') }
+        detail: { source: String(options.surface || 'floating-panel'), explicit: true }
       }));
     });
     control.appendChild(reconnect);

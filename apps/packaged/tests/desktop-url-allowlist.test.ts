@@ -31,8 +31,27 @@ import {
   isAllowedChildWindowUrl,
   isAllowedEmbeddedBrowserUrl,
   isHttpUrl,
+  isDesktopShellUrl,
+  isMainDesktopFrame,
   resolveDesktopStatusUrl,
 } from '@open-design/desktop/main';
+
+it('grants native IPC navigation to application routes on the discovered authority', () => {
+  expect(isDesktopShellUrl('od://app/projects/one/files/notes.md', 'od://app/')).toBe(true);
+  expect(isDesktopShellUrl('http://localhost:5114/onboarding', 'http://localhost:5114/')).toBe(true);
+  for (const target of ['od://else/projects/one', 'od://app/api/projects/one/raw/index.html', 'od://app/desktop-pet', 'about:blank']) {
+    expect(isDesktopShellUrl(target, 'od://app/')).toBe(false);
+  }
+});
+
+it('admits native IPC only from the active window and its top-level frame', () => {
+  const main = {mainFrame:{url:'od://app/projects/demo'}};
+  const child = {mainFrame:{url:'od://app/projects/demo'}};
+  expect(isMainDesktopFrame({sender:main,senderFrame:main.mainFrame},main)).toBe(true);
+  expect(isMainDesktopFrame({sender:main,senderFrame:child.mainFrame},main)).toBe(false);
+  expect(isMainDesktopFrame({sender:child,senderFrame:child.mainFrame},main)).toBe(false);
+  expect(isMainDesktopFrame({sender:main,senderFrame:null},main)).toBe(false);
+});
 
 describe('isHttpUrl', () => {
   it('matches http and https protocols', () => {

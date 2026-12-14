@@ -1,6 +1,7 @@
 import { beginProviderDiscovery, getProviderDiscoveryState } from './provider-discovery-state';
 import type { AgentInfo, AppConfig } from '../types';
 import { getPixflowWordPressConfig } from './wordpress-context';
+import { fetchWithBridgeAccess } from './browser-access';
 
 type PixflowBridgeConfigSource = {
   bridgeBaseUrl?: string;
@@ -24,7 +25,7 @@ export type PixflowOptionalBridgeHealth = {
   runtimeState?: string;
   version?: string;
   requiredVersion?: string;
-  status: 'ready' | 'missing' | 'error' | 'unpaired' | 'restorable';
+  status: 'ready' | 'missing' | 'error' | 'unpaired' | 'restorable' | 'revoked';
   windowsUpdate?: boolean;
   error?: string;
 };
@@ -341,7 +342,7 @@ function requestWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 3_5
   const headers = pixflowOptionalBridgeSiteHeaders(init.headers);
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  return bridgeFetch(url, {
+  return fetchWithBridgeAccess(bridgeFetch, getPixflowWordPressConfig(), url, {
     ...init,
     cache: 'no-store',
     signal: controller.signal,
@@ -391,7 +392,7 @@ export async function ensurePixflowOptionalBridgeSiteContext(options?: {
     const defaultTimeoutMs = allowSiteSwitch ? 90_000 : 45_000;
     const timeoutMs = Math.max(5_000, Math.min(defaultTimeoutMs, Number(options?.timeoutMs || defaultTimeoutMs)));
     const startedAt = Date.now();
-    type SiteReadiness = { canRestoreSite?:boolean; ok?: boolean; state?: string; runtimeState?: string; site?: { key?: string } };
+    type SiteReadiness = { code?: string; canRestoreSite?:boolean; ok?: boolean; state?: string; runtimeState?: string; site?: { key?: string } };
     // Selection can be published before the replacement runtime is listening.
     // Older daemons omit readiness fields; an explicit negative is never ready.
     const isReady = (value: SiteReadiness) => String(value?.site?.key || '') === siteKey
@@ -417,7 +418,10 @@ export async function ensurePixflowOptionalBridgeSiteContext(options?: {
       }
     }
     publishRuntime(health.runtimeState || 'ready');
-    if (isReady(health)) { refreshFailedProvidersAfterReconnect(); return; }
+    if (isReady(health)) {
+      if (health.code !== 'PIXFLOW_PAIRING_REJECTED') refreshFailedProvidersAfterReconnect();
+      return;
+    }
     if (!allowSiteSwitch && health.runtimeState === 'sleeping') return;
     if(!allowSiteSwitch && health.site?.key!==siteKey && (health.site?.key || health.canRestoreSite === false)) {
       throw new PixflowOptionalBridgeUnavailableError('Bridge is connected to another site. Send a request or choose Reconnect to switch to this site.');
@@ -450,7 +454,7 @@ export async function ensurePixflowOptionalBridgeSiteContext(options?: {
         if (isReady(next)) {
           publishRuntime('ready');
           cachedHealth = null;
-          refreshFailedProvidersAfterReconnect();
+          if (next.code !== 'PIXFLOW_PAIRING_REJECTED') refreshFailedProvidersAfterReconnect();
           return;
         }
       } catch {
@@ -530,6 +534,9 @@ export async function probePixflowOptionalBridge(options?: {
   force?: boolean;
   timeoutMs?: number;
 }): Promise<PixflowOptionalBridgeHealth> {
+  if (!options?.force && readPublishedBridgeStatus()?.state === 'revoked') {
+    return { available: false, status: 'revoked' };
+  }
   if (!pixflowOptionalBridgeCanRequest(options?.force === true)) {
     return cachedHealth?.value ?? {
       available: false,
@@ -552,6 +559,11 @@ export async function probePixflowOptionalBridge(options?: {
     );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const json = (await response.json()) as { ok?: boolean; code?: string; error?: string; version?: string; runtimeState?: string; windowsUpdate?: boolean; canRestoreSite?: boolean };
+    if (json.code === 'PIXFLOW_PAIRING_REJECTED') {
+      const value: PixflowOptionalBridgeHealth = { available: false, status: 'revoked' };
+      cachedHealth = { checkedAt: Date.now(), value };
+      return value;
+    }
     if (json.code === 'PIXFLOW_SITE_NOT_CONNECTED' && json.ok !== false) {
       const value: PixflowOptionalBridgeHealth = { available: false, status: json.canRestoreSite === true ? 'restorable' : 'unpaired', error: json.error };
       cachedHealth = { checkedAt: Date.now(), value };

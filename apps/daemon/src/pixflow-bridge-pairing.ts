@@ -36,6 +36,8 @@ export interface BridgePairingConfiguration {
   keys: Record<string, JsonWebKey>;
   installationPublicKey: JsonWebKey;
   wordpressUrl?: string;
+  wordpressHomeUrl?: string;
+  wordpressRestBaseUrl?: string;
   wordpressPairingToken?: string;
 }
 
@@ -125,11 +127,14 @@ export function registerBridgePairing(app: Express, options: {
       const config = exchange?.configuration;
       if (!config?.identity || !config.installationPublicKey || typeof exchange.token !== 'string') return deny(res, 'pairing_invalid_response', stage);
       stage = 'verification';
-      const site = new URL(record.site);
+      const installation = new URL(normalize(config.wordpressUrl ?? ''));
+      const home = normalize(config.wordpressHomeUrl ?? config.wordpressUrl ?? '');
+      const rest = config.wordpressRestBaseUrl ? new URL(config.wordpressRestBaseUrl) : undefined;
       const identity = config.identity;
       if (identity.issuer !== record.issuer || identity.audience !== 'pixflow-design-bridge'
-        || identity.siteFingerprint !== site.host.toLowerCase()+site.pathname.replace(/\/+$/u,'')
-        || normalize(config.wordpressUrl ?? '') !== record.site || !/^pfwp_\d+_[A-Za-z0-9_-]+$/u.test(config.wordpressPairingToken ?? '')) return deny(res, 'pairing_identity_invalid', stage);
+        || identity.siteFingerprint !== installation.host.toLowerCase()+installation.pathname.replace(/\/+$/u,'')
+        || home !== record.site || (rest && (rest.origin !== new URL(home).origin || rest.username || rest.password || rest.hash))
+        || !/^pfwp_\d+_[A-Za-z0-9_-]+$/u.test(config.wordpressPairingToken ?? '')) return deny(res, 'pairing_identity_invalid', stage);
       const key = config.installationPublicKey;
       if (key.kty !== 'RSA' || key.d || !key.e || !key.n
         || createHash('sha256').update(JSON.stringify({e:key.e,kty:'RSA',n:key.n})).digest('base64url') !== identity.keyThumbprint) return deny(res, 'pairing_key_invalid', stage);
@@ -154,7 +159,9 @@ export function registerBridgePairing(app: Express, options: {
       } else if (!freeAccess) return deny(res, 'pairing_signature_invalid', stage);
       if (record.site !== normalize(options.site()) || record.issuer !== options.issuer()) return deny(res, 'pairing_site_changed', stage);
       // Whitelist the persisted fields; never persist arbitrary exchange fields.
-      const paired:BridgePairingConfiguration={identity,keys,installationPublicKey:key,wordpressUrl:record.site,wordpressPairingToken:config.wordpressPairingToken!, ...(freeAccess ? {freeAccess: true} : {})};
+      const paired:BridgePairingConfiguration={identity,keys,installationPublicKey:key,wordpressUrl:normalize(installation.href),
+        wordpressHomeUrl:home, ...(rest ? {wordpressRestBaseUrl:rest.href} : {}),
+        wordpressPairingToken:config.wordpressPairingToken!, ...(freeAccess ? {freeAccess: true} : {})};
       if (options.accepts && !options.accepts(exchange.token, paired)) return deny(res, 'pairing_grant_rejected', stage);
       stage = 'save';
       fs.mkdirSync(path.dirname(options.pairingPath),{recursive:true});

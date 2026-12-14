@@ -40,9 +40,14 @@ final class ProjectLockRepository
             'expires_at' => gmdate('Y-m-d H:i:s', $now + max(30, $ttl_seconds)),
         ];
 
-        $wpdb->replace(Table::name(Table::PROJECT_LOCKS), $data, [
-            '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%s',
-        ]);
+        $table = Table::name(Table::PROJECT_LOCKS);
+        $formats = ['%d', '%d', '%s', '%s', '%s', '%s', '%s', '%s'];
+        if ($this->find_for_project($project_id) === null) {
+            // The unique project index elects one holder when two editors arrive together.
+            $wpdb->insert($table, $data, $formats);
+        } else {
+            $wpdb->update($table, $data, ['project_id' => $project_id, 'user_id' => $data['user_id']], $formats, ['%d', '%d']);
+        }
 
         return $this->find_for_project($project_id) ?? [];
     }
@@ -51,8 +56,8 @@ final class ProjectLockRepository
     {
         global $wpdb;
 
-        $where = ['project_id' => $project_id];
-        $format = ['%d'];
+        $where = ['project_id' => $project_id, 'user_id' => get_current_user_id()];
+        $format = ['%d', '%d'];
 
         if ($session_id !== '') {
             $where['session_id'] = sanitize_text_field($session_id);

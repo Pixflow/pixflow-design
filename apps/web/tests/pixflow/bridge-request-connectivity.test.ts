@@ -197,3 +197,9 @@ it('keeps a confirmed connection past cache expiry on a health timeout but repor
   expect(dispatch).not.toHaveBeenCalled();
   expect((await probePixflowOptionalBridge({force:true})).available).toBe(false);
 });
+
+it('does not treat a live process as authorised when the pairing was rejected', async () => {
+  setup(vi.fn(async () => Response.json({ ok: true, code: 'PIXFLOW_PAIRING_REJECTED' })));
+  const {probePixflowOptionalBridge} = await import('../../src/pixflow/optional-bridge');
+  expect(await probePixflowOptionalBridge({force:true})).toMatchObject({available:false, status:'revoked'});
+});

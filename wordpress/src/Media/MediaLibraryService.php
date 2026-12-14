@@ -11,6 +11,8 @@ if (!defined('ABSPATH')) {
 final class MediaLibraryService
 {
     private const MAX_ATTACHMENT_CONTENT_BYTES = 16 * 1024 * 1024;
+    private const MAX_GENERATED_IMAGE_PIXELS = 64 * 1024 * 1024;
+    private const MEDIA_ID_WINDOW = 512;
     private const META_PIXFLOW_MEDIA = '_pixflow_design_media';
     private const META_SOURCE = '_pixflow_design_media_source';
     private const META_PROJECT_UUID = '_pixflow_design_project_uuid';
@@ -104,13 +106,16 @@ final class MediaLibraryService
         $source = sanitize_key((string) ($args['source'] ?? 'all'));
         $search = sanitize_text_field((string) ($args['search'] ?? ''));
 
-        // Inventory is independent of pagination and search. Only fetch distinct MIME strings.
         global $wpdb;
-        $mimes = $wpdb->get_col("SELECT DISTINCT post_mime_type FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_status = 'inherit' AND post_mime_type <> ''");
+        $site_inventory = current_user_can('manage_options');
         $extensions = [];
         foreach (wp_get_mime_types() as $pattern => $registered) {
             $extensions[$registered] ??= explode('|', $pattern)[0];
         }
+        // Restricted filters describe registered types, independent of other users' media.
+        $mimes = $site_inventory
+            ? $wpdb->get_col("SELECT DISTINCT post_mime_type FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_status = 'inherit' AND post_mime_type <> ''")
+            : array_keys($extensions);
         $groups = [];
         foreach ($mimes as $mime) {
             $family = explode('/', $mime)[0];
@@ -138,6 +143,28 @@ final class MediaLibraryService
             'orderby' => 'date',
             'order' => 'DESC',
         ];
+        $next_cursor = null;
+        if (!$site_inventory) {
+            // Bound SQL, object authorization and cache growth per call. Search-independent
+            // windows keep paging metadata identical when only a hidden attachment matches.
+            $upper = (int) ($args['cursor'] ?? 0);
+            if ($upper <= 0) {
+                $high = $wpdb->get_var("SELECT MAX(ID) FROM {$wpdb->posts}");
+                if ($wpdb->last_error) return new \WP_Error('pixflow_media_inventory_unavailable', 'Could not load the media inventory.', ['status' => 503]);
+                $upper = max(0, (int) $high);
+                // Older clients can still walk the library using numbered fixed-size windows.
+                if ($page > 1) $upper = max(0, $upper - min($page - 1, intdiv($upper, $per_page) + 1) * $per_page);
+            }
+            $window = array_key_exists('cursor', $args) && $args['cursor'] !== null ? self::MEDIA_ID_WINDOW : $per_page;
+            $lower = max(1, $upper - $window + 1);
+            $next_cursor = $lower > 1 ? $lower - 1 : null;
+            $query_args['post__in'] = $upper > 0 ? range($lower, $upper) : [0];
+            $query_args['posts_per_page'] = $window;
+            $query_args['paged'] = 1;
+            $query_args['orderby'] = 'ID';
+            $query_args['no_found_rows'] = true;
+            $query_args['cache_results'] = false;
+        }
         if ($type !== 'all') {
             if (isset($groups[$type])) {
                 $query_args['post_mime_type'] = $groups[$type];
@@ -173,13 +200,18 @@ final class MediaLibraryService
             }
             $item = $this->format_item((int) $post->ID);
             if ($item !== null) {
+                if (!$site_inventory && count($items) === $per_page) {
+                    $next_cursor = (int) $post->ID;
+                    break;
+                }
                 $items[] = $item;
             }
         }
 
         return [
             'items' => $items,
-            'total' => (int) $query->found_posts,
+            'total' => $site_inventory ? (int) $query->found_posts : null,
+            'nextCursor' => $next_cursor,
             'page' => $page,
             'perPage' => $per_page,
             'availableTypes' => $available,
@@ -321,30 +353,39 @@ final class MediaLibraryService
         $input = $this->prepare_generated_metadata($input, $filename, $mime);
         $filename = sanitize_file_name((string) ($input['filename'] ?? $filename)) ?: $filename;
 
-        if ($content_base64 !== '') {
+        $decoded = null;
+        if ($source_url === '' && $content_base64 !== '') {
+            // Allow wrapped Base64 but bound the input before allocating decoded bytes.
+            if (strlen($content_base64) > 24 * 1024 * 1024) {
+                return new \WP_Error('pixflow_media_invalid_payload', 'Generated media exceeds the Pixflow media limit.', ['status' => 413]);
+            }
             $decoded = base64_decode($content_base64, true);
-            if (is_string($decoded) && $decoded !== '') {
-                $content_sha256 = hash('sha256', $decoded);
-                $existing_id = $this->find_attachment_by_content_hash($content_sha256, $mime);
-                if ($existing_id > 0) {
-                    // Reuse mutates both SVG dimensions and user metadata.
-                    if (!current_user_can('edit_post', $existing_id)) {
-                        return new \WP_Error('pixflow_media_attachment_forbidden', 'The current user cannot update this attachment.', ['status' => 403]);
-                    }
-                    $this->ensure_svg_attachment_dimensions($existing_id);
-                    $this->apply_metadata($existing_id, $input);
-                    $existing = $this->format_item($existing_id);
-                    if (is_array($existing)) {
-                        return [...$existing, 'reused' => true];
-                    }
+            if (!is_string($decoded) || $decoded === '') {
+                return new \WP_Error('pixflow_media_invalid_payload', 'Generated media payload is not valid base64.', ['status' => 400]);
+            }
+            if (strlen($decoded) > self::MAX_ATTACHMENT_CONTENT_BYTES) {
+                return new \WP_Error('pixflow_media_invalid_payload', 'Generated media exceeds the Pixflow media limit.', ['status' => 413]);
+            }
+            $content_sha256 = hash('sha256', $decoded);
+            $existing_id = $this->find_attachment_by_content_hash($content_sha256, $mime);
+            if ($existing_id > 0) {
+                // Reuse mutates both SVG dimensions and user metadata.
+                if (!current_user_can('edit_post', $existing_id)) {
+                    return new \WP_Error('pixflow_media_attachment_forbidden', 'The current user cannot update this attachment.', ['status' => 403]);
+                }
+                $this->ensure_svg_attachment_dimensions($existing_id);
+                $this->apply_metadata($existing_id, $input);
+                $existing = $this->format_item($existing_id);
+                if (is_array($existing)) {
+                    return [...$existing, 'reused' => true];
                 }
             }
         }
 
         if ($source_url !== '') {
             $attachment_id = $this->sideload_url($source_url, $filename, $preserve_original);
-        } elseif ($content_base64 !== '' && $mime !== '') {
-            $attachment_id = $this->insert_base64($content_base64, $filename, $mime, $preserve_original);
+        } elseif ($decoded !== null && $mime !== '') {
+            $attachment_id = $this->insert_bytes($decoded, $filename, $mime, $preserve_original);
         } else {
             return new \WP_Error('pixflow_media_missing_source', 'Provide a generated media URL or base64 payload.', ['status' => 400]);
         }
@@ -422,10 +463,8 @@ final class MediaLibraryService
     private function sideload_url(string $url, string $filename, bool $preserve_original = false): int|\WP_Error
     {
         $this->load_media_includes();
-        $tmp = download_url($url);
-        if (is_wp_error($tmp)) {
-            return $tmp;
-        }
+        $tmp = $this->download_media_to_tempfile($url, $filename);
+        if (is_wp_error($tmp)) return $tmp;
 
         $validation = $this->validate_sideload_file((string) $tmp, $filename);
         if (is_wp_error($validation)) {
@@ -457,19 +496,38 @@ final class MediaLibraryService
             if ($prepared['path'] !== $tmp) @unlink($prepared['path']);
         }
 
-        if (is_wp_error($attachment_id)) {
-            @unlink($tmp);
-            return $attachment_id;
-        }
+        return is_wp_error($attachment_id) ? $attachment_id : (int) $attachment_id;
+    }
 
-        return (int) $attachment_id;
+    private function download_media_to_tempfile(string $url, string $filename): string|\WP_Error
+    {
+        $tmp = wp_tempnam($filename);
+        if (!$tmp) return new \WP_Error('pixflow_media_temp_failed', 'Could not prepare the media download.', ['status' => 500]);
+        $response = wp_safe_remote_get($url, [
+            'stream' => true,
+            'filename' => $tmp,
+            'timeout' => 60,
+            'limit_response_size' => self::MAX_ATTACHMENT_CONTENT_BYTES + 1,
+            'decompress' => false,
+            'headers' => ['Accept-Encoding' => 'identity'],
+        ]);
+        if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
+            @unlink($tmp);
+            return is_wp_error($response) ? $response : new \WP_Error('pixflow_media_invalid_download', 'The media download failed.', ['status' => 422]);
+        }
+        clearstatcache(true, $tmp);
+        if (filesize($tmp) > self::MAX_ATTACHMENT_CONTENT_BYTES) {
+            @unlink($tmp);
+            return new \WP_Error('pixflow_media_invalid_download', 'Downloaded media exceeds the Pixflow media limit.', ['status' => 413]);
+        }
+        return $tmp;
     }
 
     /**
      * Reject transport wrappers, HTML error pages, and other non-media bytes
      * before WordPress creates an attachment that Bricks cannot render.
      */
-    private function validate_sideload_file(string $file, string $filename): bool|\WP_Error
+    private function validate_sideload_file(string $file, string $filename, string $declared_mime = ''): bool|\WP_Error
     {
         $size = is_file($file) ? (int) filesize($file) : 0;
         if ($size <= 0 || $size > self::MAX_ATTACHMENT_CONTENT_BYTES) {
@@ -483,7 +541,9 @@ final class MediaLibraryService
         $extension = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
         if ($extension === 'svg') {
             $svg = file_get_contents($file);
-            if (!is_string($svg) || is_wp_error($this->sanitize_svg($svg))) {
+            $clean = is_string($svg) && trim($svg) !== '' ? $this->sanitize_svg($svg) : null;
+            if (!is_string($clean) || ($declared_mime !== '' && $declared_mime !== 'image/svg+xml')
+                || file_put_contents($file, $clean) !== strlen($clean)) {
                 return new \WP_Error(
                     'pixflow_media_invalid_image',
                     'The downloaded file is not a valid SVG image.',
@@ -493,87 +553,107 @@ final class MediaLibraryService
             return true;
         }
 
-        if (in_array($extension, ['avif', 'bmp', 'gif', 'jpeg', 'jpg', 'png', 'webp'], true)) {
-            $image = @getimagesize($file);
-            $mime = is_array($image) ? strtolower((string) ($image['mime'] ?? '')) : '';
-            if (!is_array($image) || !str_starts_with($mime, 'image/')) {
-                return new \WP_Error(
-                    'pixflow_media_invalid_image',
-                    'The downloaded file did not contain a valid image.',
-                    ['status' => 422]
-                );
+        $expected = (string) (wp_check_filetype($filename)['type'] ?? '');
+        if (!$this->is_supported_mime($expected) || $expected === 'image/svg+xml') {
+            return new \WP_Error('pixflow_media_unsupported_type', 'The filename must have an allowed media extension.', ['status' => 422]);
+        }
+        if (str_starts_with($expected, 'image/')) {
+            $info = @getimagesize($file);
+            $mime = (string) ($info['mime'] ?? '');
+            if ($mime === 'image/vnd.microsoft.icon') $mime = 'image/x-icon';
+            if ($expected === 'image/vnd.microsoft.icon') $expected = 'image/x-icon';
+            if ($declared_mime === 'image/vnd.microsoft.icon') $declared_mime = 'image/x-icon';
+            if ($mime !== $expected || ($declared_mime !== '' && $declared_mime !== $mime)) {
+                return new \WP_Error('pixflow_media_invalid_image', 'Image bytes must match the filename and media type.', ['status' => 422]);
+            }
+            if ((int) $info[0] * (int) $info[1] > self::MAX_GENERATED_IMAGE_PIXELS) {
+                return new \WP_Error('pixflow_media_image_dimensions', 'Generated image dimensions exceed the processing limit.', ['status' => 413]);
             }
             return true;
         }
 
-        $finfo = function_exists('finfo_open') ? @finfo_open(FILEINFO_MIME_TYPE) : false;
-        $mime = $finfo ? strtolower((string) @finfo_file($finfo, $file)) : '';
-        if ($finfo) {
-            finfo_close($finfo);
+        // WordPress groups M4A and MP3 under audio/mpeg, and WebM can be audio-only.
+        $expected = match ($extension) {
+            'm4a', 'm4b' => 'audio/mp4',
+            default => $this->canonical_media_mime($expected),
+        };
+        $accepted = $extension === 'webm' ? ['video/webm', 'audio/webm'] : [$expected];
+        $declared = $this->canonical_media_mime($declared_mime);
+        // WordPress attachment exports may use the historical M4A MIME.
+        if (in_array($extension, ['m4a', 'm4b'], true) && $declared === 'audio/mpeg') $declared = 'audio/mp4';
+        if ($declared !== '' && !in_array($declared, $accepted, true)) {
+            return new \WP_Error('pixflow_media_unsupported_type', 'The media type does not match the filename.', ['status' => 422]);
         }
-        if ($mime === '' || !$this->is_supported_mime($mime)) {
-            return new \WP_Error(
-                'pixflow_media_invalid_download',
-                'The downloaded file did not contain supported image, video, or audio media.',
-                ['status' => 422]
-            );
-        }
+        if ($declared !== '') $accepted = [$declared];
+        $detected = class_exists(\finfo::class) ? $this->canonical_media_mime((string) (new \finfo(FILEINFO_MIME_TYPE))->file($file)) : '';
+        if (in_array($detected, $accepted, true)) return true;
 
-        return true;
+        if ($detected === '' || str_starts_with($detected, 'audio/') || str_starts_with($detected, 'video/')
+            || in_array($detected, ['application/ogg', 'application/octet-stream', 'application/mp4', 'application/x-matroska'], true)) {
+            // Use the parsed container and stream when fileinfo is absent or ambiguous.
+            if (!class_exists(\getID3::class, false)) require_once ABSPATH . WPINC . '/ID3/getid3.php';
+            $parser = new \getID3();
+            $parser->option_tags_process = false;
+            $info = $parser->analyze($file);
+            $parsed = $this->canonical_media_mime((string) ($info['mime_type'] ?? ''));
+            if ($parsed === 'application/ogg') $parsed = empty($info['video']['dataformat']) ? 'audio/ogg' : 'video/ogg';
+            $stream = explode('/', $parsed)[0];
+            if (in_array($parsed, $accepted, true) && !empty($info[$stream]['dataformat']) && empty($info['error'])) return true;
+        }
+        return new \WP_Error('pixflow_media_invalid_download', 'The uploaded media does not match its file type.', ['status' => 422]);
     }
 
-    private function insert_base64(string $content_base64, string $filename, string $mime, bool $preserve_original): int|\WP_Error
+    private function canonical_media_mime(string $mime): string
+    {
+        return match (strtolower($mime)) {
+            'audio/mp3', 'audio/x-mp3', 'audio/mpeg3' => 'audio/mpeg',
+            'audio/wave', 'audio/x-wav', 'audio/vnd.wave' => 'audio/wav',
+            'audio/x-flac' => 'audio/flac',
+            'audio/x-m4a', 'audio/m4a' => 'audio/mp4',
+            'video/x-m4v' => 'video/mp4',
+            'audio/x-hx-aac-adts', 'audio/x-aac' => 'audio/aac',
+            'video/avi', 'video/msvideo', 'video/x-msvideo' => 'video/avi',
+            'audio/x-midi' => 'audio/midi',
+            default => strtolower($mime),
+        };
+    }
+
+    private function insert_bytes(string $bytes, string $filename, string $mime, bool $preserve_original): int|\WP_Error
     {
         if (!$this->is_supported_mime($mime)) {
             return new \WP_Error('pixflow_media_unsupported_type', 'Only image, video, and audio files can be saved to Pixflow Media.', ['status' => 400]);
         }
-
-        $bytes = base64_decode($content_base64, true);
-        if (!is_string($bytes) || $bytes === '') {
-            return new \WP_Error('pixflow_media_invalid_payload', 'Generated media payload is not valid base64.', ['status' => 400]);
+        $is_svg = $mime === 'image/svg+xml';
+        if ($is_svg && strtolower(pathinfo($filename, PATHINFO_EXTENSION)) !== 'svg') {
+            $filename = sanitize_file_name(pathinfo($filename, PATHINFO_FILENAME)) . '.svg';
         }
-
-        if (strlen($bytes) > self::MAX_ATTACHMENT_CONTENT_BYTES) {
-            return new \WP_Error('pixflow_media_invalid_payload', 'Generated media exceeds the Pixflow media limit.', ['status' => 413]);
-        }
-        if (in_array($mime, ['image/png', 'image/jpeg', 'image/webp', 'image/avif'], true)) {
-            $this->load_media_includes();
-            $temp = wp_tempnam($filename);
-            if (!$temp) return new \WP_Error('pixflow_media_temp_failed', 'Could not prepare the generated image.', ['status'=>500]);
-            $prepared = null;
-            try {
-                if (file_put_contents($temp, $bytes) !== strlen($bytes) || !@getimagesize($temp)) {
-                    return new \WP_Error('pixflow_media_invalid_image', 'Generated media is not a valid image.', ['status'=>422]);
-                }
-                if ((getimagesize($temp)['mime'] ?? '') !== $mime) {
-                    return new \WP_Error('pixflow_media_invalid_image', 'Generated image bytes do not match the supplied media type.', ['status'=>422]);
-                }
-                if (!$preserve_original) {
-                    $prepared = GeneratedImageCompression::prepare($temp, $filename);
-                    if (is_wp_error($prepared)) return $prepared;
-                    $bytes = file_get_contents($prepared['path']);
-                    if (!is_string($bytes) || $bytes === '') return new \WP_Error('pixflow_media_invalid_image', 'Could not read the compressed image.', ['status'=>500]);
-                    $filename = $prepared['filename'];
-                    $mime = $prepared['mime'];
-                }
-            } finally {
-                @unlink($temp);
-                if (is_array($prepared) && $prepared['path'] !== $temp) @unlink($prepared['path']);
-            }
-        }
-
-        $is_svg = strtolower($mime) === 'image/svg+xml';
+        $this->load_media_includes();
+        $temp = wp_tempnam($filename);
+        if (!$temp) return new \WP_Error('pixflow_media_temp_failed', 'Could not prepare the media file.', ['status' => 500]);
+        $prepared = null;
         $svg_dimensions = [];
-        if ($is_svg) {
-            $sanitized_svg = $this->sanitize_svg($bytes);
-            if (is_wp_error($sanitized_svg)) {
-                return $sanitized_svg;
+        try {
+            if (file_put_contents($temp, $bytes) !== strlen($bytes)) {
+                return new \WP_Error('pixflow_media_temp_failed', 'Could not write the media file.', ['status' => 500]);
             }
-            $bytes = $sanitized_svg;
-            $svg_dimensions = $this->extract_svg_dimensions($bytes);
-            if (strtolower((string) pathinfo($filename, PATHINFO_EXTENSION)) !== 'svg') {
-                $filename = sanitize_file_name((string) pathinfo($filename, PATHINFO_FILENAME)) . '.svg';
+            clearstatcache(true, $temp);
+            $validation = $this->validate_sideload_file($temp, $filename, $mime);
+            if (is_wp_error($validation)) return $validation;
+            if ($is_svg) {
+                $bytes = file_get_contents($temp);
+                if ($bytes === false) return new \WP_Error('pixflow_media_invalid_image', 'Could not read the sanitized image.', ['status' => 500]);
+                $svg_dimensions = $this->extract_svg_dimensions($bytes);
+            } elseif (!$preserve_original && in_array($mime, ['image/png', 'image/jpeg', 'image/webp', 'image/avif'], true)) {
+                $prepared = GeneratedImageCompression::prepare($temp, $filename);
+                if (is_wp_error($prepared)) return $prepared;
+                $bytes = file_get_contents($prepared['path']);
+                if (!is_string($bytes) || $bytes === '') return new \WP_Error('pixflow_media_invalid_image', 'Could not read the compressed image.', ['status' => 500]);
+                $filename = $prepared['filename'];
+                $mime = $prepared['mime'];
             }
+        } finally {
+            @unlink($temp);
+            if (is_array($prepared) && $prepared['path'] !== $temp) @unlink($prepared['path']);
         }
 
         $allow_svg = static function (array $mimes): array {
@@ -642,19 +722,26 @@ REGEX;
         $loaded = $document->loadXML($svg, LIBXML_NONET | LIBXML_NOBLANKS | LIBXML_NOERROR | LIBXML_NOWARNING);
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
-        if (!$loaded || !$document->documentElement || strtolower($document->documentElement->localName) !== 'svg') {
+        if (!$loaded || $document->doctype || !$document->documentElement || strtolower($document->documentElement->localName) !== 'svg'
+            || (new \DOMXPath($document))->query('//processing-instruction()')->length > 0) {
             return new \WP_Error('pixflow_media_invalid_svg', 'The SVG document could not be parsed safely.', ['status' => 400]);
         }
 
         $blocked_elements = ['script', 'iframe', 'object', 'embed', 'foreignobject', 'link', 'meta'];
-        $nodes = [];
-        foreach ($document->getElementsByTagName('*') as $node) {
-            $nodes[] = $node;
+        // Drawing tools commonly include namespaced RDF metadata. It is unnecessary for rendering.
+        foreach (iterator_to_array($document->getElementsByTagName('metadata')) as $metadata) {
+            $metadata->parentNode?->removeChild($metadata);
         }
-        foreach ($nodes as $node) {
+        foreach ($document->getElementsByTagName('*') as $node) {
             $element_name = strtolower($node->localName);
-            if (in_array($element_name, $blocked_elements, true)) {
+            if (($node->namespaceURI !== null && $node->namespaceURI !== 'http://www.w3.org/2000/svg')
+                || in_array($element_name, $blocked_elements, true)) {
                 return new \WP_Error('pixflow_media_unsafe_svg', 'The SVG contains an executable or embedded document element.', ['status' => 400]);
+            }
+            // Only visual properties may be mutated after the static SVG has been checked.
+            if (in_array($element_name, ['set', 'animate', 'animatetransform', 'animatecolor'], true)
+                && !in_array(strtolower($node->getAttribute('attributeName')), ['x','y','x1','x2','y1','y2','cx','cy','r','rx','ry','width','height','d','points','opacity','fill-opacity','stroke-opacity','stroke-width','transform'], true)) {
+                return new \WP_Error('pixflow_media_unsafe_svg', 'The SVG animates a disallowed attribute.', ['status' => 400]);
             }
             if ($element_name === 'style' && $this->svg_css_is_unsafe((string) $node->textContent)) {
                 return new \WP_Error('pixflow_media_unsafe_svg', 'The SVG contains unsafe stylesheet content.', ['status' => 400]);
@@ -665,7 +752,7 @@ REGEX;
             foreach (iterator_to_array($node->attributes) as $attribute) {
                 $name = strtolower($attribute->localName);
                 $value = html_entity_decode(trim($attribute->value), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-                if (str_starts_with($name, 'on')) {
+                if (str_starts_with($name, 'on') || strtolower($attribute->nodeName) === 'xml:base') {
                     return new \WP_Error('pixflow_media_unsafe_svg', 'The SVG contains an event-handler attribute.', ['status' => 400]);
                 }
                 if (in_array($name, ['href', 'xlink:href'], true)) {
@@ -758,10 +845,10 @@ REGEX;
 
     private function svg_css_is_unsafe(string $value): bool
     {
-        if (preg_match('/(?:javascript\s*:|@import|expression\s*\(|behavior\s*:)/i', $value)) {
+        if (str_contains($value, '\\') || str_contains($value, '/*') || preg_match('/(?:javascript\s*:|@import|expression\s*\(|behavior\s*:)/i', $value)) {
             return true;
         }
-        if (!preg_match_all('/url\(\s*([\'"]?)(.*?)\1\s*\)/i', $value, $matches)) {
+        if (!preg_match_all('/url\(\s*([\'"]?)(.*?)\1\s*\)/is', $value, $matches)) {
             return false;
         }
         foreach ($matches[2] ?? [] as $target) {

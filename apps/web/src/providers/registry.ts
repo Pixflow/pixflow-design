@@ -199,7 +199,8 @@ export interface PixflowMediaListResponse {
   availableTypes?: { value: string; label: string }[];
   ok: boolean;
   items: PixflowMediaItem[];
-  total: number;
+  total: number | null;
+  nextCursor?: number | null;
   page: number;
   perPage: number;
 }
@@ -209,6 +210,7 @@ export async function fetchPixflowMedia(params: {
   folderProvider?: 'pixflow' | 'happyfiles';
   attachmentId?: number;
   attachmentUrl?: string;
+  cursor?: number;
   type?: string;
   source?: 'all' | 'pixflow';
   search?: string;
@@ -226,6 +228,7 @@ export async function fetchPixflowMedia(params: {
   if (params.source && params.source !== 'all') query.set('source', params.source);
   if (params.search) query.set('search', params.search);
   if (params.page) query.set('page', String(params.page));
+  if (params.cursor !== undefined) query.set('cursor', String(params.cursor));
   if (params.perPage) query.set('perPage', String(params.perPage));
 
   const resp = await pixflowWordPressRestFetch(`/media${query.size > 0 ? `?${query.toString()}` : ''}`, {

@@ -21,7 +21,7 @@ final class WordPressAdminOperations
         'wordpress.terms.create' => ['taxonomy','name','slug','description','parent'],
         'wordpress.terms.update' => ['taxonomy','termId','expectedFingerprint','fields'],
         'wordpress.terms.delete' => ['taxonomy','termId','expectedFingerprint'],
-        'wordpress.media.list' => ['search','mimeType','page','perPage'],
+        'wordpress.media.list' => ['search','mimeType','page','perPage','cursor'],
         'wordpress.media.get' => ['attachmentId'],
         'wordpress.media.inspect' => ['attachmentId'],
         'wordpress.media.placeholders' => [],
@@ -41,7 +41,7 @@ final class WordPressAdminOperations
     public static function catalogue(): array
     {
         return [
-            'wordpress.posts.list' => ['postType'=>'post (default) or page', 'status'=>'Optional registered status or any; publish for public results', 'search'=>'Optional title/content search', 'perPage'=>'1..50', 'page'=>'1..1000', 'categoryId'=>'Exact category ID for posts', 'tagId'=>'Exact post tag ID; combines with categoryId if both are supplied', 'orderBy'=>'date for newest publication first, or modified (default)'],
+            'wordpress.posts.list' => ['postType'=>'post (default) or page. For Bricks templates use the native list-templates ability.', 'status'=>'Optional registered status or any; publish for public results', 'search'=>'Optional title/content search', 'perPage'=>'1..50', 'page'=>'1..1000', 'categoryId'=>'Exact category ID for posts', 'tagId'=>'Exact post tag ID; combines with categoryId if both are supplied', 'orderBy'=>'date for newest publication first, or modified (default)'],
             'wordpress.posts.get' => ['postId'=>'Exact numeric post ID; returns modifiedGmt and fingerprint for subsequent writes'],
             'wordpress.posts.create' => ['postType'=>'post (default) or page', 'title'=>'Title', 'slug'=>'Optional slug', 'status'=>'draft (default), pending, private or publish with native permission', 'content'=>'Optional safe classic HTML/text; use live Gutenberg tools for block documents', 'excerpt'=>'Optional plain text', 'parent'=>'Optional editable parent ID', 'terms'=>'Optional taxonomy to existing term ID arrays', 'featuredMediaId'=>'Optional existing image attachment ID'],
             'wordpress.posts.update' => ['postId'=>'Exact post ID from a fresh read', 'expectedModifiedGmt'=>'modifiedGmt from wordpress.posts.get', 'fields'=>'Nonempty object of title, slug, content, excerpt, status, parent, terms only; native permissions, editor locks, revisions and builder boundaries apply'],
@@ -52,7 +52,7 @@ final class WordPressAdminOperations
             'wordpress.terms.create' => ['taxonomy'=>'Registered editable taxonomy', 'name'=>'Required name', 'slug'=>'Optional slug', 'description'=>'Optional plain text', 'parent'=>'Optional existing parent term ID'],
             'wordpress.terms.update' => ['taxonomy'=>'Registered editable taxonomy', 'termId'=>'Exact term ID', 'expectedFingerprint'=>'Fresh fingerprint from wordpress.terms.get', 'fields'=>'Nonempty object of name, slug, description, parent only'],
             'wordpress.terms.delete' => ['taxonomy'=>'Registered editable taxonomy', 'termId'=>'Exact term ID', 'expectedFingerprint'=>'Fresh fingerprint; uses native term deletion and reassignment rules'],
-            'wordpress.media.list' => ['search'=>'Optional search', 'mimeType'=>'image, audio, video or all. Inspect a returned image with wordpress.media.inspect({attachmentId: id}).', 'page'=>'1..1000', 'perPage'=>'1..50'],
+            'wordpress.media.list' => ['search'=>'Optional search', 'mimeType'=>'image, audio, video or all. Inspect a returned image with wordpress.media.inspect({attachmentId: id}).', 'cursor'=>'Start with 0 and follow nextCursor when total is null', 'page'=>'1..1000', 'perPage'=>'1..50'],
             'wordpress.media.get' => ['attachmentId'=>'Exact attachment ID; returns metadata and fingerprint'],
             'wordpress.media.inspect' => ['attachmentId'=>'Existing local image attachment ID; returns bounded image bytes for visual inspection, not a suitability verdict'],
             'wordpress.media.folders.list' => ['provider'=>'pixflow or happyfiles; returns virtual folders'],
@@ -70,10 +70,17 @@ final class WordPressAdminOperations
         if (!self::handles($tool)) return $this->error('unknown_wordpress_operation', 'Unknown native WordPress operation.', 400);
         if (!current_user_can('edit_posts')) return $this->error('target_permission_denied', 'WordPress operations require an authenticated editing account.', 403);
         if (!$writable && !in_array($tool, self::READS, true)) return $this->error('read_only_session', 'This session is read-only. Start a writable session before changing the site.', 403);
-        // Media search results name the attachment identifier "id".
-        if ($tool === 'wordpress.media.inspect' && array_key_exists('id', $arguments) && !array_key_exists('attachmentId', $arguments)) {
-            $arguments['attachmentId'] = $arguments['id'];
-            unset($arguments['id']);
+        // Also accept the field names returned in a native WordPress list item.
+        $alias = match ($tool) {
+            'wordpress.media.inspect' => ['id', 'attachmentId'],
+            'wordpress.posts.list' => ['type', 'postType'],
+            default => null,
+        };
+        if ($alias && array_key_exists($alias[0], $arguments)) {
+            [$from, $to] = $alias;
+            if (array_key_exists($to, $arguments)) return $this->error('argument_not_allowlisted', "Supply either $from or $to, once.", 400);
+            $arguments[$to] = $arguments[$from];
+            unset($arguments[$from]);
         }
         // Provider wrappers sometimes encode IDs as strings. Accept only a
         // lossless canonical decimal representation; all normal validation and

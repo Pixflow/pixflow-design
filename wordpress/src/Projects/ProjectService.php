@@ -39,6 +39,7 @@ final class ProjectService
 
     public function create(array $input): array
     {
+        $input['owner_user_id'] = get_current_user_id();
         $project = $this->projects->create($input);
         if ($project === []) {
             return $this->failure('project_create_failed', 'Could not create the Pixflow project.');
@@ -137,9 +138,7 @@ final class ProjectService
             'ok' => true,
             'project' => $project,
             'versionNumber' => $version_number,
-            'archivePath' => $this->archive->archive_path($uuid, $version_number),
-            'manifestPath' => $this->archive->manifest_path($uuid, $version_number),
-            'previewPath' => $this->archive->preview_path($uuid),
+            ...$this->archive->new_version_files($uuid, $version_number),
         ];
     }
 
@@ -200,6 +199,9 @@ final class ProjectService
         ]);
 
         if ($version === []) {
+            if (isset($input['version_number']) && $this->versions->find_by_project_version((int) $project['id'], (int) $input['version_number']) !== null) {
+                return $this->failure('version_exists', 'This version was saved by another request. Save as a new version instead.', 409);
+            }
             return $this->failure('version_create_failed', 'Could not create the Pixflow project version.');
         }
 
@@ -275,7 +277,6 @@ final class ProjectService
         if (
             is_array($current)
             && (int) ($current['userId'] ?? 0) !== get_current_user_id()
-            && (string) ($current['sessionId'] ?? '') !== $session_id
         ) {
             return [
                 'ok' => false,
@@ -286,15 +287,16 @@ final class ProjectService
             ];
         }
 
-        return [
-            'ok' => true,
-            'lock' => $this->locks->acquire(
-                (int) $project['id'],
-                $session_id,
-                min(900, max(60, (int) ($input['ttlSeconds'] ?? $input['ttl_seconds'] ?? 180))),
-                is_array($input['metadata'] ?? null) ? $input['metadata'] : []
-            ),
-        ];
+        $lock = $this->locks->acquire(
+            (int) $project['id'],
+            $session_id,
+            min(900, max(60, (int) ($input['ttlSeconds'] ?? $input['ttl_seconds'] ?? 180))),
+            is_array($input['metadata'] ?? null) ? $input['metadata'] : []
+        );
+        if (($lock['userId'] ?? 0) !== get_current_user_id() || ($lock['sessionId'] ?? '') !== $session_id) {
+            return $this->failure('project_locked', 'Could not acquire this project lock. Refresh the lock status and try again.', 409);
+        }
+        return ['ok' => true, 'lock' => $lock];
     }
 
     public function release_lock(string $uuid, array $input): array
@@ -325,7 +327,7 @@ final class ProjectService
             return $this->failure('project_not_found', 'Pixflow project was not found.', 404);
         }
 
-        if (!$this->permissions->can_edit($project)) {
+        if (!$this->permissions->can_manage_access($project)) {
             return $this->failure('forbidden', 'You do not have permission to manage project access.', 403);
         }
 
@@ -346,7 +348,7 @@ final class ProjectService
             return $this->failure('project_not_found', 'Pixflow project was not found.', 404);
         }
 
-        if (!$this->permissions->can_edit($project)) {
+        if (!$this->permissions->can_manage_access($project)) {
             return $this->failure('forbidden', 'You do not have permission to manage project access.', 403);
         }
 
@@ -427,7 +429,7 @@ final class ProjectService
         $session_id = sanitize_text_field((string) ($options['lock_session_id'] ?? $options['lockSessionId'] ?? ''));
         $same_session = $session_id !== '' && hash_equals((string) ($lock['sessionId'] ?? ''), $session_id);
         $same_user = (int) ($lock['userId'] ?? 0) === get_current_user_id();
-        if ($same_session || ($session_id === '' && $same_user)) {
+        if ($same_user && ($same_session || $session_id === '')) {
             return null;
         }
 

@@ -1,4 +1,7 @@
 import fs from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveSiteContext } from '../site-context.mjs';
@@ -43,14 +46,40 @@ export function resolveSyncContext(options = {}) {
 
 export function assertSafeProjectId(projectId) {
   const value = String(projectId || '').trim();
-  if (!/^[a-zA-Z0-9._-]{1,160}$/.test(value)) {
+  if (!/^[a-zA-Z0-9._-]{1,160}$/.test(value) || value.endsWith('.') || isWindowsDeviceName(value)) {
     throw new Error('Invalid Pixflow project id.');
   }
   return value;
 }
 
 export function projectDir(context, projectId) {
-  return path.join(context.projectsRoot, assertSafeProjectId(projectId));
+  const target = path.join(context.projectsRoot, assertSafeProjectId(projectId));
+  for (const dir of [context.projectsRoot, target]) {
+    const stat = lstatSync(dir, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) throw new Error('Project path must be a regular directory.');
+  }
+  return target;
+}
+
+export function isWindowsDeviceName(name) {
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(name);
+}
+
+export async function projectPreviewPath(projectPath, previewPath) {
+  if (!previewPath) return '';
+  const root = await fs.realpath(projectPath);
+  const fromCwd = path.resolve(previewPath);
+  const candidate = isChildPath(root, fromCwd) ? fromCwd : path.resolve(root, previewPath);
+  const actual = await fs.realpath(candidate);
+  if (!isChildPath(root, actual) || !(await fs.stat(actual)).isFile()) {
+    throw new Error('The preview must be a file inside the selected project.');
+  }
+  return actual;
+}
+
+function isChildPath(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
 export async function ensureSyncDirs(context) {
@@ -65,16 +94,46 @@ export async function readSyncState(context) {
     return decoded && typeof decoded === 'object' && !Array.isArray(decoded)
       ? decoded
       : { schema: 1, projects: {} };
-  } catch {
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
     return { schema: 1, projects: {} };
   }
 }
 
 export async function writeSyncState(context, state) {
   await fs.mkdir(path.dirname(context.statePath), { recursive: true });
-  await fs.writeFile(context.statePath, `${JSON.stringify({
+  const temporary = context.statePath + '.' + randomUUID() + '.tmp';
+  const json = JSON.stringify({
     schema: 1,
     projects: state.projects && typeof state.projects === 'object' ? state.projects : {},
     updatedAt: new Date().toISOString(),
-  }, null, 2)}\n`, 'utf8');
+  }, null, 2);
+  try {
+    await fs.writeFile(temporary, json + '\n', { flag: 'wx', mode: 0o600 });
+    await fs.rename(temporary, context.statePath);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+/** Serialize the short state update shared by the CLI and daemon after remote I/O. */
+export async function recordSyncedProject(context, project) {
+  const lock = context.statePath + '.lock';
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      await fs.mkdir(lock);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST' || Date.now() >= deadline) throw error;
+      await delay(25);
+    }
+  }
+  try {
+    const state = await readSyncState(context);
+    state.projects = { ...state.projects, [project.localProjectId]: project };
+    await writeSyncState(context, state);
+  } finally {
+    await fs.rmdir(lock);
+  }
 }

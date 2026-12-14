@@ -236,7 +236,10 @@ function resolveHttpProxyTarget(
     return null;
   }
 
-  return new URL(`${parsedRequestUrl.pathname}${parsedRequestUrl.search}`, origin);
+  const target = new URL(origin);
+  target.pathname = parsedRequestUrl.pathname;
+  target.search = parsedRequestUrl.search;
+  return target;
 }
 
 export function normalizeDaemonProxyOriginHeader(options: {
@@ -727,6 +730,14 @@ function createDaemonProxyHandler(
   fallback: (request: IncomingMessage, response: ServerResponse) => Promise<void>,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
+    if (process.env.PIXFLOW_DESIGN_TRAY_WEB === '1') {
+      const port = request.socket.localPort;
+      const host = request.headers.host?.toLowerCase();
+      if (!host || !port || !['127.0.0.1:' + port, 'localhost:' + port, '[::1]:' + port].includes(host)) {
+        response.writeHead(403).end();
+        return;
+      }
+    }
     const daemonProxyTarget = daemonOrigin == null ? null : resolveDaemonProxyTarget(daemonOrigin, request.url);
     if (daemonProxyTarget != null) {
       const localPort = request.socket.localPort;

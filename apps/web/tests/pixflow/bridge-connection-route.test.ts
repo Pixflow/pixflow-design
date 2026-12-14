@@ -109,3 +109,23 @@ it('separates cached and detected Bridge updates from background reconnects and 
     control.destroy();
   } finally { dom.window.close(); }
 });
+
+it('drops the connected label on rejection and keeps the revoked state on reload', async () => {
+  const dom = new JSDOM('<body/>', { url: 'https://site.test', runScripts: 'outside-only', pretendToBeVisual: true });
+  try {
+    const win = dom.window as any;
+    Object.defineProperty(win.document, 'readyState', { value: 'complete' });
+    win.pixflowDesignAdminBridge = { bridgeBaseUrl: 'http://127.0.0.1:7456', siteHash: 'site' };
+    const cache = 'pixflow-design:bridge-preconnect:site';
+    win.localStorage.setItem(cache, JSON.stringify({ state: 'connected', checkedAt: Date.now() }));
+    win.fetch = async () => Response.json({ ok: true, site: { key: 'site' }, code: 'PIXFLOW_PAIRING_REJECTED' });
+    const source = readFileSync(resolve(import.meta.dirname, '../../../../wordpress/assets/admin/bridge-status.js'), 'utf8');
+    win.eval(source);
+    expect(win.pixflowDesignBridgeStatus.state).not.toBe('connected');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(win.pixflowDesignBridgeStatus).toMatchObject({ state: 'revoked', running: false, connectionRoute: '' });
+    expect(JSON.parse(win.localStorage.getItem(cache)).state).toBe('revoked');
+    win.eval(source);
+    expect(win.pixflowDesignBridgeStatus.state).toBe('revoked');
+  } finally { dom.window.close(); }
+});

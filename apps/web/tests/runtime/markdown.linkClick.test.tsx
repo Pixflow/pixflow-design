@@ -7,6 +7,13 @@ import { renderMarkdown } from '../../src/runtime/markdown';
 describe('renderMarkdown — onLinkClick option', () => {
   afterEach(() => cleanup());
 
+  it('renders unknown protocols as plain labels and retains contact and workspace links', () => {
+    const view = render(<div>{renderMarkdown('[External app](unknown-protocol:item) [Email](mailto:team@example.com) [Note](notes.md)')}</div>);
+    expect(view.queryByRole('link', {name: 'External app'})).toBeNull();
+    expect(view.getByText('External app')).toBeTruthy();
+    expect(view.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(['mailto:team@example.com', 'notes.md']);
+  });
+
   it('parses angle-wrapped file paths containing spaces without exposing the path as prose', () => {
     const onLinkClick=vi.fn(event => event);
     const path='C:/Users/chris/Pixflow Design Bridge/checklist.md';

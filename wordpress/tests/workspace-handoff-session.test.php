@@ -15,7 +15,7 @@ namespace PixflowDesign\WordPress\Admin {
     }
 }
 namespace PixflowDesign\WordPress\Modules {
-    final class FeatureContributions { public static function available(string $feature): bool { return true; } }
+    final class FeatureContributions { public static function all(): array { return []; } public static function available(string $feature): bool { return true; } }
     final class ImageGenerationAccess { public static function available(): bool { return true; } }
     final class BuilderIntegrations {
         public static function active(string $builder): bool { return false; }
@@ -28,6 +28,7 @@ namespace {
     final class WP_Error { public function __construct(public string $code, public string $message, public array $data = []) {} }
     final class WP_REST_Request {
         public function __construct(private array $body = [], private string $authorization = '') {}
+        public function get_route(): string { return '/pixflow-design/v1/wp-admin/direct/tools'; }
         public function get_json_params(): array { return $this->body; }
         public function get_body(): string { return json_encode($this->body, JSON_THROW_ON_ERROR); }
         public function get_header(string $name): string { return $this->authorization; }
@@ -38,6 +39,9 @@ namespace {
     function apply_filters($name,$value) { return $GLOBALS['run_guidance'] ?? $value; }
     function get_current_user_id(): int { return 1; }
     function get_current_blog_id(): int { return 1; }
+    function sanitize_text_field(string $v): string { return strip_tags($v); }
+    function get_bloginfo(string $setting): string { return 'Example'; }
+    function get_user_meta(int $id, string $key, bool $single) { return true; }
     function wp_set_current_user(int $id): void {}
     function current_user_can(string $cap): bool { return true; }
     function update_user_meta(int $id, string $key, mixed $value): void { $GLOBALS['settings_writes'] = ($GLOBALS['settings_writes'] ?? 0) + 1; }

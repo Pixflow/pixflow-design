@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PixflowDesign\WordPress\Admin\Gutenberg;
 
+use PixflowDesign\WordPress\Admin\WpAdminSurfacePolicy;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -23,7 +25,7 @@ final class GutenbergDocumentRepository
     {
         $post = $post_id > 0 ? get_post($post_id) : null;
         if (!$post instanceof \WP_Post) return $this->error('gutenberg_post_not_found', 'The target post was not found.', 404);
-        if (!current_user_can('read_post', $post_id)) return $this->error('gutenberg_target_forbidden', 'The current user cannot read the target post.', 403);
+        if (!WpAdminSurfacePolicy::can_read_post_content($post)) return $this->error('gutenberg_target_forbidden', 'The current user cannot read the target post.', 403);
         if ($this->builder_owned($post)) return $this->error('gutenberg_builder_owned_target', 'Builder-managed content requires its dedicated capability.', 422);
         $supports_editor = post_type_supports($post->post_type, 'editor');
         $uses_block_editor = $supports_editor;
@@ -46,11 +48,11 @@ final class GutenbergDocumentRepository
     /** @param array<string,mixed> $arguments @param array<string,mixed> $binding @return array<string, mixed>|\WP_Error */
     public function read(int $post_id, array $arguments = [], array $binding = []): array|\WP_Error
     {
-        if (is_string($arguments['snapshotId'] ?? null) && (string) $arguments['snapshotId'] !== '') {
-            return $this->snapshots->chunk((string) $arguments['snapshotId'], (int) ($arguments['cursor'] ?? 0), $post_id, $binding, $this->fingerprint($post_id));
-        }
         $status = $this->target_status($post_id);
         if ($status instanceof \WP_Error) return $status;
+        if (is_string($arguments['snapshotId'] ?? null) && (string) $arguments['snapshotId'] !== '') {
+            return $this->snapshots->chunk((string) $arguments['snapshotId'], (int) ($arguments['cursor'] ?? 0), $post_id, $binding, $status['fingerprint']);
+        }
         if (empty($status['supportsEditor']) || empty($status['usesBlockEditor'])) return $this->error('gutenberg_editor_unavailable', 'The target does not use the WordPress Block Editor.', 422);
         $post = get_post($post_id);
         if (!$post instanceof \WP_Post) return $this->error('gutenberg_post_not_found', 'The target post was not found.', 404);

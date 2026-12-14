@@ -54,6 +54,9 @@ test('independently bundled hosts share React hooks, context, Motion and validat
     assert.equal(page.window.host.motion, page.window.contribution.motion);
     assert.equal(page.window.host.MotionConfig, page.window.contribution.MotionConfig);
     assert.equal(page.window.host.z, page.window.contribution.z);
+    const { z } = page.window.contribution;
+    assert.equal(z.record(z.string()).parse({ en: 'Hello' }).en, 'Hello');
+    assert.equal(z.record(z.string(), z.number()).parse({ size: 2 }).size, 2);
     page.window.eval(`
       globalThis.renderRoot = host.createRoot(document.getElementById('root'));
       host.flushSync(() => renderRoot.render(host.React.createElement(host.Context.Provider, { value: 'shared:' }, host.React.createElement(contribution.Child))));
