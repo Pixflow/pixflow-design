@@ -19,6 +19,7 @@ class WP_Query {
     }
 }
 $wpdb = new class {
+    public string $last_error = '';
     public string $posts = 'wp_posts';
     public function get_col($query) { return ['audio/mpeg', 'application/pdf']; }
     public function get_var($query) { ++$GLOBALS['high_reads']; return $GLOBALS['max_id']; }
@@ -87,6 +88,10 @@ $second = $service->list(['cursor'=>$first['nextCursor'], 'perPage'=>2]);
 verify(array_column(array_merge($first['items'], $second['items']), 'attachmentId') === [999999, 999997, 999995, 999993], 'Dense windows cannot skip or repeat authorized rows between pages.');
 $legacy = $service->list(['page'=>2, 'perPage'=>2]);
 verify(array_column($legacy['items'], 'attachmentId') === [999997], 'Legacy numbered pages retain bounded forward progress.');
+$wpdb->last_error = 'Inventory temporarily unavailable';
+$failed_scan = $service->list(['cursor' => 0]);
+verify($failed_scan instanceof WP_Error && $failed_scan->data['status'] === 503, 'An inventory read failure must not look like an empty library.');
+$wpdb->last_error = '';
 $max_id = 17; $admin = true;
 $site_inventory = $service->list();
 verify($site_inventory['total'] === 2 && count($site_inventory['items']) === 1, 'The site administrator retains site-level totals and per-object body checks.');

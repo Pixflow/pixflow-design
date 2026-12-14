@@ -22,25 +22,29 @@ require __DIR__ . '/../src/Od/RegistryService.php';
 $reflection = new ReflectionClass(\PixflowDesign\WordPress\Od\RegistryService::class);
 $registry = $reflection->newInstanceWithoutConstructor();
 $root = dirname(__DIR__, 2);
-$list = $reflection->getMethod('skill_summaries')->invoke($registry, [$root . '/skills'], 'prototype');
+// Saved template IDs and rendering recipes still need scanner coverage even
+// when the Free checkout ships no examples. Include both real and fixture roots.
+$template_roots = [$root . '/design-templates', __DIR__ . '/fixtures/catalogue/templates'];
+$skill_roots = [$root . '/skills', __DIR__ . '/fixtures/catalogue/skills'];
+$list = $reflection->getMethod('skill_summaries')->invoke($registry, $skill_roots, 'prototype');
 check(!in_array('imagegen', array_column($list, 'id'), true), 'Real scanner removes stub');
 check(!in_array('brandkit', array_column($list, 'id'), true), 'Free scanner does not need private branding sources');
 check(in_array('agent-browser', array_column($list, 'id'), true), 'Real scanner retains essential browser guidance');
-$detail = $reflection->getMethod('skill_detail')->invoke($registry, [$root . '/skills'], 'imagegen', 'prototype');
+$detail = $reflection->getMethod('skill_detail')->invoke($registry, $skill_roots, 'imagegen', 'prototype');
 check($detail === null, 'Retired placeholder cannot be executed from a saved reference');
-$templates = $reflection->getMethod('skill_summaries')->invoke($registry, [$root . '/design-templates'], 'template');
+$templates = $reflection->getMethod('skill_summaries')->invoke($registry, $template_roots, 'template');
 check(in_array('pricing-page', array_column($templates, 'id'), true), 'Real scanner retains web template');
 check(!in_array('clinical-case-report', array_column($templates, 'id'), true), 'Real scanner hides unrelated template');
-$detail = $reflection->getMethod('skill_detail')->invoke($registry, [$root . '/design-templates'], 'clinical-case-report', 'template');
+$detail = $reflection->getMethod('skill_detail')->invoke($registry, $template_roots, 'clinical-case-report', 'template');
 check(is_array($detail), 'Saved template detail remains resolvable');
-$recipes = $reflection->getMethod('skill_summaries')->invoke($registry, [$root . '/skills'], 'template', true);
-check(count($recipes) > 0, 'Rendering recipes remain discoverable as templates');
+$recipes = $reflection->getMethod('skill_summaries')->invoke($registry, $skill_roots, 'template', true);
+check(in_array('article-magazine', array_column($recipes, 'id'), true), 'Rendering recipes remain discoverable as templates');
 foreach ($recipes as $recipe) {
     check(!in_array($recipe['id'], array_column($list, 'id'), true), 'Rendering recipe not duplicated in functional skills');
-    $detail = $reflection->getMethod('skill_detail')->invoke($registry, [$root . '/skills'], $recipe['id'], 'template', true);
+    $detail = $reflection->getMethod('skill_detail')->invoke($registry, $skill_roots, $recipe['id'], 'template', true);
     check(!empty($detail['body']), 'Relocated recipe detail resolves');
 }
-check($reflection->getMethod('skill_detail')->invoke($registry, [$root . '/skills'], 'imagegen', 'template', true) === null, 'Template fallback does not advertise retired stubs');
+check($reflection->getMethod('skill_detail')->invoke($registry, $skill_roots, 'imagegen', 'template', true) === null, 'Template fallback does not advertise retired stubs');
 echo "catalogue-curation: passed\n";
 check(CatalogueCuration::pluginDestination('example-orbis-nft') === 'bricks', 'Web reference has a native Bricks destination');
 check(CatalogueCuration::pluginDestination('image-template-anime-martial-arts-battle-illustration') === 'media', 'Image recipe has a media destination');

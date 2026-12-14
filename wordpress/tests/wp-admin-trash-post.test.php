@@ -19,6 +19,7 @@ final class WP_Post
     public string $post_name = 'test-page';
     public string $post_content = '<!-- wp:image {"id":17} --><figure><img class="wp-image-17" /></figure><!-- /wp:image -->';
     public string $post_excerpt = '';
+    public string $post_date_gmt = '2026-08-29 00:00:00';
     public string $post_modified_gmt = '2026-08-30 00:00:00';
     public int $post_author = 2;
     public int $post_parent = 0;
