@@ -53,6 +53,46 @@ async function createWorkspaceFixture(workspaceRoot: string): Promise<void> {
 }
 
 describe("prepareResourceTree", () => {
+  it("distinguishes an absent, staged or changed native host when reusing the Windows cache", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pixflow-win-native-cache-"));
+    const workspaceRoot = join(root, "workspace");
+    const resourceRoot = join(root, "materialized", "open-design");
+    const payload = join(root, "native");
+    const cache = new ToolPackCache(join(root, "cache"));
+    const previous = process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR;
+    const prepare = () => prepareResourceTree(
+      { workspaceRoot } as ToolPackConfig, { resourceRoot } as WinPaths, cache, { materialize: true },
+    );
+    const host = join(resourceRoot, "native-transport", "host.mjs");
+    try {
+      await createWorkspaceFixture(workspaceRoot);
+      await mkdir(payload);
+      await writeFile(join(payload, "config.json"), JSON.stringify({
+        hostName: "dev.pixflow.bridge", extensionOrigin: "chrome-extension://" + "a".repeat(32) + "/",
+        bridge: "http://127.0.0.1:7456", sites: [], discoverPairedSite: true,
+      }));
+      await writeFile(join(payload, "install.mjs"), "install");
+      await writeFile(join(payload, "host.mjs"), "first");
+      delete process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR;
+      const plain = await prepare();
+      await expect(access(host)).rejects.toThrow();
+      process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR = payload;
+      const staged = await prepare();
+      expect(staged.key).not.toBe(plain.key);
+      await expect(readFile(host, "utf8")).resolves.toBe("first");
+      await writeFile(join(payload, "host.mjs"), "second");
+      expect((await prepare()).key).not.toBe(staged.key);
+      await expect(readFile(host, "utf8")).resolves.toBe("second");
+      delete process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR;
+      expect((await prepare()).key).toBe(plain.key);
+      await expect(access(host)).rejects.toThrow();
+    } finally {
+      if (previous === undefined) delete process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR;
+      else process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR = previous;
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("invalidates the Windows resource cache when essential guidance changes", async () => {
     const root = await mkdtemp(join(tmpdir(), "pixflow-win-guidance-"));
     const workspaceRoot = join(root, "workspace");

@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { hashJson, hashPath, ToolPackCache } from "../cache.js";
+import { NATIVE_TRANSPORT_FILES } from "../native-transport.js";
 import type { ToolPackConfig } from "../config.js";
 import { BUNDLED_RESOURCE_TREES, copyBundledResourceTrees, winResources } from "../resources.js";
 import {
@@ -15,7 +16,7 @@ import {
 import type { WinPaths, ResourceTreeCacheMetadata } from "./types.js";
 import { PRODUCT_BRIDGE_TRAY_MODE } from "./constants.js";
 
-const RESOURCE_TREE_CACHE_SCHEMA_VERSION = 8;
+const RESOURCE_TREE_CACHE_SCHEMA_VERSION = 9;
 const updaterSource = "tools/pack/resources/windows-bridge-updater/UpdaterWindow.cs";
 const bridgeNodeVersion = "24.22.3";
 const bridgeNodeFiles = [
@@ -39,7 +40,16 @@ async function createResourceTreeCacheKey(config: ToolPackConfig): Promise<strin
     velaCliBin == null
       ? null
       : await resolveOptionalVelaCliOpenCodeCompanionTree(velaCliBin);
+  // A build with extension support must never share an entry with a
+  // host-free build, or reuse an older host from the same staging path.
+  const nativeRoot = process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR;
   return hashJson({
+    nativeTransport: nativeRoot
+      ? await Promise.all(NATIVE_TRANSPORT_FILES.map(async file => ({
+          file,
+          sha256: createHash("sha256").update(await readFile(join(nativeRoot, file))).digest("hex"),
+        })))
+      : null,
     bundledResources: await Promise.all(BUNDLED_RESOURCE_TREES.map(async entry => ({
       from: entry.from,
       to: entry.to,

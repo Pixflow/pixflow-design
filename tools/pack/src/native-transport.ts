@@ -1,6 +1,8 @@
 import { readFile, mkdir, copyFile, lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+export const NATIVE_TRANSPORT_FILES = ['host.mjs', 'install.mjs', 'config.json'] as const;
+
 /** Only an explicitly staged payload may enter a candidate. Never discover dev configuration. */
 export async function stageNativeTransport(resourceRoot: string, payload = process.env.PIXFLOW_DESIGN_NATIVE_PAYLOAD_DIR) {
   if (!payload) {
@@ -25,7 +27,7 @@ export async function stageNativeTransport(resourceRoot: string, payload = proce
     const url = new URL(site);
     return url.origin !== site || !(url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1'));
   })) throw Error('Native payload requires explicit approved origins');
-  const files = ['host.mjs', 'install.mjs', 'config.json'];
+  const files = NATIVE_TRANSPORT_FILES;
   // Read all required files before creating incomplete installer output.
   await Promise.all(files.map(file => readFile(join(source, file))));
   const target = join(resourceRoot, 'native-transport');
