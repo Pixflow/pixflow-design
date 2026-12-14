@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { createServer, request, type Server } from 'node:http';
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -64,6 +64,17 @@ it('binds native enrollment to the exact installation and keeps browser calls on
   }
 });
 
+it('binds a browser site directory to the full WordPress home address', () => {
+  const siteOrigin = 'https://site.test';
+  const siteUrl = siteOrigin + '/wordpress';
+  const site = { siteUrl, siteOrigin, siteKey: createHash('sha256').update(siteUrl).digest('hex') };
+  expect(matchesBrowserSite(site, siteOrigin)).toBe(true);
+  expect(matchesBrowserSite({ ...site, siteUrl: siteUrl + '/' }, siteOrigin)).toBe(true);
+  expect(matchesBrowserSite({ ...site, siteUrl: siteOrigin + '/other' }, siteOrigin)).toBe(false);
+  expect(matchesBrowserSite({ ...site, siteOrigin: 'https://other.test' }, 'https://other.test')).toBe(false);
+  expect(matchesBrowserSite({ ...site, siteKey: 'some-directory' }, siteOrigin)).toBe(false);
+});
+
 it('rejects rebinding hosts before proxying, switching or preflight while retaining loopback clients', async () => {
   const switchSite = vi.fn(async () => ({}));
   const gateway = await startGateway({ version: 'test', getState: () => 'running', getDaemonUrl: () => null, getWebUrl: () => null, switchSite });
@@ -115,7 +126,8 @@ it('keeps a verified connection directory live while its caller sleeps, without 
   let sleeping = false;
   let valid = true;
   let otherState: 'ready' | 'working' = 'ready';
-  const proof = createServer((_req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ valid })); });
+  const proof = createServer((req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ valid,
+    browserAdminUntil: req.headers['x-pixflow-browser-access'] === 'fixture-user-proof' ? Math.floor(Date.now() / 1000) + 100 : 0 })); });
   servers.push(proof);
   await new Promise<void>(resolve => proof.listen(0, '127.0.0.1', resolve));
   const upstream = `http://127.0.0.1:${(proof.address() as import('node:net').AddressInfo).port}`;
@@ -131,7 +143,7 @@ it('keeps a verified connection directory live while its caller sleeps, without 
       { key: 'two', label: 'Two', url: 'https://two.test', state: otherState, lastUsedAt: 1 },
     ] }),
   });
-  const headers = { Origin: site.origin, 'X-Pixflow-Site-Key': site.key };
+  const headers = { Origin: site.origin, 'X-Pixflow-Site-Key': site.key, 'X-Pixflow-Browser-Access': 'fixture-user-proof' };
   const list = async () => (await (await fetch(`${gateway}/api/pixflow/sites`, { headers })).json()).sites;
   expect(await list()).toHaveLength(2);
   sleeping = true; otherState = 'working';
@@ -257,8 +269,8 @@ describe('Pixflow bridge HTTP gateway', () => {
   });
 
   it('routes overlapping site requests independently without changing their selected runtime', async () => {
-    const a = await listenJsonServer({ ok: true, site: { key: 'site-a' }, answer: 'a' });
-    const b = await listenJsonServer({ ok: true, site: { key: 'site-b' }, answer: 'b' });
+    const a = await listenJsonServer({ ok: true, site: { key: 'site-a', origin: 'https://site-a.test' }, answer: 'a' });
+    const b = await listenJsonServer({ ok: true, site: { key: 'site-b', origin: 'https://site-b.test' }, answer: 'b' });
     const targets = { 'site-a': a, 'site-b': b };
     const baseUrl = await startGateway({
       version: 'test', getState: () => 'running', getDaemonUrl: () => a, getWebUrl: () => a,
@@ -302,7 +314,10 @@ describe('Pixflow bridge HTTP gateway', () => {
     const siteOptions = { getState: () => 'running' as const, getDaemonUrl: () => workerUrl, getWebUrl: () => null, getSite: () => site };
     const base = await startGateway({ ...siteOptions, version: 'test', resolveSite: () => siteOptions });
     const read = () => fetch(base + '/api/health', { headers: { Origin: site.origin, 'X-Pixflow-Site-Key': site.key } }).then(r => r.json());
-    expect(await read()).toMatchObject({ ok: true, site });
+    const status = await read();
+    expect(status).toMatchObject({ ok: true, site: { key: site.key, url: site.url, origin: site.origin, label: site.label } });
+    expect(status.site).not.toHaveProperty('dataDir');
+    expect(status.site).not.toHaveProperty('syncRoot');
     worker.closeAllConnections();
     await new Promise<void>(resolve => worker.close(() => resolve()));
     expect(await read()).toMatchObject({ ok: false });

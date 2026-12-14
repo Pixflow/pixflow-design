@@ -20,7 +20,7 @@ final class ProjectVersionRepository
             ? max(1, (int) $input['version_number'])
             : $this->next_version_number($project_id);
 
-        $wpdb->insert(Table::name(Table::PROJECT_VERSIONS), [
+        $inserted = $wpdb->insert(Table::name(Table::PROJECT_VERSIONS), [
             'project_id' => $project_id,
             'version_number' => $version_number,
             'created_by' => isset($input['created_by']) ? max(0, (int) $input['created_by']) : get_current_user_id(),
@@ -36,7 +36,7 @@ final class ProjectVersionRepository
             '%d', '%d', '%d', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s',
         ]);
 
-        return $this->find((int) $wpdb->insert_id) ?? [];
+        return $inserted ? ($this->find((int) $wpdb->insert_id) ?? []) : [];
     }
 
     public function find(int $id): ?array

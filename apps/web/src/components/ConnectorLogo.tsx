@@ -5,6 +5,8 @@ import {
 } from 'react';
 import type { ConnectorDetail } from '@open-design/contracts';
 import { toPixflowRuntimeUrl } from '../pixflow/bridge-url';
+import { getPixflowWordPressConfig } from '../pixflow/wordpress-context';
+import { fetchWithBridgeAccess } from '../pixflow/browser-access';
 
 const COMPOSIO_LOGO_SLUG_OVERRIDES: Record<string, string> = {
   google_drive: 'googledrive',
@@ -113,7 +115,26 @@ export function ConnectorLogo({
   /** `sm` for compact rows/cards, `lg` for the detail drawer mark. */
   size?: 'sm' | 'lg';
 }) {
-  const url = composioLogoUrl(connector, theme);
+  const source = composioLogoUrl(connector, theme);
+  const bridge = getPixflowWordPressConfig()?.bridgeBaseUrl;
+  const remote = Boolean(source && bridge && new URL(source, window.location.href).origin === new URL(bridge).origin);
+  const [loaded, setLoaded] = useState<{ source: string; url: string } | null>(null);
+  useEffect(() => {
+    if (!source || !remote) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    const transport = window.__PIXFLOW_DESIGN_NATIVE_FETCH__ ?? window.fetch.bind(window);
+    void fetchWithBridgeAccess(transport, getPixflowWordPressConfig(), source, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/')) return;
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setLoaded({ source, url: objectUrl });
+      }).catch(() => { /* Keep the connector's initials when the logo is unavailable. */ });
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [source, remote]);
+  const url = remote ? (loaded?.source === source ? loaded?.url ?? null : null) : source;
   const imageRef = useRef<HTMLImageElement | null>(null);
   const [state, setState] = useState<'pending' | 'loaded' | 'error'>(
     url ? 'pending' : 'error',

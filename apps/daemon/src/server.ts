@@ -3673,7 +3673,7 @@ function requireLocalDaemonRequest(req, res, next) {
     res.setHeader('Access-Control-Allow-Origin', validation.origin);
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Pixflow-Audio-Session, X-Pixflow-Mcp-Session, X-Pixflow-Workspace-Session, X-OD-Tool-Token, X-OD-Desktop-Import-Token, X-Pixflow-Site-Key');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Pixflow-Audio-Session, X-Pixflow-Mcp-Session, X-Pixflow-Workspace-Session, X-OD-Tool-Token, X-OD-Desktop-Import-Token, X-Pixflow-Site-Key, X-Pixflow-Browser-Access, Last-Event-ID');
   res.setHeader('Access-Control-Max-Age', '600');
   if (req.headers['access-control-request-private-network'] === 'true') {
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
@@ -4584,7 +4584,14 @@ export function createSseResponse(
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const canWrite = () => !res.destroyed && !res.writableEnded;
+  // A browser subscription must renew the same signed grant as an ordinary read.
+  const expiresAt = res.locals?.pixflowBrowserReadExpiresAt;
+  const isOpen = () => !res.destroyed && !res.writableEnded;
+  const canWrite = () => isOpen() && (expiresAt === undefined || Date.now() < expiresAt);
+  const expiryTimer = expiresAt === undefined ? undefined : setTimeout(() => {
+    if (isOpen()) res.end();
+  }, Math.max(0, expiresAt - Date.now()));
+  expiryTimer?.unref?.();
   const writeKeepAlive = () => {
     if (canWrite()) {
       res.write(': keepalive\n\n');
@@ -4600,6 +4607,7 @@ export function createSseResponse(
   }
 
   const cleanup = () => {
+    clearTimeout(expiryTimer);
     if (heartbeat) {
       clearInterval(heartbeat);
       heartbeat = null;
@@ -4626,7 +4634,7 @@ export function createSseResponse(
     cleanup,
     end() {
       cleanup();
-      if (canWrite()) {
+      if (isOpen()) {
         res.end();
       }
     },
@@ -5285,6 +5293,12 @@ export async function startServer({
 
   const app = express();
   installRouteRegistrationGuard(app);
+  const centralEntitlements = centralEntitlementsEnabled() ? createCentralEntitlementGate(
+    RUNTIME_DATA_DIR, process.env.PIXFLOW_DESIGN_ENTITLEMENT_PAIRING_FILE ?? '',
+    () => Math.floor(Date.now() / 1000), () => pixflowBridgeSiteInfo()?.url ?? '',
+  ) : null;
+  const wordpressBridge = process.env.PIXFLOW_DESIGN_RUNTIME_CONTROL_TOKEN || process.env.PIXFLOW_DESIGN_BRIDGE_CLI || process.env.PIXFLOW_DESIGN_SITE_KEY;
+  if (centralEntitlements && wordpressBridge) app.use(centralEntitlements.browserAdmission);
   // Normalised PNG pixels travel as base64 JSON on this route only.
   app.post('/api/pixflow/upscaler/run', requireLocalDaemonRequest, express.json({ limit: '24mb' }));
   app.use(express.json({ limit: '4mb' }));
@@ -5297,13 +5311,11 @@ export async function startServer({
   });
   // Register before conversion/generation routes as well as general API routes.
   let customSkillsAllowed = () => !centralEntitlementsEnabled();
-  if (centralEntitlementsEnabled()) {
-    const centralEntitlements = createCentralEntitlementGate(
-      RUNTIME_DATA_DIR, process.env.PIXFLOW_DESIGN_ENTITLEMENT_PAIRING_FILE ?? '',
-      () => Math.floor(Date.now() / 1000), () => pixflowBridgeSiteInfo()?.url ?? '',
-    );
+  let projectSyncSiteUrl = () => pixflowBridgeSiteInfo()?.url ?? '';
+  if (centralEntitlements) {
     centralEntitlements.registerRoutes(app);
     customSkillsAllowed = () => centralEntitlements.allowsFeature('custom-skills');
+    projectSyncSiteUrl = centralEntitlements.pairedWordPressUrl;
     app.use('/api', centralEntitlements.middleware);
     centralEntitlements.startRefresh();
   }
@@ -7016,7 +7028,7 @@ export async function startServer({
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Origin', String(origin));
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Pixflow-Audio-Session, X-Pixflow-Mcp-Session, X-Pixflow-Workspace-Session, X-OD-Tool-Token, X-OD-Desktop-Import-Token, X-Pixflow-Site-Key');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Pixflow-Audio-Session, X-Pixflow-Mcp-Session, X-Pixflow-Workspace-Session, X-OD-Tool-Token, X-OD-Desktop-Import-Token, X-Pixflow-Site-Key, X-Pixflow-Browser-Access, Last-Event-ID');
     res.setHeader('Access-Control-Max-Age', '600');
     if (req.headers['access-control-request-private-network'] === 'true') {
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
@@ -7038,13 +7050,13 @@ export async function startServer({
     next();
   });
 
-  app.get('/api/pixflow/site-context', async (_req, res) => {
+  app.get('/api/pixflow/site-context', async (req, res) => {
     // Pixflow-owned: this site status endpoint sits before the license gate
     // because the bridge must identify the active WordPress site before a
     // site-specific entitlement can be loaded.
     res.json({
       ok: true,
-      site: pixflowBridgeSiteInfo(),
+      site: publicSiteStatus(req),
     });
   });
 
@@ -10051,7 +10063,7 @@ export async function startServer({
         ok: true,
         status: 'claimed',
         alreadyRunning: true,
-        site: persistedSite,
+        site: req.get('origin') ? publicSiteStatus(req) : persistedSite,
         instanceId: pixflowBridgeInstanceId,
       });
       return;
@@ -10065,7 +10077,7 @@ export async function startServer({
       res.json({
         ok: true,
         status: 'claimed',
-        site: persistedSite,
+        site: req.get('origin') ? publicSiteStatus(req) : persistedSite,
         instanceId: pixflowBridgeInstanceId,
       });
       return;
@@ -10147,7 +10159,15 @@ export async function startServer({
     };
   }
 
-  app.get('/api/health', async (_req, res) => {
+  function publicSiteStatus(req: express.Request) {
+    const site = pixflowBridgeSiteInfo();
+    if (!req.get('origin') && !req.get('sec-fetch-site')) return site;
+    if (!site || req.get('origin') !== site.origin) return null;
+    const { key, origin, url, label } = site;
+    return { key, origin, url, label };
+  }
+
+  app.get('/api/health', async (req, res) => {
     const versionInfo = pixflowBridgeVersionInfo(await readCurrentAppVersionInfo());
     res.json({
       ok: true,
@@ -10155,14 +10175,14 @@ export async function startServer({
       runtimeVersion: versionInfo.runtimeVersion,
       product: versionInfo.product,
       instanceId: pixflowBridgeInstanceId,
-      site: pixflowBridgeSiteInfo(),
+      site: publicSiteStatus(req),
     });
   });
 
-  app.get('/api/pixflow/site-context', async (_req, res) => {
+  app.get('/api/pixflow/site-context', async (req, res) => {
     res.json({
       ok: true,
-      site: pixflowBridgeSiteInfo(),
+      site: publicSiteStatus(req),
     });
   });
 
@@ -10349,24 +10369,15 @@ export async function startServer({
   // newly-recorded event as 'event: plugin' with the same shape.
   // Optional ?since=<id> trims the backlog.
   app.get('/api/plugins/events', async (req, res) => {
-    const since = Number(typeof req.query.since === 'string' ? req.query.since : 0);
+    const since = Number(req.get('Last-Event-ID') || req.query.since || 0);
     const { pluginEventSnapshot, subscribePluginEvents } = await import('./plugins/events.js');
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    // Emit the backlog so a tail consumer doesn't miss installs
-    // that happened just before they connected.
+    const sse = createSseResponse(res, { keepAliveIntervalMs: 0 });
     const backlog = pluginEventSnapshot(Number.isFinite(since) && since > 0 ? since : 0);
-    for (const ev of backlog) {
-      res.write(`event: backlog\ndata: ${JSON.stringify(ev)}\n\n`);
-    }
-
+    for (const ev of backlog) sse.send('backlog', ev, ev.id);
     const unsubscribe = subscribePluginEvents((ev) => {
-      res.write(`event: plugin\ndata: ${JSON.stringify(ev)}\n\n`);
+      sse.send('plugin', ev, ev.id);
     });
-    req.on('close', () => { unsubscribe(); });
+    res.once('close', unsubscribe);
   });
 
   // Plan §3.LL1 — `od daemon db verify`. Runs SQLite
@@ -11021,7 +11032,7 @@ export async function startServer({
   });
   // Pixflow-owned: expose local project sync state to the bridge-hosted app
   // without changing OD's normal project/chat endpoints.
-  registerPixflowProjectSyncRoutes(app);
+  registerPixflowProjectSyncRoutes(app, projectSyncSiteUrl);
   registerPixflowVisualCaptureRoutes(app, requireLocalDaemonRequest, { dataDir: RUNTIME_DATA_DIR });
   registerTerminalRoutes(app, {
     db,

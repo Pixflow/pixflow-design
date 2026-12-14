@@ -74,6 +74,8 @@ final class Plugin
     public function register(): void
     {
         \PixflowDesign\WordPress\Http\SavedPreviewAccess::register();
+        // All writers (including add-ons and first-time option creation) share this boundary.
+        add_filter('sanitize_option_pixflow_design_app_config', [new \PixflowDesign\WordPress\Providers\ProviderSettingsRepository(), 'public_app_config']);
         // Separately packaged add-ons register after all plugin files load.
         // Bundled integrations stay in place until their extraction is verified.
         (new \PixflowDesign\WordPress\Modules\ModuleHost())->register();

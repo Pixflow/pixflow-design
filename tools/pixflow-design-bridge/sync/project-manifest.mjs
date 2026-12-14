@@ -33,6 +33,7 @@ export async function inferProjectTitle(projectPath) {
 
 async function readJson(filePath) {
   try {
+    if (!(await fs.lstat(filePath)).isFile()) return null;
     return JSON.parse(await fs.readFile(filePath, 'utf8'));
   } catch {
     return null;

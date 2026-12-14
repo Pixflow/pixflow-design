@@ -10,6 +10,8 @@ import { translationsShortcutLabel } from './feature-runtime';
 import { watchTranslationUpdates } from './translation-update-status';
 import { WpAdminOnboardingHost } from './WpAdminOnboardingHost';
 import { persistPixflowWordPressConfig } from './wordpress-context';
+import { fetchWithBridgeAccess } from './browser-access';
+import { bridgeEventSource } from './bridge-event-source';
 import { applyAppearanceToDocument } from '../state/appearance';
 import { createPixflowSharedAppConfigNotification } from './shared-app-config-notification';
 import '../index.css';
@@ -235,7 +237,8 @@ function installWordPressBridge(config: PixflowDesignWordPressConfig): void {
   persistPixflowWordPressConfig(config);
   window.dispatchEvent(new CustomEvent('pixflow-design:wordpress-runtime-ready', { detail: config }));
 
-  const nativeFetch = window.fetch.bind(window);
+  const browserFetch = window.fetch.bind(window);
+  const nativeFetch: typeof fetch = (input, init) => fetchWithBridgeAccess(browserFetch, config, input, init);
   window.__PIXFLOW_DESIGN_NATIVE_FETCH__ = nativeFetch;
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     let nextInput: RequestInfo | URL = input;
@@ -298,9 +301,14 @@ function installWordPressBridge(config: PixflowDesignWordPressConfig): void {
         mapped += `${mapped.includes('?') ? '&' : '?'}_wpnonce=${encodeURIComponent(config.restNonce)}`;
       }
 
+      if (config.bridgeBaseUrl && new URL(mapped, location.href).origin === new URL(config.bridgeBaseUrl).origin) {
+        return bridgeEventSource(mapped, nativeFetch);
+      }
+
       return new NativeEventSource(mapped, eventSourceInitDict);
     } as unknown) as typeof EventSource;
     window.EventSource.prototype = NativeEventSource.prototype;
+    Object.setPrototypeOf(window.EventSource, NativeEventSource);
   }
 }
 

@@ -71,9 +71,25 @@ export async function handleOdRequest(
   fetchImpl: typeof fetch = fetch,
   retryOptions: OdProxyRetryOptions = {},
 ): Promise<Response> {
+  const incoming = new URL(request.url);
+  if (incoming.protocol !== 'od:' || incoming.host !== 'app' || incoming.username || incoming.password) {
+    return new Response('Invalid application authority.', { status: 403 });
+  }
   const target = toWebRuntimeUrl(webRuntimeUrl, request.url);
   try {
-    return await fetchOdTargetWithTransientRetry(request, target, fetchImpl, retryOptions);
+    const response = await fetchOdTargetWithTransientRetry(request, target, fetchImpl, retryOptions);
+    const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    const preview = /^\/(?:artifacts|frames)\//u.test(incoming.pathname)
+      || /^\/api\/(?:projects\/[^/]+\/(?:raw|preview)\/|(?:plugins|design-systems|skills|live-artifacts)\/[^/]+\/(?:example|preview|asset)(?:\/|$))/u.test(incoming.pathname);
+    if (preview && ['text/html', 'application/xhtml+xml', 'image/svg+xml'].includes(type ?? '')) {
+      // A generated document can also open in its own window outside an iframe.
+      // Preserve its scripts, graphics and downloads while isolating its origin
+      // from the main renderer and its authenticated native host functions.
+      const headers = new Headers(response.headers);
+      headers.append('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-modals allow-downloads');
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    }
+    return response;
   } catch (error) {
     return buildProxyErrorResponse(error, target);
   }

@@ -85,6 +85,7 @@ final class ProviderSettingsRepository
 
     public function merge_into_app_config(array $config, ?int $user_id = null): array
     {
+        $config = $this->public_app_config($config);
         $settings = $this->get($user_id);
         if ($settings === []) {
             return $config;
@@ -93,6 +94,39 @@ final class ProviderSettingsRepository
         unset($settings['agentId'], $settings['agentModels'], $settings['agentCliEnv']);
 
         return array_replace_recursive($config, $settings);
+    }
+
+    /** Project shared configuration onto the fields that may leave the user's browser or Bridge. */
+    public function public_app_config(mixed $config): array
+    {
+        if (!is_array($config)) return [];
+        unset($config['apiKey'], $config['agentCliEnv'], $config['providerSettings'],
+            $config['wordpress'], $config['bridge'], $config['capabilities']);
+        foreach (['apiProtocolConfigs', 'mediaProviders'] as $key) {
+            if (array_key_exists($key, $config)) {
+                $value = $this->sanitize([$key => $config[$key]]);
+                $config[$key] = $value[$key] ?? [];
+            }
+        }
+        if (array_key_exists('composio', $config)) {
+            $config['composio'] = $this->credential_marker(is_array($config['composio']) ? $config['composio'] : []);
+        }
+        return $config;
+    }
+
+    private function credential_marker(array $entry): array
+    {
+        $key = is_string($entry['apiKey'] ?? null) ? trim($entry['apiKey']) : '';
+        $tail = is_string($entry['apiKeyTail'] ?? null) ? sanitize_text_field($entry['apiKeyTail']) : '';
+        $marker = [];
+        if ($key !== '' || !empty($entry['apiKeyConfigured'])) {
+            $marker['apiKeyConfigured'] = true;
+        }
+        if ($key !== '') {
+            $tail = strlen($key) > 4 ? substr($key, -4) : '';
+        }
+        if ($tail !== '') $marker['apiKeyTail'] = substr($tail, -4);
+        return $marker;
     }
 
     public function sanitize(array $settings): array
@@ -183,17 +217,7 @@ final class ProviderSettingsRepository
             if (array_key_exists('enabled', $provider)) {
                 $entry['enabled'] = (bool) $provider['enabled'];
             }
-            $api_key = is_scalar($provider['apiKey'] ?? null) ? trim((string) $provider['apiKey']) : '';
-            $tail = is_scalar($provider['apiKeyTail'] ?? null) ? sanitize_text_field((string) $provider['apiKeyTail']) : '';
-            if ($api_key !== '') {
-                $entry['apiKeyConfigured'] = true;
-                $entry['apiKeyTail'] = substr($api_key, -4);
-            } elseif ($provider['apiKeyConfigured'] ?? false) {
-                $entry['apiKeyConfigured'] = true;
-                if ($tail !== '') $entry['apiKeyTail'] = $tail;
-            } elseif ($tail !== '') {
-                $entry['apiKeyTail'] = $tail;
-            }
+            $entry += $this->credential_marker($provider);
             if ($entry !== []) $safe[$id] = $entry;
         }
 

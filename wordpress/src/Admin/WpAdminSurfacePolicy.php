@@ -34,6 +34,33 @@ final class WpAdminSurfacePolicy
             && current_user_can(self::capability());
     }
 
+    /** A WordPress post password applies to readers who cannot edit the post. */
+    public static function can_read_post_content(\WP_Post $post): bool
+    {
+        return current_user_can('read_post', $post->ID)
+            && (current_user_can('edit_post', $post->ID) || !post_password_required($post));
+    }
+
+    public static function can_read_taxonomy_terms(string $name): bool
+    {
+        $taxonomy = $name !== '' ? get_taxonomy($name) : null;
+        return $taxonomy instanceof \WP_Taxonomy && !empty($taxonomy->show_ui)
+            && current_user_can((string) ($taxonomy->cap->assign_terms ?? 'edit_posts'));
+    }
+
+    public static function can_read_user_context(int $user_id): bool
+    {
+        return $user_id === get_current_user_id() || (current_user_can('list_users')
+            && (!is_multisite() || current_user_can('manage_network_users') || is_user_member_of_blog($user_id)));
+    }
+
+    public static function can_set_post_status(string $post_type, string $status): bool
+    {
+        if (!in_array($status, ['private', 'publish', 'future'], true)) return true;
+        $type = get_post_type_object($post_type);
+        return $type instanceof \WP_Post_Type && current_user_can($type->cap->publish_posts);
+    }
+
     /**
      * Asset/launcher gate. REST requests use can_use() because WordPress does
      * not reconstruct the originating admin screen while dispatching REST.

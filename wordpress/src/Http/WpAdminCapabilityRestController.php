@@ -32,6 +32,7 @@ final class WpAdminCapabilityRestController
 
     public function register_routes(): void
     {
+        (new BridgeBrowserAccess())->register_routes();
         (new DirectSiteRestController())->register_routes();
         register_rest_route('pixflow-design/v1', '/wp-admin/capabilities', [
             'methods' => 'GET',

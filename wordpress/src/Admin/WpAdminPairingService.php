@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace PixflowDesign\WordPress\Admin;
 
+use PixflowDesign\WordPress\Pages\AtomicDestinationStore;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -37,9 +39,9 @@ final class WpAdminPairingService
         $secret = bin2hex(random_bytes(32));
         $token = 'pfwp_' . $user_id . '_' . $secret;
         $now = time();
-        $records = $this->records($user_id);
-        $records[$token_id] = [
+        $record = [
             'tokenId' => $token_id,
+            'siteIssued' => true,
             'tokenHash' => hash('sha256', $token),
             'siteId' => $this->site_id(),
             'userId' => (string) $user_id,
@@ -48,9 +50,12 @@ final class WpAdminPairingService
             'lastUsedAt' => null,
             'revokedAt' => null,
         ];
-        uasort($records, static fn(array $left, array $right): int => ((int) ($right['issuedAt'] ?? 0)) <=> ((int) ($left['issuedAt'] ?? 0)));
-        $records = array_slice($records, 0, self::MAX_PAIRINGS, true);
-        update_user_meta($user_id, self::USER_META_KEY, $records);
+        $saved = $this->change_records($user_id, static function (array $records) use ($token_id, $record): array {
+            $records = [$token_id => $record] + $records;
+            uasort($records, static fn(array $left, array $right): int => ((int) $right['issuedAt']) <=> ((int) $left['issuedAt']));
+            return array_slice($records, 0, self::MAX_PAIRINGS, true);
+        });
+        if (!$saved) throw new \RuntimeException('The WordPress pairing could not be saved. Please retry.');
 
         return [
             'token' => $token,
@@ -62,7 +67,7 @@ final class WpAdminPairingService
     }
 
     /** @return array{userId:int, tokenId:string}|null */
-    public function authenticate_token(string $token): ?array
+    public function authenticate_token(string $token, ?string $required_capability = null): ?array
     {
         $token = trim($token);
         if (!preg_match('/^pfwp_(\d+)_([A-Za-z0-9_\-]+)$/', $token, $match)) return null;
@@ -70,16 +75,29 @@ final class WpAdminPairingService
         if ($user_id <= 0) return null;
         $hash = hash('sha256', $token);
         $records = $this->records($user_id);
-        foreach ($records as $token_id => &$record) {
+        foreach ($records as $token_id => $record) {
             if (!is_array($record) || !hash_equals((string) ($record['tokenHash'] ?? ''), $hash)) continue;
             if (($record['siteId'] ?? '') !== $this->site_id()) return null;
             if (!empty($record['revokedAt']) || (int) ($record['expiresAt'] ?? 0) <= time()) return null;
-            $record['lastUsedAt'] = time();
-            update_user_meta($user_id, self::USER_META_KEY, $records);
+            $previous_user = get_current_user_id();
             wp_set_current_user($user_id);
+            if (!WpAdminSurfacePolicy::can_use() || ($required_capability !== null && !current_user_can($required_capability))) {
+                wp_set_current_user($previous_user);
+                return null;
+            }
+            $active = $this->change_records($user_id, static function (array $latest) use ($token_id, $hash): ?array {
+                $record = $latest[$token_id] ?? null;
+                if (!is_array($record) || !hash_equals((string) ($record['tokenHash'] ?? ''), $hash)
+                    || !empty($record['revokedAt']) || (int) ($record['expiresAt'] ?? 0) <= time()) return null;
+                $latest[$token_id]['lastUsedAt'] = time();
+                return $latest;
+            });
+            if (!$active) {
+                wp_set_current_user($previous_user);
+                return null;
+            }
             return ['userId' => $user_id, 'tokenId' => (string) $token_id];
         }
-        unset($record);
         return null;
     }
 
@@ -100,11 +118,12 @@ final class WpAdminPairingService
     {
         $user_id = $user_id ?: get_current_user_id();
         if ($user_id <= 0 || !WpAdminSurfacePolicy::can_use()) return false;
-        $records = $this->records($user_id);
-        if (!isset($records[$token_id]) || !is_array($records[$token_id])) return false;
-        $records[$token_id]['revokedAt'] = time();
-        update_user_meta($user_id, self::USER_META_KEY, $records);
-        return true;
+        $site_id = $this->site_id();
+        return $this->change_records($user_id, static function (array $records) use ($token_id, $site_id): ?array {
+            if (($records[$token_id]['siteId'] ?? '') !== $site_id) return null;
+            $records[$token_id]['revokedAt'] ??= time();
+            return $records;
+        }, $token_id);
     }
 
     /** @return list<array<string, mixed>> */
@@ -113,7 +132,7 @@ final class WpAdminPairingService
         $user_id = $user_id ?: get_current_user_id();
         $records = $this->records($user_id);
         return array_values(array_map(static function (array $record): array {
-            unset($record['tokenHash']);
+            unset($record['tokenHash'], $record['siteIssued']);
             return $record;
         }, $records));
     }
@@ -126,7 +145,39 @@ final class WpAdminPairingService
     /** @return array<string, array<string, mixed>> */
     private function records(int $user_id): array
     {
-        $records = get_user_meta($user_id, self::USER_META_KEY, true);
-        return is_array($records) ? $records : [];
+        $records = get_option(self::USER_META_KEY . '_' . $user_id, null);
+        return $records === null ? $this->legacy_records($user_id) : (is_array($records) ? $records : []);
+    }
+
+    /** The pre-upgrade user meta is network-wide. Only its issuing blog may adopt each credential. */
+    private function legacy_records(int $user_id): array
+    {
+        $legacy = get_user_meta($user_id, self::USER_META_KEY, true);
+        $site = $this->site_id();
+        return array_filter(is_array($legacy) ? $legacy : [], static fn($row): bool => is_array($row)
+            && ($row['siteId'] ?? '') === $site && (int) ($row['userId'] ?? 0) === $user_id);
+    }
+
+    private function change_records(int $user_id, callable $change, ?string $revoked_id = null): bool
+    {
+        $key = self::USER_META_KEY . '_' . $user_id;
+        try {
+            for ($attempt = 0; $attempt < 5; $attempt++) {
+                $previous = get_option($key, null);
+                if ($previous !== null && !is_array($previous)) return false;
+                $records = $previous ?? $this->legacy_records($user_id);
+                $next = $change($records);
+                if ($next === null) return false;
+                $evicted = array_diff_key($records, $next);
+                if ($evicted && !LegacyGrantStore::retire($user_id, self::USER_META_KEY, 'revokedAt', $evicted)) return false;
+                $saved = $previous === null ? AtomicDestinationStore::reserve($key, $next)
+                    : ($next === $previous || AtomicDestinationStore::replace($key, $previous, $next));
+                if (!$saved) continue;
+                return $revoked_id === null || LegacyGrantStore::retire($user_id, self::USER_META_KEY, 'revokedAt', [$revoked_id => $next[$revoked_id]]);
+            }
+        } catch (\RuntimeException) {
+            // Credential creation and validation require a confirmed storage result.
+        }
+        return false;
     }
 }

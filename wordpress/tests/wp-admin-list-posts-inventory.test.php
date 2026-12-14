@@ -10,6 +10,8 @@ final class WP_Error {}
 final class WP_Post
 {
     public string $post_status = 'draft';
+    public string $post_password = '';
+    public string $post_date_gmt = '2026-08-30 00:00:00';
     public string $post_excerpt = '';
     public string $post_modified_gmt = '2026-08-30 00:00:00';
     public int $post_author = 2;
@@ -50,7 +52,32 @@ function sanitize_title(string $value): string { return trim(preg_replace('/[^a-
 function esc_url_raw(string $value): string { return $value; }
 function wp_kses_post(string $value): string { return $value; }
 function wp_json_encode(mixed $value): string|false { return json_encode($value); }
-function current_user_can(string $capability, mixed ...$args): bool { return true; }
+function current_user_can(string $capability, mixed ...$args): bool {
+    if (in_array($capability, $GLOBALS['denied_caps'] ?? [], true)) return false;
+    if ($capability === 'read_post' && ($args[0] ?? 0) === ($GLOBALS['hidden_attachment'] ?? -1)) return false;
+    return $capability !== 'edit_post' || ($GLOBALS['can_edit_target'] ?? true);
+}
+function get_post_type($id) { return get_post($id)->post_type ?? false; }
+function get_site_option($key, $fallback = false) { return $fallback; }
+function get_template() { return 'fixture'; }
+function get_stylesheet() { return 'fixture'; }
+function get_bloginfo($key) { return 'test'; }
+function is_wp_error($value) { return $value instanceof WP_Error; }
+function post_password_required(WP_Post $post): bool { return $post->post_password !== '' && empty($GLOBALS['has_post_password_cookie']); }
+function get_post(int $id): ?WP_Post {
+    foreach ($GLOBALS['pixflow_inventory_posts'] as $post) if ($post->ID === $id) return $post;
+    return null;
+}
+function post_type_supports(string $type, string $feature): bool { return true; }
+function parse_blocks(string $content): array { return []; }
+function wp_check_invalid_utf8(string $value): string { return $value; }
+function wp_generate_uuid4(): string { return '5ef2466e-a9e2-49d5-9f74-e23607dc2d91'; }
+function home_url(): string { return 'https://example.test/'; }
+function untrailingslashit(string $value): string { return rtrim($value, '/'); }
+function get_current_user_id(): int { return 7; }
+function get_option(string $key, mixed $default = false): mixed { return $GLOBALS['test_options'][$key] ?? $default; }
+function set_transient(string $key, mixed $value, int $ttl): void { $GLOBALS['test_transients'][$key] = $value; }
+function get_transient(string $key): mixed { return $GLOBALS['test_transients'][$key] ?? false; }
 function get_post_thumbnail_id(int $post_id): int { return 0; }
 function get_permalink(WP_Post $post): string { return 'http://example.test/?p=' . $post->ID; }
 function get_post_meta(int $post_id, string $key, bool $single = true): string { return ''; }
@@ -84,6 +111,8 @@ function get_posts(array $query): array
 require dirname(__DIR__) . '/src/autoload.php';
 
 use PixflowDesign\WordPress\Admin\WpAdminWordPressCapabilityService;
+use PixflowDesign\WordPress\Admin\Gutenberg\GutenbergDocumentRepository;
+use PixflowDesign\WordPress\Admin\WpAdminCapabilitySafetyPlane;
 
 function expect_inventory(bool $condition, string $message): void
 {
@@ -98,5 +127,61 @@ expect_inventory(($GLOBALS['pixflow_inventory_last_query']['post_type'] ?? null)
 
 $posts_only = $service->list_posts(['postType' => 'post', 'search' => 'Services', 'status' => 'any']);
 expect_inventory(is_array($posts_only) && count($posts_only) === 1 && ($posts_only[0]['id'] ?? 0) === 10, 'An explicit postType must remain a strict filter.');
+
+$post = get_post(10);
+$post->post_status = 'publish';
+$post->post_excerpt = 'Member announcement';
+$post->post_content = 'Meeting minutes';
+$GLOBALS['can_edit_target'] = false;
+$documents = new GutenbergDocumentRepository();
+expect_inventory($documents->read(10)['contentRaw'] === $post->post_content, 'Public posts must remain readable by a non-editor.');
+
+$post->post_password = 'protected';
+expect_inventory($documents->read(10) instanceof WP_Error, 'Protected Gutenberg source must require the password or editing permission.');
+expect_inventory($service->get_post(10) instanceof WP_Error && $service->get_post_metadata(10) instanceof WP_Error, 'Protected content and manual excerpts require access.');
+expect_inventory($service->list_posts(['postType' => 'post']) === [], 'The inventory must omit inaccessible posts.');
+
+$GLOBALS['has_post_password_cookie'] = true;
+expect_inventory($documents->read(10)['contentRaw'] === $post->post_content, 'A valid WordPress post password must permit reading.');
+$post->post_content = str_repeat('a', 100 * 1024);
+$binding = ['sessionId' => 'session', 'conversationId' => 'chat', 'sourceMessageId' => 'message', 'tabId' => 'tab'];
+$snapshot = $documents->read(10, [], $binding);
+$chunk = ['snapshotId' => $snapshot['snapshotId'], 'cursor' => 0];
+expect_inventory($documents->read(10, $chunk, $binding)['contentFragment'] !== '', 'Authorized chunk reads must still work.');
+$GLOBALS['has_post_password_cookie'] = false;
+expect_inventory($documents->read(10, $chunk, $binding) instanceof WP_Error, 'A snapshot cannot outlive the readerâ€™s password access.');
+
+$journalKey = 'pixflow_design_wp_admin_operations_v1';
+$GLOBALS['test_options'][$journalKey]['op_read'] = ['operationId' => 'op_read', 'userId' => '7', 'handler' => 'gutenberg_read_document',
+    'arguments' => ['postId' => 10], 'result' => ['schema' => 'pixflow.wp-admin.gutenberg-read.v2', 'contentRaw' => 'Meeting minutes']];
+$GLOBALS['test_options'][$journalKey]['op_list'] = ['operationId' => 'op_list', 'userId' => '7', 'handler' => 'list_posts',
+    'arguments' => [], 'result' => [['id' => 10, 'excerpt' => 'Member announcement']]];
+$site = hash('sha256', untrailingslashit(home_url()));
+$ops = &$GLOBALS['test_options'][$journalKey];
+$ops['op_read'] += ['siteId' => $site, 'capabilityId' => 'pixflow/wp-admin/get-post'];
+$ops['op_list'] += ['siteId' => $site, 'capabilityId' => 'pixflow/wp-admin/list-posts'];
+$site = hash('sha256', untrailingslashit(home_url()));
+$ops = &$GLOBALS['test_options'][$journalKey];
+$ops['op_read'] += ['siteId' => $site, 'capabilityId' => 'pixflow/wp-admin/get-post'];
+$ops['op_list'] += ['siteId' => $site, 'capabilityId' => 'pixflow/wp-admin/list-posts'];
+$plane = new WpAdminCapabilitySafetyPlane();
+expect_inventory($plane->operation('op_read') instanceof WP_Error, 'Historical reads must check current content access.');
+expect_inventory($plane->operation('op_list')['result'] === [], 'Historical inventory must omit protected excerpts.');
+$ops['settings'] = ['userId'=>'7','siteId'=>$site,'capabilityId'=>'pixflow/wp-admin/read-settings','handler'=>'settings_read','result'=>['settings'=>[]]];
+$GLOBALS['denied_caps'] = ['manage_options'];
+expect_inventory($plane->operation('settings') instanceof WP_Error, 'Demoted users cannot retrieve old administrator results.');
+$GLOBALS['denied_caps'] = [];
+$GLOBALS['pixflow_inventory_posts'][] = new WP_Post(40, 'attachment', 'Visible');
+$GLOBALS['pixflow_inventory_posts'][] = new WP_Post(41, 'attachment', 'Restricted');
+$GLOBALS['hidden_attachment'] = 41;
+$ops['media'] = ['userId'=>'7','siteId'=>$site,'capabilityId'=>'pixflow/wp-admin/list-media','handler'=>'list_media','result'=>['items'=>[['attachmentId'=>40],['attachmentId'=>41]]]];
+expect_inventory($plane->operation('media')['result']['items'] === [['attachmentId'=>40]], 'Historic media lists must omit restricted attachments.');
+$ops['attachment'] = ['userId'=>'7','siteId'=>$site,'capabilityId'=>'pixflow/wp-admin/get-media','handler'=>'get_media','arguments'=>['attachmentId'=>41],'result'=>['attachmentId'=>41]];
+expect_inventory($plane->operation('attachment') instanceof WP_Error, 'Historic attachment details must require current access.');
+$ops['media']['rollback'] = ['supported'=>true, 'beforeDocument'=>['private'=>'private']];
+expect_inventory($plane->operation('media')['rollback']['beforeDocument'] === ['redacted'=>true], 'A rollback journal must not expose private document data.');
+$GLOBALS['can_edit_target'] = true;
+expect_inventory($documents->read(10, $chunk, $binding)['contentFragment'] !== '', 'A post editor can read protected chunks without a password cookie.');
+expect_inventory($service->list_posts(['postType' => 'post'])[0]['excerpt'] === $post->post_excerpt, 'A post editor can still read the manual excerpt.');
 
 echo "wp-admin list-posts inventory regression tests passed\n";

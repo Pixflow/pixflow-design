@@ -20,13 +20,19 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function renderMediaLibrary() {
+function renderMediaLibrary(restricted = false) {
   const items = [1, 2, 3, 4].map(id => ({
     id: String(id), attachmentId: id, type: 'image' as const, mimeType: 'image/png',
     filename: 'Photo-'+id+'.png', title: 'Photo '+id, url: '/photo-'+id+'.png',
     sizeBytes: 100, width: 100, height: 100, source: 'upload',
   })) as Awaited<ReturnType<typeof fetchPixflowMedia>>['items'];
   vi.mocked(fetchPixflowMedia).mockResolvedValue({ok:true,items,total:items.length,page:1,perPage:30,availableTypes:[]});
+  if (restricted) {
+    vi.mocked(fetchPixflowMedia).mockImplementation(async (params = {}) => ({
+      ok:true, items:params.cursor === 456 ? [items[1]!] : [], total:null,
+      nextCursor:params.cursor === 456 ? null : 456, page:params.page ?? 1, perPage:30, availableTypes:[],
+    }));
+  }
   vi.mocked(mediaFolders).mockResolvedValue({
     provider:'pixflow', writable:true, happyfilesAvailable:false, multiple:false,
     folders:[{id:10,name:'First folder',parent:0,count:0,position:0},{id:20,name:'Second folder',parent:0,count:0,position:1}],
@@ -54,6 +60,17 @@ it('only moves the newly selected batch on a second folder drop from All media',
   await dropBatch(3,4,'Second folder');
   await waitFor(()=>expect(mediaFolders).toHaveBeenCalledWith('pixflow',expect.objectContaining({action:'assign',id:20,attachmentIds:[3,4]})));
   expect((await row(1)).getAttribute('aria-pressed')).toBe('false');
+});
+
+it('navigates through an empty authorized window without publishing a total', async () => {
+  renderMediaLibrary(true);
+  const next = await screen.findByRole('button', {name:'Next'});
+  fireEvent.click(next);
+  await screen.findByRole('button', {name:/Photo-2[.]png/});
+  expect(fetchPixflowMedia).toHaveBeenCalledWith(expect.objectContaining({page:2, cursor:456}));
+  expect(screen.getByRole('button', {name:'Next'}).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button', {name:'Previous'}));
+  await waitFor(() => expect(screen.getByRole('button', {name:'Next'}).hasAttribute('disabled')).toBe(false));
 });
 
 it('uses Shift-click to add and remove ranges in bulk mode', async () => {

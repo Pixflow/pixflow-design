@@ -17,6 +17,17 @@ export async function buildWordPressSharedRuntime(root: string, outdir: string, 
     stdin: {
       contents: `
         export const monochromeProviderArtwork = ${distribution === 'directory'};
+        import { fetchWithBridgeAccess } from './src/pixflow/browser-access';
+        import { getPixflowWordPressConfig } from './src/pixflow/wordpress-context';
+        export function withBridgeAccess(transport, input, init) {
+          const config = getPixflowWordPressConfig() ?? window.pixflowDesignAdminBridge;
+          return fetchWithBridgeAccess(transport, config, input, init);
+        }
+        // Host editors and the connection popover can issue requests before React mounts.
+        if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
+          const transport = window.__PIXFLOW_DESIGN_NATIVE_FETCH__ ?? window.fetch.bind(window);
+          window.__PIXFLOW_DESIGN_NATIVE_FETCH__ = (input, init) => withBridgeAccess(transport, input, init);
+        }
         import React from 'react';
         import ReactDOM from 'react-dom';
         import ReactDOMClient from 'react-dom/client';
@@ -27,7 +38,10 @@ export async function buildWordPressSharedRuntime(root: string, outdir: string, 
           react: React, 'react-dom': ReactDOM, 'react-dom/client': ReactDOMClient,
           'react/jsx-runtime': JSXRuntime,
           'motion/react': Object.freeze({ AnimatePresence, MotionConfig, motion }),
-          zod: Object.freeze({ z }),
+          // Installed Pro bundles can still call the former one-argument record API.
+          zod: Object.freeze({ z: Object.freeze({ ...z, record(key, value, ...options) {
+            return value === undefined ? z.record(z.string(), key) : z.record(key, value, ...options);
+          } }) }),
         });
       `,
       resolveDir: join(root, 'apps/web'),

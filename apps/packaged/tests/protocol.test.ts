@@ -37,6 +37,20 @@ afterEach(() => {
 });
 
 describe('od:// protocol proxy', () => {
+  it('keeps generated documents isolated while preserving their existing content policy', async () => {
+    const fetcher = vi.fn(async () => new Response('<p>preview</p>', { headers: {
+      'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':"connect-src 'none'",
+    } }));
+    const response = await handleOdRequest(new Request('od://app/api/projects/demo/raw/index.html'), 'http://127.0.0.1:4000', fetcher);
+    expect(response.headers.get('content-security-policy')).toContain("connect-src 'none'");
+    expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
+    expect(response.headers.get('content-security-policy')).not.toContain('allow-same-origin');
+    expect(await response.text()).toBe('<p>preview</p>');
+    expect((await handleOdRequest(new Request('od://other/'), 'http://127.0.0.1:4000', fetcher)).status).toBe(403);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const app = await handleOdRequest(new Request('od://app/projects/demo'), 'http://127.0.0.1:4000', fetcher);
+    expect(app.headers.get('content-security-policy')).toBe("connect-src 'none'");
+  });
   it('proxies the request through fetchImpl with the rewritten target URL', async () => {
     const captured: Request[] = [];
     const fetchImpl: typeof fetch = async (input) => {

@@ -61,7 +61,7 @@ export async function startPixflowBridgeHttpGateway(options: PixflowBridgeGatewa
   const port = options.port ?? DEFAULT_PORT;
   // Read-only directory membership belongs to this Bridge session, not to the
   // lifetime of a site's optional worker. It grants no execution or management.
-  const directoryReaders = new Set<string>();
+  const directoryReaders = new Map<string, { digest: string; until: number }>();
   const server = createServer((req, res) => {
     void handleRequest(req, res, options, directoryReaders).catch((error: unknown) => {
       writeCorsHeaders(req, res);
@@ -97,7 +97,7 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   options: PixflowBridgeGatewayOptions,
-  directoryReaders: Set<string>,
+  directoryReaders: Map<string, { digest: string; until: number }>,
 ): Promise<void> {
   // Browsers must address this loopback service by its literal local authority.
   // Checking Origin alone misses same-origin requests after DNS rebinding.
@@ -114,11 +114,16 @@ async function handleRequest(
   }
 
   const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-  const path = `${requestUrl.pathname}${requestUrl.search}`;
   const isApi = requestUrl.pathname === "/api" || requestUrl.pathname.startsWith("/api/");
 
   const siteKey = typeof req.headers['x-pixflow-site-key'] === 'string' ? req.headers['x-pixflow-site-key'].trim().toLowerCase() : '';
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  const browserWithoutOrigin = !origin && (req.headers['sec-fetch-site'] !== undefined ||
+    ['navigate', 'no-cors'].includes(String(req.headers['sec-fetch-mode'])));
+  if (browserWithoutOrigin && requestUrl.pathname !== '/api/health') {
+    writeJson(res, 403, { ok: false, error: 'A browser site origin is required.' });
+    return;
+  }
   if (requestUrl.pathname === '/api/pixflow/bridge-update') {
     const updater = options.windowsUpdate;
     if (!updater) { writeJson(res, 404, { ok: false }); return; }
@@ -172,11 +177,16 @@ async function handleRequest(
     const currentState = options.getRuntimeState?.();
     const sleeping = currentState === 'sleeping' || currentState === 'releasing' || currentState === 'waking';
     const readerKey = JSON.stringify([origin, ownKey]);
+    const credential = req.headers['x-pixflow-browser-access'];
+    const digest = typeof credential === 'string' && credential.length <= 4096 ? createHash('sha256').update(credential).digest('hex') : '';
+    const now = Math.floor(Date.now() / 1000);
     let authorized = !origin;
-    if (!authorized && !sleeping && options.getDaemonUrl()) {
-      const proof = await requestJson(new URL('/api/pixflow/central-entitlement', options.getDaemonUrl()!), 2000).catch(() => null);
-      authorized = isRecord(proof) && proof.valid === true;
-      if (authorized) directoryReaders.add(readerKey);
+    if (!authorized && digest && typeof credential === 'string' && !sleeping && options.getDaemonUrl()) {
+      const proof = await requestJson(new URL('/api/pixflow/central-entitlement', options.getDaemonUrl()!), 2000, 'GET',
+        { Origin: origin, 'X-Pixflow-Browser-Access': credential }).catch(() => null);
+      const until = isRecord(proof) && proof.valid === true && typeof proof.browserAdminUntil === 'number' ? proof.browserAdminUntil : 0;
+      authorized = until > now;
+      if (authorized) directoryReaders.set(readerKey, { digest, until });
       else directoryReaders.delete(readerKey);
     }
     if (req.method === 'GET' && !management[1]) {
@@ -184,7 +194,8 @@ async function handleRequest(
       // Return fresh states, never a cached directory. Previously verified
       // callers retain read-only visibility while asleep; mutations below still
       // require current authorization. New/unverified origins see only themselves.
-      const canReadDirectory = authorized || (sleeping && directoryReaders.has(readerKey));
+      const reader = directoryReaders.get(readerKey);
+      const canReadDirectory = authorized || (sleeping && reader?.digest === digest && reader.until > now);
       writeJson(res, 200, { ...result, sites: canReadDirectory ? result.sites : result.sites.filter(site => site.key === ownKey) });
       return;
     }
@@ -205,6 +216,7 @@ async function handleRequest(
     // second HTTP request for the tray to confirm that connection.
     const daemon = runtimeState === undefined ? await readDaemonStatus(options).catch(() => null) : null;
     const connected = runtimeState === undefined ? daemon !== null : runtimeState !== 'unavailable';
+    const site = daemon?.site ?? options.getSite?.() ?? null;
     writeJson(res, 200, {
       ok: options.getState() === "running" && connected,
       ...(runtimeState ? { runtimeState } : {}),
@@ -213,7 +225,7 @@ async function handleRequest(
       ...(options.windowsUpdate ? { windowsUpdate: true } : {}),
       state: options.getState(),
       version: options.version,
-      site: daemon?.site ?? options.getSite?.() ?? null,
+      site: origin || browserWithoutOrigin ? publicSiteInfo(site, origin) : site,
     });
     return;
   }
@@ -222,12 +234,6 @@ async function handleRequest(
     writeJson(res, 409, { ok: false, code: 'PIXFLOW_BRIDGE_UPDATING' }); return;
   }
   if (req.method === "POST" && requestUrl.pathname === "/api/pixflow/site-context/switch" && options.switchSite != null) {
-    const browserWithoutOrigin = !origin && (req.headers['sec-fetch-site'] !== undefined ||
-      ['navigate', 'no-cors'].includes(String(req.headers['sec-fetch-mode'])));
-    if (browserWithoutOrigin) {
-      writeJson(res, 403, { ok: false, error: 'A browser site origin is required.' });
-      return;
-    }
     let body: Record<string, unknown>;
     try { body = await readJsonBody(req); }
     catch (error) {
@@ -280,7 +286,10 @@ async function handleRequest(
     return;
   }
 
-  await proxyRequest(req, res, new URL(path, `${targetBase.replace(/\/+$/, "")}/`), {
+  const upstream = new URL(targetBase);
+  upstream.pathname = requestUrl.pathname;
+  upstream.search = requestUrl.search;
+  await proxyRequest(req, res, upstream, {
     timeoutMs: proxyTimeoutForPath(requestUrl),
   });
   } finally { release?.(); }
@@ -456,7 +465,7 @@ function writeJson(res: ServerResponse, statusCode: number, payload: unknown): v
   res.end(`${JSON.stringify(payload)}\n`);
 }
 
-async function requestJson(targetUrl: URL, timeoutMs: number, method = "GET"): Promise<unknown> {
+async function requestJson(targetUrl: URL, timeoutMs: number, method = "GET", headers: Record<string, string> = {}): Promise<unknown> {
   const client = targetUrl.protocol === "https:" ? httpsRequest : httpRequest;
   return await new Promise<unknown>((resolve, reject) => {
     const req = client({
@@ -465,7 +474,7 @@ async function requestJson(targetUrl: URL, timeoutMs: number, method = "GET"): P
       port: targetUrl.port,
       path: `${targetUrl.pathname}${targetUrl.search}`,
       method,
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", ...headers },
     }, (response) => {
       const chunks: Buffer[] = [];
       response.on("data", (chunk) => {
@@ -509,7 +518,6 @@ async function proxyRequest(
     };
     const headers = { ...req.headers };
     delete headers.host;
-    delete headers.origin;
 
     const upstream = client({
       protocol: targetUrl.protocol,

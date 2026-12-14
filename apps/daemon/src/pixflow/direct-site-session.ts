@@ -39,6 +39,19 @@ export async function readDirectAuthorizationResponse(response: Response): Promi
 
 export function directSessionUrl(endpoint: string): URL {
   const url = new URL(endpoint);
+  const active = process.env.PIXFLOW_DESIGN_SITE_URL;
+  if (active) {
+    const site = new URL(active);
+    const root = site.pathname.replace(/\/+$/u, '');
+    const tools = '/pixflow-design/v1/wp-admin/direct/tools';
+    const query = [...url.searchParams.entries()];
+    const queryRoute = url.pathname.replace(/\/+$/u, '') === root && query.length === 1
+      && query[0]?.[0] === 'rest_route' && query[0]?.[1] === tools;
+    const prettyRoute = url.pathname.replace(/\/+$/u, '') === root + '/wp-json' + tools && !url.search;
+    if (url.origin !== site.origin || url.username || url.password || url.hash || (!queryRoute && !prettyRoute)) {
+      throw new Error('The Direct endpoint does not belong to the connected WordPress installation.');
+    }
+  }
   if (url.searchParams.has('rest_route')) url.searchParams.set('rest_route', '/pixflow-design/v1/wp-admin/direct/session');
   else url.pathname = url.pathname.replace(/\/tools\/?$/, '/session');
   return url;
@@ -73,7 +86,7 @@ export async function authenticateDirectOwner(session: PixflowDirectSiteSession,
   if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || !/^pfdirect_[a-f0-9]{64}$/.test(session?.token ?? ''))
     throw new Error('A valid WordPress direct session is required.');
   const response = await verifyDirectSession(session, signal, Boolean(onHistory));
-  if (response.status === 404 && !requireIdentity && !requiredFeature) return 'legacy:'+directDigest(endpoint.toString());
+  if (response.status === 404 && !process.env.PIXFLOW_DESIGN_SITE_URL && !requireIdentity && !requiredFeature) return 'legacy:'+directDigest(endpoint.toString());
   if (!response.ok) throw new DirectSessionAuthorizationError(response.status >= 500 || [408, 429].includes(response.status) ? 503 : 403,
     response.status >= 500 || [408, 429].includes(response.status) ? 'DIRECT_AUTH_UNAVAILABLE' : 'DIRECT_SESSION_REJECTED',
     response.status >= 500 || [408, 429].includes(response.status) ? 'WordPress could not verify access right now. Keep your message queued and try again when the site responds.' : 'WordPress did not authorize this Direct session.');
@@ -94,7 +107,10 @@ export async function authenticateDirectOwner(session: PixflowDirectSiteSession,
 }
 
 export async function revokeDirectSession(session: PixflowDirectSiteSession): Promise<void> {
-  await fetch(directSessionUrl(session.endpoint),{method:'DELETE',redirect:'error',signal:AbortSignal.timeout(5000),headers:{Authorization:`Bearer ${session.token}`}}).catch(()=>undefined);
+  try {
+    await fetch(directSessionUrl(session.endpoint), { method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { Authorization: `Bearer ${session.token}` } });
+  } catch { /* A denied destination or offline site cannot receive cleanup credentials. */ }
 }
 
 /** Renewed credentials must never leak into durable event records. */

@@ -7,6 +7,7 @@ import { verifySignedEntitlement, type EntitlementIdentity } from './pixflow-sig
 import { isPixflowLicenseEntitlementRequired } from './pixflow-license-entitlement.js';
 import { registerBridgePairing } from './pixflow-bridge-pairing.js';
 import { licenseKeyRequest } from './pixflow-license-transport.js';
+import { verifyBrowserAccess } from './pixflow-browser-access.js';
 
 interface Pairing {
   freeAccess?: boolean;
@@ -14,6 +15,8 @@ interface Pairing {
   keys: Record<string, JsonWebKey>;
   installationPublicKey: JsonWebKey;
   wordpressUrl?: string;
+  wordpressHomeUrl?: string;
+  wordpressRestBaseUrl?: string;
   wordpressPairingToken?: string;
 }
 interface State {
@@ -53,7 +56,10 @@ export function createCentralEntitlementGate(dataDir: string, pairingPath: strin
       if (thumbprint !== pairing.identity.keyThumbprint) return null;
       if (activeSiteUrl) {
         const active = new URL(activeSiteUrl());
-        const fingerprint = active.host.toLowerCase() + active.pathname.replace(/\/+$/u, '');
+        const home = new URL(pairing.wordpressHomeUrl ?? pairing.wordpressUrl ?? active.href);
+        if (home.href.replace(/\/+$/u,'') !== active.href.replace(/\/+$/u,'')) return null;
+        const installation = new URL(pairing.wordpressUrl ?? home.href);
+        const fingerprint = installation.host.toLowerCase() + installation.pathname.replace(/\/+$/u, '');
         if (fingerprint !== pairing.identity.siteFingerprint) return null;
       }
       return pairing;
@@ -76,6 +82,8 @@ export function createCentralEntitlementGate(dataDir: string, pairingPath: strin
   };
   const local = (req: Request) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
   const freeReady = () => readPairing()?.freeAccess === true && state.freeUntil > clock();
+  const browserGrant = (req: Request) => verifyBrowserAccess(req.get('X-Pixflow-Browser-Access'),
+    readPairing(), activeSiteUrl?.() ?? '', req.headers.origin ?? '', clock());
   const allowsFeature = (id: string) => Boolean(features && features.until > clock()
     && features.identity === JSON.stringify(readPairing()?.identity)
     && features.ids.includes(id) && claims('bridge:mutate'));
@@ -98,14 +106,19 @@ export function createCentralEntitlementGate(dataDir: string, pairingPath: strin
     refreshing = (async () => {
       const pairing = readPairing();
       if (!pairing?.wordpressUrl || !pairing.wordpressPairingToken) return;
-      const url = new URL(pairing.wordpressUrl);
+      const url = new URL(pairing.wordpressHomeUrl ?? pairing.wordpressUrl);
       if (url.username || url.password || url.search || url.hash
         || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))) return;
       const before = state;
       let transportFailed = false;
       let authenticatedFreeUntil = 0;
       try {
-        const response = await fetch(`${url.href.replace(/\/$/u, '')}/?rest_route=/pixflow-design/v1/license/central-bridge`, {
+        const endpoint = new URL(pairing.wordpressRestBaseUrl ?? url.href.replace(/\/$/u, '') + '/?rest_route=/pixflow-design/v1');
+        if (endpoint.origin !== url.origin || endpoint.username || endpoint.password || endpoint.hash) return;
+        const route = endpoint.searchParams.get('rest_route');
+        if (route !== null) endpoint.searchParams.set('rest_route', route.replace(/\/+$/u, '') + '/license/central-bridge');
+        else endpoint.pathname = endpoint.pathname.replace(/\/+$/u, '') + '/license/central-bridge';
+        const response = await fetch(endpoint.toString(), {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
           headers: { Authorization: `Bearer ${pairing.wordpressPairingToken}`, Accept: 'application/json', Origin: url.origin },
         }).catch(error => { transportFailed = true; throw error; });
@@ -163,8 +176,36 @@ export function createCentralEntitlementGate(dataDir: string, pairingPath: strin
     return refreshing;
   };
   return {
+    browserAdmission(req: Request, res: Response, next: NextFunction) {
+      // The tray forwards the real browser origin. Host validation also covers
+      // direct connections and browser navigations that omit the Origin header.
+      const host = req.headers.host?.toLowerCase();
+      const port = req.socket.localPort;
+      if (!local(req) || !host || !port || ![`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`].includes(host)) {
+        return res.status(403).json({ error: 'Invalid Bridge authority.' });
+      }
+      const origin = req.headers.origin;
+      const browser = origin !== undefined || req.headers['sec-fetch-site'] !== undefined
+        || ['navigate', 'no-cors'].includes(String(req.headers['sec-fetch-mode']));
+      if (!browser) return next();
+      const route = req.path.replace(/\/+$/u, '');
+      const probe = req.method === 'GET' && ['/api/health', '/api/ready', '/api/version', '/api/pixflow/site-context'].includes(route);
+      if (probe || req.method === 'OPTIONS') return next();
+      if (!origin) return res.status(403).json({ error: 'Browser site identity required.' });
+      if (['/api/pixflow/pairing/start','/api/pixflow/pairing/complete','/api/pixflow/site-context/switch',
+        '/api/pixflow/central-entitlement','/api/pixflow/central-entitlement/challenge'].includes(route)) return next();
+      const grant = browserGrant(req);
+      if (grant?.scope === 'admin' || (grant?.scope === 'editor' && req.method === 'GET' && route === '/api/agents')) {
+        if (req.method === 'GET') res.locals.pixflowBrowserReadExpiresAt = grant.exp * 1000;
+        return next();
+      }
+      exposeToActiveSite(req, res);
+      if (!readPairing()) return error(res, 'PIXFLOW_CENTRAL_ENTITLEMENT_REQUIRED');
+      return res.status(403).json({ error: { code: 'PIXFLOW_BROWSER_ACCESS_REQUIRED', message: 'Sign in to WordPress with permission to use this Bridge operation.' } });
+    },
     refresh,
     allowsFeature,
+    pairedWordPressUrl: () => { const pairing = readPairing(); return pairing?.wordpressHomeUrl ?? pairing?.wordpressUrl ?? ''; },
     startRefresh() {
       void refresh();
       const timer = setInterval(() => {
@@ -206,7 +247,8 @@ export function createCentralEntitlementGate(dataDir: string, pairingPath: strin
         // This bootstrap route precedes general API CORS handling. Only the
         // currently paired WordPress origin may read its credential-free status.
         exposeToActiveSite(req, res);
-        return res.json(status());
+        const grant = req.headers['x-pixflow-browser-access'] ? browserGrant(req) : null;
+        return res.json({ ...status(), ...(grant?.scope === 'admin' ? { browserAdminUntil: grant.exp } : {}) });
       });
       app.post('/api/pixflow/central-entitlement', (req, res) => {
         const pairing = readPairing();

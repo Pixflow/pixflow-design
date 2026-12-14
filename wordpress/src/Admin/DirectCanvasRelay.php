@@ -274,7 +274,9 @@ final class DirectCanvasRelay
         $canvas = $this->canvas($id);
         $context = get_option($this->key($id) . '_context');
         $connected = !get_option($this->key($id) . '_departed') && $canvas['seenAt'] >= time() - 30;
-        if (!is_array($context)) return ['context' => null, 'connected' => $connected, 'postId' => $canvas['postId']];
+        if (!is_array($context) || (int) ($context['postId'] ?? 0) !== $canvas['postId']) {
+            return ['context' => null, 'connected' => $connected, 'postId' => $canvas['postId']];
+        }
         $revision = $context['documentId'] . ':' . $context['revision'];
         return ['context' => $revision === $knownRevision ? null : $context,
             'revision' => $revision, 'connected' => $connected, 'postId' => $canvas['postId']];

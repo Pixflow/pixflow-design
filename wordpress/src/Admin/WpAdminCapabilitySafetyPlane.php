@@ -9,6 +9,7 @@ if (!defined('ABSPATH')) {
 }
 
 use PixflowDesign\WordPress\Admin\WpAdminContext;
+use PixflowDesign\WordPress\Pages\AtomicDestinationStore;
 use PixflowDesign\WordPress\Admin\Gutenberg\GutenbergBlockTreeNormalizer;
 use PixflowDesign\WordPress\Admin\Gutenberg\WpAdminGutenbergCapabilityService;
 
@@ -95,6 +96,7 @@ final class WpAdminCapabilitySafetyPlane
         $now = time();
         $record = [
             'tokenId' => $token_id,
+            'siteIssued' => true,
             'tokenHash' => hash('sha256', $token),
             'siteId' => $this->pairing->site_id(),
             'userId' => (string) get_current_user_id(),
@@ -111,7 +113,8 @@ final class WpAdminCapabilitySafetyPlane
             'expiresAt' => $now + self::APPROVAL_TTL,
             'consumedAt' => null,
         ];
-        $this->save_approvals(array_slice([$token_id => $record] + $this->approvals(), 0, 64, true));
+        $saved = $this->change_approvals(static fn(array $records): array => array_slice([$token_id => $record] + $records, 0, 64, true));
+        if ($saved instanceof \WP_Error) return $saved;
         $operation['status'] = 'approved';
         $operation['updatedAt'] = $this->now_ms();
         $this->save_operation($operation);
@@ -162,7 +165,8 @@ final class WpAdminCapabilitySafetyPlane
                 return $this->error('idempotency_key_reused', 'The operation is already bound to different capability arguments.', 409);
             }
             if (in_array((string) ($existing['status'] ?? ''), ['committed', 'reconciled'], true)) {
-                return $this->execution_response($existing);
+                $visible = $this->visible_stored_operation($existing);
+                return $visible instanceof \WP_Error ? $visible : $this->execution_response($visible);
             }
         }
 
@@ -247,6 +251,8 @@ final class WpAdminCapabilitySafetyPlane
         $operation = $this->operation_record($operation_id);
         if ($operation === null) return $this->error('operation_not_found', 'Operation was not found.', 404);
         if ((string) ($operation['userId'] ?? '') !== (string) get_current_user_id()) return $this->error('operation_forbidden', 'Operation belongs to another user.', 403);
+        $operation = $this->visible_stored_operation($operation);
+        if ($operation instanceof \WP_Error) return $operation;
         $operation['result'] = $this->safe_result($operation['result'] ?? null);
         return $this->safe_operation($operation);
     }
@@ -596,33 +602,31 @@ final class WpAdminCapabilitySafetyPlane
         return array_values(array_slice($items, 0, 200));
     }
 
-    /** @return array<string, mixed>|\WP_Error */
-    private function consume_approval(string $token, array $validated): array|\WP_Error
+    private function consume_approval(string $token, array $validated): bool|\WP_Error
     {
         if ($token === '') return $this->error('approval_required', 'This capability requires an explicit approval token.', 403);
         $hash = hash('sha256', $token);
-        $records = $this->approvals();
-        foreach ($records as $token_id => &$record) {
-            if (!is_array($record) || !hash_equals((string) ($record['tokenHash'] ?? ''), $hash)) continue;
-            $binding_ok = ($record['siteId'] ?? '') === $this->pairing->site_id()
-                && (string) ($record['userId'] ?? '') === (string) get_current_user_id()
-                && (string) ($record['sessionId'] ?? '') === $validated['sessionId']
-                && (string) ($record['capabilityId'] ?? '') === $validated['capability']['id']
-                && (string) ($record['argumentsHash'] ?? '') === $validated['argumentsHash']
-                && (string) ($record['dependencyHash'] ?? '') === $validated['dependencyHash']
-                && (string) ($record['contextBindingHash'] ?? '') === $validated['contextBindingHash']
-                && (string) ($record['conversationId'] ?? '') === $validated['conversationId']
-                && (string) ($record['sourceMessageId'] ?? '') === $validated['sourceMessageId']
-                && (string) ($record['tabId'] ?? '') === $validated['tabId'];
-            if (!$binding_ok) return $this->error('approval_binding_mismatch', 'Approval is not bound to this user, session, capability, or arguments.', 403);
-            if ((int) ($record['expiresAt'] ?? 0) <= time()) return $this->error('approval_expired', 'Approval has expired.', 403);
-            if (!empty($record['consumedAt'])) return $this->error('approval_replayed', 'Approval has already been consumed.', 409);
-            $record['consumedAt'] = time();
-            update_user_meta(get_current_user_id(), self::APPROVAL_META, $records);
-            return $record;
-        }
-        unset($record);
-        return $this->error('approval_invalid', 'Approval token is invalid.', 403);
+        return $this->change_approvals(function (array $records) use ($hash, $validated): array|\WP_Error {
+            foreach ($records as $token_id => $record) {
+                if (!is_array($record) || !hash_equals((string) ($record['tokenHash'] ?? ''), $hash)) continue;
+                $binding_ok = ($record['siteId'] ?? '') === $this->pairing->site_id()
+                    && (string) ($record['userId'] ?? '') === (string) get_current_user_id()
+                    && (string) ($record['sessionId'] ?? '') === $validated['sessionId']
+                    && (string) ($record['capabilityId'] ?? '') === $validated['capability']['id']
+                    && (string) ($record['argumentsHash'] ?? '') === $validated['argumentsHash']
+                    && (string) ($record['dependencyHash'] ?? '') === $validated['dependencyHash']
+                    && (string) ($record['contextBindingHash'] ?? '') === $validated['contextBindingHash']
+                    && (string) ($record['conversationId'] ?? '') === $validated['conversationId']
+                    && (string) ($record['sourceMessageId'] ?? '') === $validated['sourceMessageId']
+                    && (string) ($record['tabId'] ?? '') === $validated['tabId'];
+                if (!$binding_ok) return $this->error('approval_binding_mismatch', 'Approval is not bound to this user, session, capability, or arguments.', 403);
+                if ((int) ($record['expiresAt'] ?? 0) <= time()) return $this->error('approval_expired', 'Approval has expired.', 403);
+                if (!empty($record['consumedAt'])) return $this->error('approval_replayed', 'Approval has already been consumed.', 409);
+                $records[$token_id]['consumedAt'] = time();
+                return $records;
+            }
+            return $this->error('approval_invalid', 'Approval token is invalid.', 403);
+        }, $hash);
     }
 
     /** @return array<string, mixed> */
@@ -696,17 +700,42 @@ final class WpAdminCapabilitySafetyPlane
         return is_array($operation) ? $operation : null;
     }
 
-    /** @param array<string, mixed> $record */
-    private function save_approvals(array $record): void
+    /** A site-local, bounded map. Issuance and consumption both compare the complete prior value. */
+    private function change_approvals(callable $change, ?string $claimed_hash = null): bool|\WP_Error
     {
-        update_user_meta(get_current_user_id(), self::APPROVAL_META, $record);
-    }
-
-    /** @return array<string, array<string, mixed>> */
-    private function approvals(): array
-    {
-        $value = get_user_meta(get_current_user_id(), self::APPROVAL_META, true);
-        return is_array($value) ? $value : [];
+        $user = get_current_user_id();
+        $site = $this->pairing->site_id();
+        $key = self::APPROVAL_META . '_' . $user;
+        try {
+            for ($attempt = 0; $attempt < 5; $attempt++) {
+                $previous = get_option($key, null);
+                if ($previous === null) {
+                    // Adopt unexpired pre-upgrade approvals for this site and owner once.
+                    $legacy = get_user_meta($user, self::APPROVAL_META, true);
+                    $records = array_filter(is_array($legacy) ? $legacy : [], static fn($row): bool =>
+                        is_array($row) && ($row['siteId'] ?? '') === $site && (int) ($row['userId'] ?? 0) === $user && (int) ($row['expiresAt'] ?? 0) > time());
+                } elseif (is_array($previous)) {
+                    $records = $previous;
+                } else {
+                    break;
+                }
+                $next = $change($records);
+                if ($next instanceof \WP_Error) return $next;
+                $evicted = array_diff_key($records, $next);
+                if ($evicted && !LegacyGrantStore::retire($user, self::APPROVAL_META, 'consumedAt', $evicted)) break;
+                $saved = $previous === null ? AtomicDestinationStore::reserve($key, $next) : AtomicDestinationStore::replace($key, $previous, $next);
+                if (!$saved) continue;
+                if ($claimed_hash === null) return true;
+                foreach ($records as $id => $record) {
+                    if (($record['tokenHash'] ?? '') === $claimed_hash
+                        && LegacyGrantStore::retire($user, self::APPROVAL_META, 'consumedAt', [$id => $record], true)) return true;
+                }
+                break;
+            }
+        } catch (\RuntimeException) {
+            // The database could not confirm the conditional write.
+        }
+        return $this->error('approval_storage_unavailable', 'WordPress could not confirm the approval. Refresh and retry.', 503);
     }
 
     private function audit(string $event, string $capability_id, string $risk, ?string $operation_id, ?string $arguments_hash, string $detail): void
@@ -753,6 +782,57 @@ final class WpAdminCapabilitySafetyPlane
     private function safe_operation(array $operation): array
     {
         unset($operation['arguments'], $operation['handler'], $operation['error']);
+        if (isset($operation['rollback'])) $operation['rollback'] = $this->safe_result($operation['rollback']);
+        return $operation;
+    }
+
+    /** Historic post results follow the same access rules as a fresh read. */
+    private function visible_stored_operation(array $operation): array|\WP_Error
+    {
+        $capability = $this->registry->find((string) ($operation['capabilityId'] ?? ''));
+        $arguments = (array) ($operation['arguments'] ?? []);
+        if (($operation['siteId'] ?? '') !== $this->pairing->site_id() || $capability === null || !$this->check_target_permission($capability, $arguments)) {
+            return $this->error('target_permission_denied', 'The current user cannot access this operation.', 403);
+        }
+        $handler = $operation['handler'] ?? '';
+        if ($handler === 'context' && is_array($operation['result']['object'] ?? null)) {
+            $object = $operation['result']['object'];
+            $kind = $object['kind'] ?? '';
+            if (($kind === 'term' && !WpAdminSurfacePolicy::can_read_taxonomy_terms((string) ($object['type'] ?? '')))
+                || ($kind === 'user' && !WpAdminSurfacePolicy::can_read_user_context((int) ($object['id'] ?? 0)))) {
+                return $this->error('target_permission_denied', 'This context is no longer accessible.', 403);
+            }
+            if ($kind === 'post') $arguments['postId'] = $object['id'] ?? 0;
+        }
+        if (in_array($handler, ['list_terms', 'create_term', 'update_term'], true) && !WpAdminSurfacePolicy::can_read_taxonomy_terms((string) ($arguments['taxonomy'] ?? ''))) {
+            return $this->error('target_permission_denied', 'The current user cannot access this taxonomy.', 403);
+        }
+        if ($handler === 'list_media' && is_array($operation['result']['items'] ?? null)) {
+            if (!current_user_can('manage_options')) {
+                $operation['result']['total'] = null;
+                unset($operation['result']['availableTypes']);
+            }
+            $items = $operation['result']['items'];
+            $operation['result']['items'] = array_values(array_filter($items, static function ($row): bool {
+                $id = (int) ($row['attachmentId'] ?? 0);
+                return $id > 0 && get_post_type($id) === 'attachment' && current_user_can('read_post', $id);
+            }));
+        }
+        if ($handler === 'list_posts' && is_array($operation['result'] ?? null)) {
+            $operation['result'] = array_values(array_filter($operation['result'], static function ($row): bool {
+                $id = (int) ($row['id'] ?? 0);
+                $post = $id > 0 ? get_post($id) : null;
+                return $post instanceof \WP_Post && WpAdminSurfacePolicy::can_read_post_content($post);
+            }));
+        } else {
+            $id = (int) ($arguments['postId'] ?? $arguments['templateId'] ?? $operation['result']['post']['id'] ?? 0);
+            if ($id > 0) {
+                $post = get_post($id);
+                if (!$post instanceof \WP_Post || !WpAdminSurfacePolicy::can_read_post_content($post)) {
+                    return $this->error('target_permission_denied', 'The current user cannot read this post.', 403);
+                }
+            }
+        }
         return $operation;
     }
 

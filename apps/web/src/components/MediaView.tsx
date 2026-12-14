@@ -155,7 +155,9 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
   const requestId=useRef(0);
   const [layout,setLayout]=useState<MediaLayout>(initialMediaLayout);
   const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number | null>(0);
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
+  const pageCursors = useRef(new Map<number, number>());
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -175,9 +177,9 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
     [items, selectedId, linked, attachmentId, attachmentUrl],
   );
 
-  const pageCount = Math.max(1, Math.ceil(total / MEDIA_PAGE_SIZE));
+  const pageCount = total === null ? null : Math.max(1, Math.ceil(total / MEDIA_PAGE_SIZE));
   const pageStart = total === 0 ? 0 : (page - 1) * MEDIA_PAGE_SIZE + 1;
-  const pageEnd = Math.min(total, page * MEDIA_PAGE_SIZE);
+  const pageEnd = Math.min(total ?? 0, page * MEDIA_PAGE_SIZE);
 
   async function load(nextPage = page) {
     const id=++requestId.current;
@@ -189,6 +191,7 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
         folder:folderScope.folder, folderProvider:folderScope.provider,
         search: debouncedSearch,
         page: nextPage,
+        cursor: pageCursors.current.get(nextPage) ?? 0,
         perPage: MEDIA_PAGE_SIZE,
       });
       if(id!==requestId.current)return;
@@ -196,6 +199,8 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
       if(type!=='all' && !result.availableTypes?.some(option=>option.value===type))setType('all');
       setItems(result.items);
       setTotal(result.total);
+      setNextCursor(result.nextCursor ?? null);
+      if (result.nextCursor != null) pageCursors.current.set(nextPage + 1, result.nextCursor);
       setSelectedId((current) =>
         current && result.items.some((item) => item.id === current)
           ? current
@@ -211,6 +216,7 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
   }
 
   useEffect(() => {
+    pageCursors.current.clear();
     setPage(1);
   }, [type, debouncedSearch, folderScope]);
 
@@ -312,11 +318,16 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
     const task=new AbortController();lookup.current=task;setSelecting(true);setMessage('');
     try {
       const matches=new Map<string,PixflowMediaItem>();
-      let pages=1;
-      for(let current=1;current<=pages;current++){
-        const result=await fetchPixflowMedia({type:'image',search,page:current,perPage:100,folder:folderScope.folder,folderProvider:folderScope.provider},task.signal);
-        if(current===1)pages=Math.ceil(result.total/100);
-        for(const item of result.items)if(eligible(item))matches.set(item.id,item);
+      let cursor = 0;
+      for (let current = 1; !task.signal.aborted; current++) {
+        const result = await fetchPixflowMedia({type:'image', search, page:current, perPage:100, cursor, folder:folderScope.folder, folderProvider:folderScope.provider}, task.signal);
+        for (const item of result.items) if (eligible(item)) matches.set(item.id, item);
+        if (result.total !== null) {
+          if (current * 100 >= result.total) break;
+        } else {
+          if (!result.nextCursor || (cursor > 0 && result.nextCursor >= cursor)) break;
+          cursor = result.nextCursor;
+        }
       }
       if(!task.signal.aborted)setSelection(previous=>[...previous,...[...matches.values()].filter(item=>!previous.some(entry=>entry.id===item.id))]);
     }catch(error){if(!task.signal.aborted)setMessage(error instanceof Error?error.message:translateUi('ui.mediaView.feedback58'));}
@@ -608,11 +619,11 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
                 </button>
               ))}</div>
             )}
-            {!loading && total > MEDIA_PAGE_SIZE ? (
+            {!loading && (page > 1 || nextCursor !== null || (total ?? 0) > MEDIA_PAGE_SIZE) ? (
               <div className="direct-media-pagination" role="navigation" aria-label={translateUi("ui.mediaView.mediaPages")}>
-                <span>
+                {total !== null && <span>
                   {translateUi("ui.mediaView.rangeSummary", { start: pageStart, end: pageEnd, total })}
-                </span>
+                </span>}
                 <div>
                   <button
                     type="button"
@@ -620,11 +631,11 @@ export function MediaView({ attachmentId, attachmentUrl, headerAction, onLeaveFo
                     disabled={page <= 1}
                   >
                     {translateUi("designFiles.prev")} </button>
-                  <span>{page} / {pageCount}</span>
+                  <span>{page}{pageCount !== null && ' / ' + pageCount}</span>
                   <button
                     type="button"
-                    onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
-                    disabled={page >= pageCount}
+                    onClick={() => setPage((current) => current + 1)}
+                    disabled={pageCount === null ? nextCursor === null : page >= pageCount}
                   >
                     {translateUi("designFiles.next")} </button>
                 </div>

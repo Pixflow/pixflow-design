@@ -4,7 +4,7 @@ function normalizeBaseUrl(value: unknown): string {
   return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
 }
 
-function appendApiPath(baseUrl: string, path: string): string {
+export function appendApiPath(baseUrl: string, path: string): string {
   const url = new URL(baseUrl);
   const hashIndex = path.indexOf('#');
   const pathWithoutHash = hashIndex >= 0 ? path.slice(0, hashIndex) : path;

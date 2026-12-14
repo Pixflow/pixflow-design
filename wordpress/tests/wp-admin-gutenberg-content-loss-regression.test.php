@@ -38,8 +38,9 @@ final class WP_Post
 final class WP_Post_Type
 {
     public string $name = 'post';
+    public bool $show_ui = true;
     public object $cap;
-    public function __construct() { $this->cap = (object) ['publish_posts' => 'publish_posts']; }
+    public function __construct() { $this->cap = (object) ['create_posts' => 'edit_posts', 'publish_posts' => 'custom_publish_posts']; }
 }
 
 final class WP_Taxonomy
@@ -95,7 +96,7 @@ function admin_url(string $path = ''): string { return home_url() . '/wp-admin/'
 function add_query_arg(array $args, string $url): string { return $url . '?' . http_build_query($args); }
 function esc_url_raw(string $value): string { return $value; }
 function get_current_user_id(): int { return 7; }
-function current_user_can(string $capability, mixed ...$args): bool { return true; }
+function current_user_can(string $capability, mixed ...$args): bool { return $capability !== 'custom_publish_posts' || ($GLOBALS['can_publish'] ?? true); }
 function get_post(int $post_id): ?WP_Post { return isset($GLOBALS['pixflow_test_posts'][$post_id]) ? clone $GLOBALS['pixflow_test_posts'][$post_id] : null; }
 function get_post_meta(int $post_id, string $key, bool $single = true): string { return ''; }
 function get_post_thumbnail_id(int $post_id): int { return (int) ($GLOBALS['pixflow_test_thumbnail'][$post_id] ?? 0); }
@@ -171,6 +172,13 @@ function wp_update_post(array $postarr, bool $wp_error = false): int|WP_Error
     $post->post_modified = '2026-08-28 00:00:' . str_pad((string) (((int) substr($post->post_modified, -2)) + 1), 2, '0', STR_PAD_LEFT);
     $post->post_modified_gmt = '2026-08-28 00:00:' . str_pad((string) (((int) substr($post->post_modified_gmt, -2)) + 1), 2, '0', STR_PAD_LEFT);
     return $post_id;
+}
+
+function wp_insert_post(array $postarr, bool $wp_error = false): int|WP_Error
+{
+    $id = max(array_keys($GLOBALS['pixflow_test_posts'])) + 1;
+    $GLOBALS['pixflow_test_posts'][$id] = new WP_Post($id);
+    return wp_update_post(['ID' => $id] + $postarr, $wp_error);
 }
 
 require dirname(__DIR__) . '/src/autoload.php';
@@ -456,5 +464,28 @@ $preserved = $wordpress->update_post([
 ]);
 expect_gutenberg_p0(is_array($preserved), 'A metadata-only update must remain available through the preserve-content path.');
 expect_gutenberg_p0(content_hash((string) get_post(41)?->post_content) === $preserve_before_hash, 'Metadata-only updates must omit post_content and preserve its raw hash.');
+
+reset_test_post();
+$GLOBALS['can_publish'] = false;
+$before_private = mutation_state();
+$private = prepare_valid_receipt($tickets);
+$private['arguments']['post']['status'] = 'private';
+$gutenberg_denied = $service->apply_document($private['arguments']);
+expect_gutenberg_p0($gutenberg_denied instanceof WP_Error && $gutenberg_denied->get_error_code() === 'gutenberg_publish_forbidden',
+    'Publishing a private Gutenberg document requires the post type’s publish permission.');
+$update = ['postId' => 41, 'expectedModifiedGmt' => get_post(41)->post_modified_gmt, 'fields' => ['status' => 'private']];
+$updated = $wordpress->update_post($update);
+expect_gutenberg_p0($updated instanceof WP_Error && $updated->get_error_code() === 'publish_forbidden', 'Private updates must check the post type’s publish permission.');
+$created = $wordpress->create_post(['status' => 'private']);
+expect_gutenberg_p0($created instanceof WP_Error && $created->get_error_code() === 'publish_forbidden', 'Private creation must check the post type’s publish permission.');
+expect_gutenberg_p0(mutation_state() === $before_private, 'Denied publication must leave the draft intact.');
+$generic_rollback = ['post' => ['id' => 41], 'before' => ['status' => 'private']];
+$block_rollback = ['beforeDocument' => ['postId' => 41, 'status' => 'publish']];
+expect_gutenberg_p0($wordpress->rollback_post($generic_rollback) instanceof WP_Error && $service->rollback_document($block_rollback) instanceof WP_Error,
+    'An explicit rollback cannot publish a draft after publication permission is revoked.');
+$GLOBALS['can_publish'] = true;
+expect_gutenberg_p0(is_array($service->apply_document($private['arguments'])) && get_post(41)->post_status === 'private',
+    'An authorized publisher can commit the same private Gutenberg document.');
+expect_gutenberg_p0(is_array($wordpress->create_post(['status' => 'private'])), 'An authorized publisher can create a private post.');
 
 echo "wp-admin-gutenberg-content-loss-regression: ok\n";

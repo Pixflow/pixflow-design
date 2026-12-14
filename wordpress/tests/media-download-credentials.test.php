@@ -8,10 +8,11 @@ function wp_http_validate_url(string $url): bool { return (bool) filter_var($url
 function wp_remote_retrieve_response_code(array $response): int { return $response['status']; }
 function wp_remote_retrieve_body(array $response): string { return $response['body'] ?? ''; }
 function wp_remote_retrieve_header(array $response, string $header): string { return $response['headers'][$header] ?? ''; }
-function wp_safe_remote_get(string $url, array $args): array {
+require __DIR__ . '/fixtures/provider-transport-double.php';
+$provider_fixture = static function (string $url, array $args): array {
     $GLOBALS['requests'][] = ['url' => $url, 'args' => $args];
     return array_shift($GLOBALS['responses']) ?? ['status' => 200, 'body' => 'video'];
-}
+};
 class WP_Http { public static function make_absolute_url(string $url, string $base): string { return str_starts_with($url, '/') ? 'https://' . parse_url($base, PHP_URL_HOST) . $url : $url; } }
 require __DIR__ . '/../src/Media/MediaGenerationService.php';
 $type = new ReflectionClass(PixflowDesign\WordPress\Media\MediaGenerationService::class);
@@ -27,6 +28,7 @@ check(($requests[0]['args']['headers']['x-goog-api-key'] ?? '') === 'private-key
 check(($requests[0]['args']['redirection'] ?? -1) === 0, 'Authenticated downloads must not use automatic redirects');
 download('https://cdn.example.com/video?signature=ok', $base);
 check(empty($requests[0]['args']['headers']['x-goog-api-key']), 'External signed asset receives no Google key');
+check(end($provider_dispatches)['allow_local'] === false && end($provider_dispatches)['max_bytes'] === 33554432, 'Public asset transport must disallow local authority and enforce media bounds');
 download('https://cdn.example.com/video', 'https://provider.example.com/v1');
 check(empty($requests[0]['args']['headers']['authorization']), 'External asset receives no proxy bearer key');
 download($base . '/files/video', $base, [['status' => 302, 'headers' => ['location' => 'https://cdn.example.com/video']], ['status' => 200, 'body' => 'video']]);
@@ -43,5 +45,11 @@ $result = download($base . '/files/video', $base, array_fill(0, 6, ['status' => 
 check(is_wp_error($result) && count($requests) === 4, 'Bound redirects to three hops');
 $result = download($base . '/files/video', $base, [['status' => 200, 'body' => 'exact-video-bytes']]);
 check($result === ['bytes' => 'exact-video-bytes', 'extension' => 'mp4'], 'Preserve successful media output');
+$validate = $type->getMethod('validate_task_poll_url');
+$openrouter = 'https://openrouter.ai/api/v1';
+check(is_wp_error($validate->invoke($service, 'https://cdn.example.com/task', $openrouter)), 'A provider-supplied status URL cannot receive credentials for a different host');
+check(is_wp_error($validate->invoke($service, 'https://openrouter.ai:8443/task', $openrouter)), 'A different port cannot receive polling credentials');
+check(is_wp_error($validate->invoke($service, 'http://openrouter.ai/task', $openrouter)), 'A different scheme cannot receive polling credentials');
+check($validate->invoke($service, 'https://openrouter.ai/tasks/status/123', $openrouter) === null, 'A valid same-origin task URL stays usable');
 if ($failures) { fwrite(STDERR, implode("\n", $failures) . "\n"); exit(1); }
 echo "media-download-credentials: $checks checks passed\n";

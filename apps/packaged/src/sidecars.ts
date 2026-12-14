@@ -567,6 +567,7 @@ export async function startPackagedSidecars(
       entryPath: options.webSidecarEntry ?? resolveSidecarEntry("@open-design/web", "sidecar"),
       env: {
         ...buildPackagedWebCacheEnv(paths),
+        ...(options.runtimeControlToken ? { PIXFLOW_DESIGN_TRAY_WEB: '1' } : {}),
         [SIDECAR_ENV.DAEMON_PORT]: extractPort(daemonStatus.url),
         [SIDECAR_ENV.WEB_PORT]: "0",
         ...(options.webStandaloneRoot == null ? {} : { OD_WEB_STANDALONE_ROOT: options.webStandaloneRoot }),

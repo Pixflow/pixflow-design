@@ -72,4 +72,15 @@ final class ProjectPermission
         return current_user_can('manage_options')
             || ((int) ($project['ownerUserId'] ?? 0) === $user_id && current_user_can('delete_posts'));
     }
+
+    public function can_manage_access(array $project): bool
+    {
+        $user_id = get_current_user_id();
+        if ($user_id <= 0) return false;
+        if (current_user_can('manage_options')) return true;
+        if (!current_user_can('edit_posts')) return false;
+        if ((int) ($project['ownerUserId'] ?? 0) === $user_id) return true;
+        $access = $this->access_repository->find_for_user((int) $project['id'], $user_id);
+        return ($access['role'] ?? '') === 'owner';
+    }
 }

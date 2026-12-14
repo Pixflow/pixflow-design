@@ -1,6 +1,7 @@
 import { beginProviderDiscovery, getProviderDiscoveryState } from './provider-discovery-state';
 import type { AgentInfo, AppConfig } from '../types';
 import { getPixflowWordPressConfig } from './wordpress-context';
+import { fetchWithBridgeAccess } from './browser-access';
 
 type PixflowBridgeConfigSource = {
   bridgeBaseUrl?: string;
@@ -341,7 +342,7 @@ function requestWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 3_5
   const headers = pixflowOptionalBridgeSiteHeaders(init.headers);
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  return bridgeFetch(url, {
+  return fetchWithBridgeAccess(bridgeFetch, getPixflowWordPressConfig(), url, {
     ...init,
     cache: 'no-store',
     signal: controller.signal,

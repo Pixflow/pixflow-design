@@ -593,6 +593,14 @@ function unwrapMarkdownDestination(value: string): string {
   return value.startsWith('<') && value.endsWith('>') ? value.slice(1, -1) : value;
 }
 
+function isSafeMarkdownLink(href: string): boolean {
+  const destination = href.trim();
+  if (!destination || /[\u0000-\u001f\u007f]/.test(destination)) return false;
+  // The workspace resolves drive-letter paths against known turn attachments.
+  if (/^[a-z]:[\\/]/i.test(destination)) return true;
+  return !/^[a-z][a-z0-9+.-]*:/i.test(destination) || /^(?:https?|mailto|tel):/i.test(destination);
+}
+
 function researchLinks(text: string, allowed?: ReadonlySet<string>): Map<number, { title: string; url: URL }> {
   const inline = new Map<number, { title: string; url: URL }>();
   const trailing = new Map<number, { title: string; url: URL }>();
@@ -672,6 +680,11 @@ function renderInline(text: string, options?: RenderMarkdownOptions): ReactNode 
       }
     } else if (m[4] && m[5]) {
       const href = unwrapMarkdownDestination(m[5]);
+      if (!isSafeMarkdownLink(href)) {
+        out.push(<Fragment key={key++}>{m[4]}</Fragment>);
+        lastIndex = re.lastIndex;
+        continue;
+      }
       const source = sources?.get(m.index)?.url;
       out.push(
         source ? <InlineCitation key={key++} source={source} title={m[4]} /> : <a

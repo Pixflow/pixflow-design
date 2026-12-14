@@ -1,4 +1,4 @@
-type SiteBinding = { url?: string; origin?: string } | null;
+type SiteBinding = { key?: string; url?: string; origin?: string } | null;
 
 function siteAddress(value: string | undefined): URL | null {
   try {
@@ -14,6 +14,7 @@ export function mayClaimPixflowDaemonSite(active: SiteBinding, requested: SiteBi
   const next = siteAddress(requested?.url);
   if (!next || requested?.origin !== next.origin) return false;
   if (requestOrigin !== undefined && requestOrigin !== next.origin) return false;
+  if (active && requested?.key !== active.key) return false;
   const current = siteAddress(active?.url);
   if (active && !current) return false;
   // First-time, originless local provisioning is trusted; browser pairing uses

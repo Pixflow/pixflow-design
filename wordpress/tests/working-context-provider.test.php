@@ -7,7 +7,8 @@ function wp_json_encode($value) { return json_encode($value, JSON_THROW_ON_ERROR
 function wp_parse_url($value, $component = -1) { return parse_url($value, $component); }
 function wp_http_validate_url($value) { return str_starts_with($value, 'https://') ? $value : false; }
 function is_wp_error($value) { return false; }
-function wp_remote_request($url, $args) { $GLOBALS['requests'][] = [$url, $args]; return array_shift($GLOBALS['remote']) ?? throw new RuntimeException('Unexpected network call'); }
+require __DIR__ . '/fixtures/provider-transport-double.php';
+$provider_fixture = static function ($url, $args) { $GLOBALS['requests'][] = [$url, $args]; return array_shift($GLOBALS['remote']) ?? throw new RuntimeException('Unexpected network call'); };
 function wp_remote_retrieve_response_code($value) { return $value['status']; }
 function wp_remote_retrieve_body($value) { return json_encode($value['data']); }
 function add_query_arg($key, $value, $url) { return $url . '?' . rawurlencode($key) . '=' . rawurlencode($value); }
@@ -33,6 +34,8 @@ foreach (['openai', 'openai-custom', 'anthropic', 'azure', 'google', 'ollama', '
     $remote[] = ['status'=>200,'data'=>$body];
     $input = ['apiProtocol'=>$protocol==='openai-custom'?'openai':$protocol,'baseUrl'=>$protocol==='openai'?'https://api.openai.com/v1':'https://provider.example/v1','apiKey'=>'secret-fixture','model'=>'gpt-6-luna','turns'=>[['private'=>'do not forward']],'results'=>[['secret'=>'do not forward']]];
     if ($provider->summarize($input, 'Summarize, no tools', 'Preserve my request') !== 'Remember green') throw new RuntimeException($protocol . ' lost summary');
+    $destination = end($provider_dispatches);
+    if ($destination['base'] !== $input['baseUrl'] || $destination['protocol'] !== $input['apiProtocol']) throw new RuntimeException('Summary must authorize the exact configured provider base and protocol');
     $wire = json_decode(end($requests)[1]['body'], true);
     if (isset($wire['tools']) || str_contains(json_encode($wire), 'do not forward') || str_contains(json_encode($wire), 'secret-fixture')) throw new RuntimeException($protocol . ' leaked active state, tools or credentials into summary body');
     if ($protocol === 'openai' && !str_ends_with(end($requests)[0], '/responses')) throw new RuntimeException('Official OpenAI must use Responses');

@@ -46,7 +46,7 @@ final class WpAdminWordPressCapabilityService
         $posts = get_posts($query);
         $out = [];
         foreach ($posts as $post) {
-            if (!$post instanceof \WP_Post || !current_user_can('read_post', $post->ID)) continue;
+            if (!$post instanceof \WP_Post || !WpAdminSurfacePolicy::can_read_post_content($post)) continue;
             $out[] = $this->public_post($post);
         }
         return $out;
@@ -81,6 +81,7 @@ final class WpAdminWordPressCapabilityService
         return $this->media->list([
             'search' => (string) ($arguments['search'] ?? ''),
             'type' => in_array($type, ['image', 'audio', 'video'], true) ? $type : 'all',
+            'cursor' => $arguments['cursor'] ?? null,
             'page' => max(1, min((int) ($arguments['page'] ?? 1), 1000)),
             'perPage' => max(1, min((int) ($arguments['perPage'] ?? 25), 50)),
         ]);
@@ -98,8 +99,7 @@ final class WpAdminWordPressCapabilityService
         $taxonomy = sanitize_key((string) ($arguments['taxonomy'] ?? ''));
         $object = $taxonomy !== '' ? get_taxonomy($taxonomy) : null;
         if (!$object instanceof \WP_Taxonomy || empty($object->show_ui)) return $this->error('taxonomy_not_allowed', 'The taxonomy is not an editable WordPress taxonomy.', 403);
-        $assign = $object->cap->assign_terms ?? 'edit_posts';
-        if (!current_user_can((string) $assign)) return $this->error('target_permission_denied', 'The current user cannot assign terms in this taxonomy.', 403);
+        if (!WpAdminSurfacePolicy::can_read_taxonomy_terms($taxonomy)) return $this->error('target_permission_denied', 'The current user cannot assign terms in this taxonomy.', 403);
         $terms = get_terms([
             'taxonomy' => $taxonomy,
             'hide_empty' => false,
@@ -154,8 +154,8 @@ final class WpAdminWordPressCapabilityService
         if (!$this->is_creatable($post_type)) return $this->error('post_type_not_creatable', 'The current user cannot create this post type.', 403);
         $status = sanitize_key((string) ($arguments['status'] ?? 'draft'));
         if (!in_array($status, ['draft', 'pending', 'private', 'publish', 'future'], true)) return $this->error('status_not_allowed', 'This post status is not allowed.', 400);
-        if ($status === 'publish' && !$this->can_publish($post_type)) return $this->error('publish_forbidden', 'Publishing requires the post type publish capability.', 403);
         if ($status === 'future') return $this->error('scheduled_create_not_enabled', 'Scheduled creation requires a separately approved date contract.', 403);
+        if (!WpAdminSurfacePolicy::can_set_post_status($post_type->name, $status)) return $this->error('publish_forbidden', 'Publishing requires the post type publish capability.', 403);
         $content = (string) ($arguments['content'] ?? '');
         $builder_guard = $this->builder_content_guard($content);
         if ($builder_guard instanceof \WP_Error) return $builder_guard;
@@ -231,6 +231,10 @@ final class WpAdminWordPressCapabilityService
         $before = is_array($result['before'] ?? null) ? $result['before'] : [];
         if (!$post instanceof \WP_Post || $before === []) return $this->error('rollback_target_missing', 'The update rollback state is unavailable.', 409);
         if (!current_user_can('edit_post', $post_id)) return $this->error('target_permission_denied', 'The current user cannot roll back this post.', 403);
+        $status = (string) ($before['status'] ?? $post->post_status);
+        if ($status !== $post->post_status && !WpAdminSurfacePolicy::can_set_post_status($post->post_type, $status)) {
+            return $this->error('publish_forbidden', 'Publishing requires the post type publish capability.', 403);
+        }
         $postarr = ['ID' => $post_id];
         foreach (['title' => 'post_title', 'slug' => 'post_name', 'content' => 'post_content', 'excerpt' => 'post_excerpt', 'status' => 'post_status', 'parentId' => 'post_parent'] as $key => $wp_key) {
             if (!array_key_exists($key, $before)) continue;
@@ -272,7 +276,7 @@ final class WpAdminWordPressCapabilityService
         if (array_key_exists('status', $fields)) {
             $status = sanitize_key((string) $fields['status']);
             if (!in_array($status, ['draft', 'pending', 'private', 'publish'], true)) return $this->error('status_not_allowed', 'This post status is not allowed.', 400);
-            if ($status === 'publish' && !$this->can_publish(get_post_type_object($post->post_type))) return $this->error('publish_forbidden', 'Publishing requires the post type publish capability.', 403);
+            if (!WpAdminSurfacePolicy::can_set_post_status($post->post_type, $status)) return $this->error('publish_forbidden', 'Publishing requires the post type publish capability.', 403);
         }
         if (array_key_exists('content', $fields)) {
             $guard = $this->builder_content_guard((string) $fields['content']);
@@ -538,7 +542,7 @@ final class WpAdminWordPressCapabilityService
 
     private function readable(\WP_Post $post): bool
     {
-        return current_user_can('read_post', (int) $post->ID)
+        return WpAdminSurfacePolicy::can_read_post_content($post)
             && ($post->post_status === 'publish' || current_user_can('edit_post', (int) $post->ID));
     }
 
@@ -547,11 +551,6 @@ final class WpAdminWordPressCapabilityService
         return $post_type instanceof \WP_Post_Type && !in_array($post_type->name, ['attachment', 'revision', 'nav_menu_item'], true)
             && !empty($post_type->show_ui)
             && current_user_can($post_type->cap->create_posts ?: 'edit_posts');
-    }
-
-    private function can_publish(?\WP_Post_Type $post_type): bool
-    {
-        return $post_type instanceof \WP_Post_Type && current_user_can($post_type->cap->publish_posts ?: 'publish_posts');
     }
 
     private function post_type(string $post_type): \WP_Post_Type|\WP_Error

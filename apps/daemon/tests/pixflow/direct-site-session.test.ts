@@ -2,8 +2,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authenticateDirectOwner, redactDirectEvent, directSessionUrl } from '../../src/pixflow/direct-site-session.js';
 
 const session={endpoint:'https://site.example/?rest_route=/pixflow-design/v1/wp-admin/direct/tools',token:'pfdirect_'+'a'.repeat(64),writable:false,expiresAt:9999999999};
-afterEach(()=>vi.unstubAllGlobals());
+afterEach(()=>{ vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 describe('Direct recovery authorization',()=>{
+  it('verifies only the paired installation and requires explicit authorization on a paired worker', async () => {
+    vi.stubEnv('PIXFLOW_DESIGN_SITE_URL','https://site.example/blog');
+    const request = vi.fn().mockResolvedValue(new Response(null, {status:404}));
+    vi.stubGlobal('fetch',request);
+    const path = '/?rest_route=/pixflow-design/v1/wp-admin/direct/tools';
+    for (const site of ['https://other.example/blog','https://site.example/sibling']) {
+      await expect(authenticateDirectOwner({...session,endpoint:site+path},false)).rejects.toThrow('connected WordPress installation');
+    }
+    expect(request).not.toHaveBeenCalled();
+    await expect(authenticateDirectOwner({...session,endpoint:'https://site.example/blog'+path},false)).rejects.toMatchObject({status:403});
+    expect(request).toHaveBeenCalledTimes(1);
+  });
   it('checks the live owner and history again for each send with the same session', async () => {
     const owner = { identity: { siteId: 'site', userId: 1, blogId: 1 }, writable: false };
     const request = vi.fn()

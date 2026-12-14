@@ -10,7 +10,7 @@ type SyncModule = {
   resolveSyncContext: (options: Record<string, unknown>) => Record<string, unknown>;
 };
 
-export function registerPixflowProjectSyncRoutes(app: Express): void {
+export function registerPixflowProjectSyncRoutes(app: Express, pairedSiteUrl: () => string): void {
   // Pixflow-owned: local/WordPress project sync routes are isolated from OD's
   // generation and chat routes so pre-handoff behavior remains unchanged.
   app.get('/api/pixflow-sync/projects', async (_req: Request, res: Response) => {
@@ -37,18 +37,18 @@ export function registerPixflowProjectSyncRoutes(app: Express): void {
     try {
       const sync = await loadSyncModule();
       const body = objectBody(req.body);
+      if (body.previewPath) throw new Error('Browser exports cannot select a workstation preview file.');
       const result = await sync.exportProject({
         ...defaultSyncOptions(),
         projectId: req.params.projectId,
         wpProjectUuid: stringBody(body, 'wpProjectUuid'),
-        restBaseUrl: stringBody(body, 'restBaseUrl'),
+        restBaseUrl: projectSyncRestUrl(pairedSiteUrl(), stringBody(body, 'restBaseUrl')),
         nonce: stringBody(body, 'nonce'),
         token: stringBody(body, 'token'),
         title: stringBody(body, 'title'),
         kind: stringBody(body, 'kind') || 'project',
         visibility: stringBody(body, 'visibility') || 'site',
         summary: stringBody(body, 'summary'),
-        previewPath: stringBody(body, 'previewPath'),
         expectedVersionNumber: numberBody(body, 'expectedVersionNumber'),
         expectedFileHash: stringBody(body, 'expectedFileHash'),
         lockSessionId: stringBody(body, 'lockSessionId'),
@@ -71,7 +71,7 @@ export function registerPixflowProjectSyncRoutes(app: Express): void {
         ...defaultSyncOptions(),
         wpProjectUuid: stringBody(body, 'wpProjectUuid'),
         projectId: stringBody(body, 'projectId'),
-        restBaseUrl: stringBody(body, 'restBaseUrl'),
+        restBaseUrl: projectSyncRestUrl(pairedSiteUrl(), stringBody(body, 'restBaseUrl')),
         nonce: stringBody(body, 'nonce'),
         token: stringBody(body, 'token'),
         versionNumber: numberBody(body, 'versionNumber'),
@@ -82,6 +82,28 @@ export function registerPixflowProjectSyncRoutes(app: Express): void {
       sendError(res, error);
     }
   });
+}
+
+/** The pairing pins the installation path, including a subdirectory or multisite prefix. */
+export function projectSyncRestUrl(pairedSite: string, clientRestBase: string): string {
+  if (!pairedSite) throw new Error('Connect the WordPress site before syncing projects.');
+  const site = new URL(pairedSite);
+  if (!['https:', 'http:'].includes(site.protocol) || site.username || site.password || site.search || site.hash) {
+    throw new Error('Invalid WordPress site pairing.');
+  }
+  const hint = new URL(clientRestBase);
+  const sitePath = site.pathname.replace(/\/+$/u, '');
+  const hintPath = hint.pathname.replace(/\/+$/u, '');
+  const plainRoute = hint.searchParams.get('rest_route');
+  const namespace = '/pixflow-design/v1';
+  const matchesPath = plainRoute === null
+    ? hintPath.startsWith(sitePath + '/') && /^(?:\/index\.php)?\/[^/]+\/pixflow-design\/v1$/u.test(hintPath.slice(sitePath.length))
+    : (hintPath === sitePath || hintPath === sitePath + '/index.php') && plainRoute.replace(/\/+$/u, '') === namespace;
+  if (hint.origin !== site.origin || hint.username || hint.password || hint.hash || !matchesPath) {
+    throw new Error('The WordPress sync destination does not match the paired site.');
+  }
+  // Query-based REST routing is supported by WordPress with both plain and pretty permalinks.
+  return site.href.replace(/\/+$/u, '') + '/?rest_route=/pixflow-design/v1';
 }
 
 async function loadSyncModule(): Promise<SyncModule> {

@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { zipDirectory } from './archive.mjs';
 import { buildProjectManifest, inferProjectTitle } from './project-manifest.mjs';
-import { ensureSyncDirs, projectDir, readSyncState, resolveSyncContext, writeSyncState } from './paths.mjs';
+import { ensureSyncDirs, projectDir, projectPreviewPath, readSyncState, recordSyncedProject, resolveSyncContext } from './paths.mjs';
 import { WordPressProjectClient } from './wordpress-client.mjs';
 
 export async function exportProject(options = {}) {
@@ -15,9 +16,10 @@ export async function exportProject(options = {}) {
 
   const localDir = projectDir(context, projectId);
   if (!existsSync(localDir)) throw new Error(`Local project not found: ${projectId}`);
+  const previewPath = await projectPreviewPath(localDir, options.previewPath);
 
   const state = await readSyncState(context);
-  const existing = state.projects?.[projectId] || {};
+  const existing = Object.hasOwn(state.projects ?? {}, projectId) ? state.projects[projectId] : {};
   const client = new WordPressProjectClient({
     restBaseUrl: options.restBaseUrl,
     nonce: options.nonce,
@@ -46,7 +48,8 @@ export async function exportProject(options = {}) {
   }
 
   const versionNumber = Number(options.versionNumber || 0) || null;
-  const zipPath = path.join(context.queueRoot, `${projectId}-${Date.now()}.zip`);
+  const queued = path.join(context.queueRoot, `${projectId}-${randomUUID()}`);
+  const zipPath = queued + '.zip';
   const manifest = await buildProjectManifest({
     projectId,
     projectPath: localDir,
@@ -60,12 +63,12 @@ export async function exportProject(options = {}) {
     sha256: zipped.sha256,
     bytes: zipped.bytes,
   };
-  await fs.writeFile(path.join(context.queueRoot, `${projectId}-${Date.now()}.manifest.json`), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  await fs.writeFile(queued + '.manifest.json', `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
   const uploaded = await client.uploadVersion(wpProjectUuid, {
     archivePath: zipPath,
     manifest,
-    previewPath: options.previewPath || '',
+    previewPath,
     summary: options.summary || '',
     metadata: {
       localProjectId: projectId,
@@ -81,8 +84,7 @@ export async function exportProject(options = {}) {
     saveAsNewVersion: options.saveAsNewVersion === true || options.allowConflict === true,
   });
 
-  state.projects ||= {};
-  state.projects[projectId] = {
+  await recordSyncedProject(context, {
     localProjectId: projectId,
     wpProjectUuid,
     title,
@@ -90,8 +92,7 @@ export async function exportProject(options = {}) {
     lastSyncedHash: zipped.sha256,
     lastSyncedAt: new Date().toISOString(),
     restBaseUrl: options.restBaseUrl || '',
-  };
-  await writeSyncState(context, state);
+  });
 
   return {
     ok: true,

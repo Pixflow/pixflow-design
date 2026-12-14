@@ -8,7 +8,7 @@ use PixflowDesign\WordPress\Modules\FeatureContributions;
 use PixflowDesign\WordPress\Admin\DirectSiteWorkspace;
 use PixflowDesign\WordPress\Admin\DirectSkillCatalog;
 function get_option($key, $fallback = false) { return $fallback; }
-function current_user_can(string $capability): bool { return true; }
+function current_user_can(string $capability): bool { return $capability !== 'upload_files' || ($GLOBALS['can_upload'] ?? true); }
 function wp_json_encode($value) { return json_encode($value); }
 function get_transient($key) { return [['id'=>'imagegen','category'=>'image-generation'],['id'=>'wordpress-content']]; }
 function check($value, $message) { if (!$value) throw new RuntimeException($message); }
@@ -28,7 +28,15 @@ check(isset($workspace->help()['tools']['gutenberg.read']), 'Keep core editing')
 try { $workspace->call('media.import', [], true); throw new LogicException('Free imported generated media'); } catch (RuntimeException $error) { check(str_contains($error->getMessage(),'Pro'), 'Specific Pro error'); }
 try { $catalog->call('skills.read', ['path'=>'bundled/imagegen/SKILL.md']); throw new LogicException('Free read imagegen'); } catch (RuntimeException $error) { check(str_contains($error->getMessage(),'retired'), 'Reject retired placeholder read'); }
 check(ImageGenerationAccess::reference_allowed(dirname(__DIR__,2).'/skills/screenshot/SKILL.md'), 'Keep screenshot reference');
-$result = (new PixflowDesign\WordPress\Media\MediaGenerationService())->generate(['surface'=>'IMAGE']);
+$generation = new PixflowDesign\WordPress\Media\MediaGenerationService();
+$GLOBALS['can_upload'] = false;
+foreach (['generate', 'poll'] as $operation) {
+    $denied = $generation->$operation(['surface' => 'IMAGE']);
+    check($denied instanceof WP_Error && $denied->code === 'pixflow_media_upload_forbidden' && $denied->data['status'] === 403,
+        'Both media generation routes must deny contributors before provider access or attachment writes.');
+}
+$GLOBALS['can_upload'] = true;
+$result = $generation->generate(['surface'=>'IMAGE']);
 check($result instanceof WP_Error && $result->code==='pixflow_pro_image_generation_required' && $result->data['status']===403, 'Reject generation before entitlement/network calls');
 FeatureContributions::add('assets', static fn(): string => '');
 FeatureContributions::add('creative-skills', static fn(): string => '');

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PixflowDesign\WordPress\Http\Routes;
 
+use PixflowDesign\WordPress\Http\ProviderHttpTransport;
 use PixflowDesign\WordPress\Providers\ProviderSettingsRepository;
 
 if (!defined('ABSPATH')) {
@@ -134,7 +135,7 @@ final class ProviderSettingsRoutes
             ]);
         }
 
-        $remote = $this->remote_request($url, [
+        $remote = $this->remote_request($base_url, $protocol, $url, [
             'method' => 'GET',
             'headers' => $this->provider_models_headers($protocol, $api_key),
         ]);
@@ -224,7 +225,7 @@ final class ProviderSettingsRoutes
             ]);
         }
 
-        $remote = $this->remote_request($call['url'], [
+        $remote = $this->remote_request($base_url, $protocol, $call['url'], [
             'method' => 'POST',
             'headers' => $call['headers'],
             'body' => wp_json_encode($call['body']),
@@ -302,7 +303,7 @@ final class ProviderSettingsRoutes
             return $this->sse_response('', 'Unsupported provider protocol.', 'unknown');
         }
 
-        $remote = $this->remote_request($call['url'], [
+        $remote = $this->remote_request($base_url, $protocol, $call['url'], [
             'method' => 'POST',
             'headers' => $call['headers'],
             'body' => wp_json_encode($call['body']),
@@ -349,13 +350,14 @@ final class ProviderSettingsRoutes
         if (!$call) throw new \RuntimeException('Unsupported provider protocol.');
         // Official OpenAI uses Responses for native reasoning and tool continuity.
         // OpenAI-compatible custom providers retain their advertised chat protocol.
+        $transport_protocol = $protocol;
         if ($protocol === 'openai' && strtolower((string) wp_parse_url($base, PHP_URL_HOST)) === 'api.openai.com') $protocol = 'openai-responses';
         $call = \PixflowDesign\WordPress\Providers\ProviderAgentTurn::prepare($call,$protocol,$input['turns'] ?? [],$input['results'] ?? [],$input['images'] ?? []);
         if (($input['siteTools'] ?? true) === false) unset($call['body']['tools']);
         if (($input['contextSummary'] ?? false) === true) $call = \PixflowDesign\WordPress\Providers\ProviderAgentTurn::summary_call($call);
         // Agent turns may include reasoning and several tool calls. Connection
         // tests keep their shorter timeout; a valid agent response gets time to finish.
-        $remote = $this->remote_request($call['url'],['method'=>'POST','headers'=>$call['headers'],'body'=>wp_json_encode($call['body']),'timeout'=>120]);
+        $remote = $this->remote_request($base, $transport_protocol, $call['url'],['method'=>'POST','headers'=>$call['headers'],'body'=>wp_json_encode($call['body']),'timeout'=>120]);
         if (is_wp_error($remote)) throw new \RuntimeException($this->redact($remote->get_error_message(),[$key]));
         $status = (int) wp_remote_retrieve_response_code($remote);
         $raw = (string) wp_remote_retrieve_body($remote); $data = $this->decode_json($raw);
@@ -478,7 +480,7 @@ final class ProviderSettingsRoutes
 
     private function validate_provider_base_url(string $base_url): ?array
     {
-        if ($base_url === '' || !wp_http_validate_url($base_url)) {
+        if ($base_url === '' || !wp_parse_url($base_url, PHP_URL_HOST)) {
             return ['kind' => 'invalid_base_url', 'detail' => 'Invalid baseUrl'];
         }
         $scheme = strtolower((string) wp_parse_url($base_url, PHP_URL_SCHEME));
@@ -529,6 +531,7 @@ final class ProviderSettingsRoutes
     {
         $parts = wp_parse_url($base_url !== '' ? $base_url : 'https://aihubmix.com/v1');
         $origin = ((string) ($parts['scheme'] ?? 'https')) . '://' . ((string) ($parts['host'] ?? 'aihubmix.com'));
+        if (isset($parts['port'])) $origin .= ':' . (int) $parts['port'];
 
         return $origin . '/api/v1/models?type=' . rawurlencode($type);
     }
@@ -827,12 +830,9 @@ final class ProviderSettingsRoutes
         return '';
     }
 
-    private function remote_request(string $url, array $args): array|\WP_Error
+    private function remote_request(string $base, string $protocol, string $url, array $args): array|\WP_Error
     {
-        return wp_remote_request($url, array_merge([
-            'timeout' => self::PROVIDER_TIMEOUT,
-            'redirection' => 0,
-        ], $args));
+        return ProviderHttpTransport::request($url, $args + ['timeout' => self::PROVIDER_TIMEOUT], $base, $protocol);
     }
 
     private function decode_json(string $raw): mixed

@@ -214,8 +214,9 @@ export async function exportDiagnosticsToFile(
   }
 }
 
-export function registerDesktopDiagnosticsIpc(runtime: SidecarRuntimeContext<SidecarStamp>): () => void {
+export function registerDesktopDiagnosticsIpc(runtime: SidecarRuntimeContext<SidecarStamp>, admits: (event: Electron.IpcMainInvokeEvent) => boolean): () => void {
   const handler = async (event: Electron.IpcMainInvokeEvent): Promise<DesktopDiagnosticsExportResult> => {
+    if (!admits(event)) return { ok: false, cancelled: false, message: 'Diagnostics require the main Pixflow Design window.' };
     const senderWindow = BrowserWindow.fromWebContents(event.sender);
     return await exportDiagnosticsToFile(runtime, senderWindow);
   };

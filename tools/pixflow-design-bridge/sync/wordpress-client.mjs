@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { PROJECT_ARCHIVE_LIMITS } from './archive.mjs';
 
 export class WordPressProjectClient {
   constructor({ restBaseUrl, nonce, token, fetchImpl = fetch }) {
@@ -63,20 +64,35 @@ export class WordPressProjectClient {
     });
   }
 
-  async downloadVersion(uuid, versionNumber, destination) {
+  async downloadVersion(uuid, versionNumber, destination, maxBytes = PROJECT_ARCHIVE_LIMITS.archiveBytes) {
     const response = await this.request(this.url(`projects/${encodeURIComponent(uuid)}/versions/${Number(versionNumber || 0)}/download`), {
       method: 'GET',
     });
-    const buffer = Buffer.from(await response.arrayBuffer());
+    if (!response.body || Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body?.cancel();
+      throw new Error('Project archive is missing or exceeds the download size limit.');
+    }
     await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.writeFile(destination, buffer);
-
-    return { path: destination, bytes: buffer.length };
+    const file = await fs.open(destination, 'wx', 0o600);
+    let bytes = 0;
+    let complete = false;
+    try {
+      for await (const chunk of response.body) {
+        bytes += chunk.length;
+        if (bytes > maxBytes) throw new Error('Project archive exceeds the download size limit.');
+        await file.writeFile(chunk);
+      }
+      complete = true;
+    } finally {
+      await file.close();
+      if (!complete) await fs.rm(destination, { force: true });
+    }
+    return { path: destination, bytes };
   }
 
   async requestJson(url, init = {}) {
     const response = await this.fetchWithHeaders(url, init);
-    const text = await response.text();
+    const text = await readResponseText(response, 8 * 1024 * 1024);
     const decoded = text ? JSON.parse(text) : {};
     if (!response.ok || decoded?.ok === false) {
       throw new WordPressProjectClientError(
@@ -94,7 +110,7 @@ export class WordPressProjectClient {
   async request(url, init = {}) {
     const response = await this.fetchWithHeaders(url, init);
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
+      const text = await readResponseText(response, 8192).catch(() => '');
       throw new WordPressProjectClientError(text || `${url} returned HTTP ${response.status}`, {
         status: response.status,
         code: '',
@@ -117,7 +133,11 @@ export class WordPressProjectClient {
   }
 
   url(pathname, params = {}) {
-    const url = new URL(`${this.restBaseUrl}/${String(pathname).replace(/^\/+/, '')}`);
+    const url = new URL(this.restBaseUrl);
+    const suffix = String(pathname).replace(/^\/+/, '');
+    const route = url.searchParams.get('rest_route');
+    if (route === null) url.pathname = url.pathname.replace(/\/+$/, '') + '/' + suffix;
+    else url.searchParams.set('rest_route', route.replace(/\/+$/, '') + '/' + suffix);
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null && value !== '') {
         url.searchParams.set(key, String(value));
@@ -125,6 +145,18 @@ export class WordPressProjectClient {
     }
     return url.toString();
   }
+}
+
+async function readResponseText(response, maxBytes) {
+  if (!response.body) return '';
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of response.body) {
+    bytes += chunk.length;
+    if (bytes > maxBytes) throw new Error('WordPress project response exceeded the size limit.');
+    chunks.push(chunk);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, bytes));
 }
 
 export class WordPressProjectClientError extends Error {

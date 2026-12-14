@@ -77,8 +77,8 @@ final class CentralEntitlements
     {
         // Deliberately require a paired server credential; browser cookies/nonces do not grant token delivery.
         if (!self::enabled() || !preg_match('/^Bearer (pfwp_[A-Za-z0-9_\-]+)$/D', trim((string) $request->get_header('authorization')), $match)) return false;
-        return (new \PixflowDesign\WordPress\Admin\WpAdminPairingService())->authenticate_token($match[1]) !== null
-            && current_user_can('edit_posts');
+        // Renew the installation grant with the same authority required to pair its Bridge.
+        return (new \PixflowDesign\WordPress\Admin\WpAdminPairingService())->authenticate_token($match[1], 'manage_options') !== null;
     }
 
     public function deliver_to_bridge(): \WP_REST_Response

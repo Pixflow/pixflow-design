@@ -46,6 +46,8 @@ if(!scope.__PIXFLOW_NATIVE_PROTOTYPE__){
   });
  };
  window.addEventListener('pagehide',()=>{for(const [id,p] of pending){post({id,type:'cancel'});p.fail(new Error('Page navigated; reconnect to the existing run'));}});
- scope.__PIXFLOW_DESIGN_NATIVE_FETCH__=transport;window.fetch=transport;
+ const authorized:typeof fetch=(input,init)=>scope.PixflowSharedRuntime?.withBridgeAccess
+   ? scope.PixflowSharedRuntime.withBridgeAccess(transport,input,init) : transport(input,init);
+ scope.__PIXFLOW_DESIGN_NATIVE_FETCH__=authorized;window.fetch=authorized;
  scope.__PIXFLOW_NATIVE_PROTOTYPE__=true;post({type:'hello'});
 }

@@ -309,6 +309,7 @@ export type DesktopStatusSnapshot = {
 };
 
 export type DesktopRuntime = {
+  admitsDiagnostics(event: Electron.IpcMainInvokeEvent): boolean;
   close(): Promise<void>;
   click(input: DesktopClickInput): Promise<DesktopClickResult>;
   console(): DesktopConsoleResult;
@@ -994,7 +995,7 @@ export function isAllowedChildWindowUrl(url: string): boolean {
     // `{ action: "deny" }`, and the click is silently dropped — that
     // was the Orbit "Open artifact" no-op reported in #911. Allowing
     // `od:` here lets Electron open the link in a child BrowserWindow
-    // that inherits the same protocol registration + preload, so the
+    // that uses the same protocol registration, so the
     // live artifact preview renders normally. Dev mode is unaffected:
     // its links resolve to `http://127.0.0.1:.../...`, which is gated
     // by the separate `isHttpUrl` branch and continues to open in the
@@ -1005,7 +1006,7 @@ export function isAllowedChildWindowUrl(url: string): boolean {
     // and the user sees a "Popup blocked" alert.
     return (
       parsed.protocol === "blob:" ||
-      parsed.protocol === "od:" ||
+      (parsed.protocol === "od:" && parsed.host === 'app' && !parsed.username && !parsed.password) ||
       (parsed.protocol === "about:" && parsed.pathname === "blank")
     );
   } catch {
@@ -1031,6 +1032,25 @@ export function isAllowedEmbeddedBrowserUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Only the renderer's application routes may invoke native host actions. */
+export function isDesktopShellUrl(raw: string, entry: string | null): boolean {
+  if (!entry) return false;
+  try {
+    const url = new URL(raw);
+    const base = new URL(entry);
+    return ['od:', 'http:', 'https:'].includes(base.protocol) && !url.username && !url.password
+      && url.protocol === base.protocol && url.host === base.host
+      && (url.pathname === base.pathname || /^\/(?:projects|ui-library|skills|onboarding|media|sitemap|seo-audit|blog-studio|translations|plugins|marketplace|design-systems)(?:\/|$)/u.test(url.pathname));
+  } catch { return false; }
+}
+
+export function isMainDesktopFrame(
+  event: { sender: unknown; senderFrame: unknown },
+  contents: { mainFrame: unknown },
+): boolean {
+  return event.sender === contents && event.senderFrame != null && event.senderFrame === contents.mainFrame;
 }
 
 export function resolveDesktopStatusUrl(currentUrl: string | null, pendingUrl: string | null): string | null {
@@ -1106,9 +1126,11 @@ function createDesktopPetWindow(preloadPath: string, osLocale: string | undefine
     if (isHttpUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  petWindow.webContents.on("will-navigate", (event, url) => {
-    if (!url.includes("/desktop-pet")) event.preventDefault();
-  });
+  const restrictPetNavigation = (event: Electron.Event, url: string) => {
+    if (url !== petWindow.webContents.getURL()) event.preventDefault();
+  };
+  petWindow.webContents.on("will-navigate", restrictPetNavigation);
+  petWindow.webContents.on("will-redirect", restrictPetNavigation);
   return petWindow;
 }
 
@@ -1357,7 +1379,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   for (const channel of UPDATER_IPC_CHANNELS) {
     ipcMain.removeHandler(channel);
   }
-  ipcMain.handle("shell:open-external", async (_event, url: string) => {
+  ipcMain.handle("shell:open-external", async (event, url: string) => {
+    requireMainWindowSender(event);
     if (!isHttpUrl(url)) return false;
     try {
       await shell.openExternal(url);
@@ -1382,7 +1405,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   // import boundary while leaving web-only deployments untouched.
   ipcMain.handle(
     "dialog:pick-and-import",
-    async (_event, init?: { name?: string; skillId?: string | null; designSystemId?: string | null }) => {
+    async (event, init?: { name?: string; skillId?: string | null; designSystemId?: string | null }) => {
+      requireMainWindowSender(event);
       // Defensive failsafe for non-production runtimes (test harnesses
       // that construct createDesktopRuntime without a secret). Round-5
       // production wiring in runDesktopMain ALWAYS passes the per-process
@@ -1434,7 +1458,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   // POST are a single main-process transaction.
   ipcMain.handle(
     "dialog:pick-and-replace-working-dir",
-    async (_event, init?: { projectId?: string }) => {
+    async (event, init?: { projectId?: string }) => {
+      requireMainWindowSender(event);
       if (options.desktopAuthSecret == null) {
         return { ok: false, reason: "desktop auth secret not registered" };
       }
@@ -1471,7 +1496,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   // spends the token on POST /api/projects/:id/working-dir once the project
   // exists. Main remains the single source of filesystem paths crossing into
   // the daemon (same trust boundary as dialog:pick-and-replace-working-dir).
-  ipcMain.handle("dialog:pick-working-dir", async () => {
+  ipcMain.handle("dialog:pick-working-dir", async (event) => {
+    requireMainWindowSender(event);
     if (options.desktopAuthSecret == null) {
       return { ok: false, reason: "desktop auth secret not registered" };
     }
@@ -1509,7 +1535,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   // interpretation of mrcfps's round-3 review: "only allowing
   // openPath(projectId) for projects whose resolvedDir came from that
   // trusted flow."
-  ipcMain.handle("shell:open-path", async (_event, projectId: string) => {
+  ipcMain.handle("shell:open-path", async (event, projectId: string) => {
+    requireMainWindowSender(event);
     // Round-7 (lefarcen P2): same packaged od:// → daemon URL pivot as
     // the dialog:pick-and-import handler above.
     const apiBaseUrl =
@@ -1598,12 +1625,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
       reason: details.reason,
       exitCode: details.exitCode,
     });
-    void window.loadURL(
-      createRendererCrashHtml(
-        details.reason,
-        typeof details.exitCode === "number" ? details.exitCode : null,
-      ),
-    ).catch(() => undefined);
+    crashDocument = createRendererCrashHtml(details.reason, typeof details.exitCode === "number" ? details.exitCode : null);
+    void window.loadURL(crashDocument).catch(() => undefined);
     revealMainWindow();
   });
   window.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
@@ -1628,8 +1651,11 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     window.webContents.send(UPDATER_STATUS_EVENT, status);
   };
   const unsubscribeUpdater = options.updater?.subscribe(() => sendUpdaterStatus()) ?? (() => undefined);
+  let crashDocument = '';
+  const isMainFrame = (event: Electron.IpcMainInvokeEvent) =>
+    !window.isDestroyed() && isMainDesktopFrame(event, window.webContents);
   const requireMainWindowSender = (event: Electron.IpcMainInvokeEvent): void => {
-    if (event.sender !== window.webContents) {
+    if (!isMainFrame(event) || !isDesktopShellUrl(event.senderFrame?.url ?? '', pendingUrl ?? currentUrl)) {
       throw new Error("host IPC is only available to the main Pixflow Design window");
     }
   };
@@ -1731,13 +1757,14 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
 
   ipcMain.removeAllListeners("desktop-pet:set-visible");
   ipcMain.on("desktop-pet:set-visible", (event, visible: unknown) => {
-    if (petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
+    if (petWindow.isDestroyed() || event.sender !== petWindow.webContents || event.senderFrame !== petWindow.webContents.mainFrame) return;
     if (visible) petWindow.showInactive();
     else petWindow.hide();
   });
 
   ipcMain.removeHandler('od:print-pdf');
-  ipcMain.handle('od:print-pdf', async (_event, html: unknown, nonce: unknown, options: unknown): Promise<void> => {
+  ipcMain.handle('od:print-pdf', async (event, html: unknown, nonce: unknown, options: unknown): Promise<void> => {
+    requireMainWindowSender(event);
     if (typeof html !== 'string') {
       throw new Error('Invalid print payload: expected HTML string');
     }
@@ -1763,10 +1790,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
 
   ipcMain.removeHandler('od:capture-page');
   ipcMain.handle('od:capture-page', async (event, rawOptions: unknown): Promise<OpenDesignHostCaptureResult> => {
-    if (event.sender !== window.webContents) {
-      return { ok: false, reason: 'capture sender not allowed' };
-    }
     try {
+      requireMainWindowSender(event);
       const clip = parseCaptureClip(rawOptions);
       const image = clip
         ? await window.webContents.capturePage(clip)
@@ -1789,19 +1814,20 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   window.on("blur", () => showWindowButtons(window));
 
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedChildWindowUrl(url)) return { action: "allow" };
+    if (isAllowedChildWindowUrl(url)) return { action: "allow", overrideBrowserWindowOptions: {
+      webPreferences: { preload: '', sandbox: true, nodeIntegration: false, contextIsolation: true, webviewTag: false },
+    } };
     if (isHttpUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
 
-  window.webContents.on("will-navigate", (event, url) => {
-    if (!isHttpUrl(url) || url === currentUrl) return;
-    const currentOrigin = currentUrl ? new URL(currentUrl).origin : null;
-    const nextOrigin = new URL(url).origin;
-    if (currentOrigin === nextOrigin) return;
+  const restrictShellNavigation = (event: Electron.Event, url: string) => {
+    if (isDesktopShellUrl(url, pendingUrl ?? currentUrl)) return;
     event.preventDefault();
-    void shell.openExternal(url);
-  });
+    if (isHttpUrl(url)) void shell.openExternal(url);
+  };
+  window.webContents.on("will-navigate", restrictShellNavigation);
+  window.webContents.on("will-redirect", restrictShellNavigation);
 
   if (process.platform === "darwin") {
     // Track the in-flight fullscreen-enter window so the close handler can
@@ -1996,6 +2022,10 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   void tick();
 
   return {
+    admitsDiagnostics(event) {
+      const url = event.senderFrame?.url ?? '';
+      return isMainFrame(event) && (isDesktopShellUrl(url, pendingUrl ?? currentUrl) || (crashDocument !== '' && url === crashDocument));
+    },
     async click(input) {
       if (window.isDestroyed()) return { clicked: false, found: false };
       const selector = JSON.stringify(input.selector);

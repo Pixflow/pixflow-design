@@ -8,7 +8,11 @@ namespace {
 define('ABSPATH', __DIR__ . '/');
 class WP_Error { public function __construct(public string $code, public string $message, public array $data) {} }
 function get_current_user_id() { return 7; }
-function current_user_can($cap, $id = 0) { return $GLOBALS['permissions'][$cap] ?? false; }
+function current_user_can($cap, $id = 0) { return ($GLOBALS['permissions'][$cap] ?? false) && $id !== 14; }
+function get_post_type($id) { return 'attachment'; }
+function wp_json_encode($value) { return json_encode($value); }
+function sanitize_textarea_field($value) { return $value; }
+
 function get_option($name, $default = false) { return ['op_1' => $GLOBALS['operation']]; }
 function sanitize_key($s) { return $s; }
 function get_post($id) { return (object) ['post_type' => 'attachment']; }
@@ -36,5 +40,17 @@ $permissions = ['read_post' => true];
 verify($plane->rollback(['operationId' => 'op_1']) instanceof WP_Error, 'Read-only media permission allowed rollback');
 $permissions['edit_post'] = true;
 verify($plane->rollback(['operationId' => 'op_1'])['status'] === 'unavailable', 'Authorized media target was rejected');
-echo "Rollback boundary: 5 checks passed\n";
+$capability = ['permission' => ['required' => ['upload_files'], 'targetType' => 'site']];
+$operation['handler'] = 'list_media';
+$operation['arguments'] = [];
+$operation['result'] = ['total'=>2, 'availableTypes'=>['audio'], 'items'=>[['attachmentId'=>13], ['attachmentId'=>14]]];
+$operation['rollback'] = ['supported'=>true, 'beforeDocument'=>'private fixture'];
+verify($plane->operation('op_1') instanceof WP_Error, 'A historical operation must recheck the current capability.');
+$permissions['upload_files'] = true;
+$public = $plane->operation('op_1');
+verify($public['result']['items'] === [['attachmentId'=>13]] && $public['result']['total'] === null && !isset($public['result']['availableTypes']), 'Historical media views must recheck the attachment and aggregate permissions.');
+verify($public['rollback']['beforeDocument'] === ['redacted'=>true], 'Historical operation metadata must redact private rollback content.');
+$operation['siteId'] = 'other';
+verify($plane->operation('op_1') instanceof WP_Error, 'Historical operations must remain site-bound.');
+echo "Rollback and historical-read boundaries: 9 checks passed\n";
 }
