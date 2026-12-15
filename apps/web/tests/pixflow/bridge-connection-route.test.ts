@@ -160,3 +160,33 @@ it('drops the connected label on rejection and keeps the revoked state on reload
     expect(win.pixflowDesignBridgeStatus.state).toBe('revoked');
   } finally { dom.window.close(); }
 });
+
+it('keeps current-site access separate from worker readiness across revocation and reconnect', async () => {
+  const dom = new JSDOM('<body/>', { url: 'https://site.test', runScripts: 'outside-only', pretendToBeVisual: true });
+  try {
+    const win = dom.window as any;
+    win.pixflowDesignAdminBridge = { siteHash: 'site' };
+    win.pixflowDesignBridgeStatus = { state: 'revoked' };
+    win.fetch = async () => Response.json({ sites: ['site', 'other'].map(key => ({ key, state: 'ready', url: 'https://' + key + '.test' })) });
+    win.eval(readFileSync(resolve(import.meta.dirname, '../../../../wordpress/assets/pixflow-design-floating-panel.js'), 'utf8'));
+    const control = win.PixflowDesignFloatingPanel.createBridgeStatusControl({});
+    win.document.body.append(control);
+    control.querySelector('.pixflow-agent-bridge-status__identity').click();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const [own, other] = win.document.querySelectorAll('.pixflow-bridge-sites__site');
+    const change = (state: string) => {
+      win.pixflowDesignBridgeStatus = { state };
+      win.dispatchEvent(new win.CustomEvent('pixflow-design:bridge-status', { detail: { state } }));
+    };
+    expect(own.querySelector('.pixflow-bridge-sites__state').textContent).toBe('Bridge disconnected');
+    expect(own.querySelector('button').hidden).toBe(true);
+    expect(other.querySelector('.pixflow-bridge-sites__state').textContent).toBe('Connected');
+    change('connected');
+    expect(own.querySelector('button').hidden).toBe(false);
+    expect(own.querySelector('.pixflow-bridge-sites__state').textContent).toBe('Connected');
+    change('revoked');
+    expect(own.querySelector('button').hidden).toBe(true);
+    expect(other.querySelector('button').hidden).toBe(false);
+    control.destroy();
+  } finally { dom.window.close(); }
+});
