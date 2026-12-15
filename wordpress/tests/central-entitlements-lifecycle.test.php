@@ -53,6 +53,44 @@ $challenge=['challenge_id'=>'qa-challenge','nonce'=>'qa-nonce','expires_at'=>$no
 $grants=['ok'=>true,'entitlements'=>['wordpress'=>['token'=>central_token('pixflow-design-wordpress-local')],'bridge'=>['token'=>central_token('pixflow-design-bridge')]]];
 $GLOBALS['responses']=[response(200,$challenge),response(200,$grants),response(200,$jwks)];
 $client=new CentralEntitlements();
+$baseline = $GLOBALS['options'];
+foreach (['installation_conflict','network_unavailable','ok'] as $case) {
+    $GLOBALS['options'] = $baseline;
+    unset($GLOBALS['options']['pixflow_design_site_license_cache']);
+    $GLOBALS['responses'] = [
+        response(200,['valid'=>true,'access_granted'=>true,'status'=>'active','license_id'=>'native-qa','activation_limit'=>1000,'activations_count'=>7]),
+        response(200,$challenge),
+        $case === 'ok' ? response(200,$grants) : ($case === 'network_unavailable' ? response(503) : response(409,['code'=>$case])),
+    ];
+    if ($case === 'ok') $GLOBALS['responses'][] = response(200,$jwks);
+    $service = new \PixflowDesign\WordPress\License\LicenseService();
+    $result = $service->validate('fixture-key');
+    foreach ([$result['valid'],$result['access_granted'],$result['license']['valid']] as $decision) {
+        check($decision === ($case === 'ok'), 'Validation disagrees with the signed site decision for '.$case);
+    }
+    check($result['runtime_ready'] && $result['license']['activations_count'] === 7, 'Free access or usage lost');
+    if ($case === 'ok') continue;
+    check($result['last_error'] === $case && $result['license']['message'] === $result['message'] && $result['message'] !== '', 'Missing site verification reason');
+    if ($case === 'installation_conflict') {
+        $count = count($GLOBALS['requests']);
+        check(str_contains($service->status()['license']['message'], 'Site recovery'), 'Recovery guidance lost on reload');
+        check($client->refresh()['code'] === 'installation_conflict', 'A scheduled check erased the conflict');
+        check(count($GLOBALS['requests']) === $count, 'Conflict retried automatically');
+        $GLOBALS['responses'] = [
+            response(200,['valid'=>true,'access_granted'=>true,'status'=>'active','license_id'=>'native-qa']),
+            response(200,$challenge), response(409,['code'=>'installation_conflict']),
+        ];
+        $service->validate('fixture-key');
+        check(str_ends_with($GLOBALS['requests'][$count+2][0], '/enroll'), 'Manual retry tried refreshing a site that never enrolled');
+    } else {
+        check(isset($GLOBALS['scheduled'][CentralEntitlements::REFRESH_HOOK]), 'Outage retry not scheduled');
+        $GLOBALS['responses'] = [response(200,$challenge),response(200,$grants),response(200,$jwks)];
+        check($client->refresh()['ok'] && $service->status()['license']['valid'], 'Retry did not restore access');
+    }
+}
+$GLOBALS['options']=$baseline;
+$GLOBALS['requests']=$GLOBALS['scheduled']=$GLOBALS['transients']=[];
+$GLOBALS['responses']=[response(200,$challenge),response(200,$grants),response(200,$jwks)];
 // Updating a customer with a saved current-authority key must establish the
 // missing signed installation without asking them to paste that key again.
 $migrated=(new \PixflowDesign\WordPress\License\LicenseService())->status();

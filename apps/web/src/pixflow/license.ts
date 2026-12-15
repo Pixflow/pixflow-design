@@ -669,7 +669,13 @@ function mutatePixflowLicense(operation: 'validate' | 'reset' | 'recovery/comple
       response = await requestWordPressRest<PixflowLicenseStatus & { message?: string }>('license/status');
     }
     if (generation !== licenseMutationGeneration && latestLicenseMutation) return latestLicenseMutation;
-    if (!response.ok) throw new Error(response.body?.message ?? `Pixflow license ${operation} failed.`);
+    // A saved key with an unverified installation supersedes any cached Pro
+    // decision. Other errors (including an invalid replacement key) do not.
+    const inactiveSite = operation === 'validate' && [403, 503].includes(response.status)
+      && (response.body as { status?: string } | null)?.status === 'installation_unverified'
+      && response.body.license?.valid === false && response.body.central_entitlement?.enabled === true
+      && response.body.central_entitlement.valid === false;
+    if (!response.ok && !inactiveSite) throw new Error(response.body?.message ?? `Pixflow license ${operation} failed.`);
     const committedGeneration = ++licenseMutationGeneration;
     if (!hasLicenseDecision(response.body)) throw new Error('Could not read Pixflow license status.');
     writeCachedPixflowLicenseStatus(response.body);

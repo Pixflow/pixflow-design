@@ -37,6 +37,10 @@ try {
     $summary=SupportJournal::snapshot();
     check($summary['available'] && count($summary['entries'])===2, 'Events did not survive a new PHP process');
     check($summary['entries'][0]['check']==='bridge:signature' && !str_contains(json_encode($summary),'PRIVATE'), 'Sensitive text recorded');
+    SupportJournal::record('licence','access-denied',0,'','installation_conflict');
+    SupportJournal::record('licence','access-denied',0,'','PRIVATE_TEXT');
+    $diagnostics = json_encode(SupportJournal::snapshot()['entries']);
+    check(str_contains($diagnostics, 'installation_conflict') && !str_contains($diagnostics, 'PRIVATE_TEXT'), 'Installation failure classification or redaction failed');
     $process=proc_open([PHP_BINARY,'-d','display_errors=0','-d','log_errors=0',__FILE__,$root,'fatal'],[], $pipes);
     check(is_resource($process) && proc_close($process)!==0,'Fatal fixture did not terminate');
     $rows=SupportJournal::snapshot()['entries'];

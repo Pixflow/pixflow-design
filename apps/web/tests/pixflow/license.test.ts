@@ -395,6 +395,19 @@ describe('Pixflow license status cache', () => {
     );
   });
 
+  it('replaces stale Pro access with the inactive decision after verification fails', async () => {
+    const { sessionStorage } = installWordPressWindow();
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ checkedAt: Date.now(), value: licenseStatus(true) }));
+    const failed = {
+      status: 'installation_unverified', requires_license: false,
+      license: { present: true, valid: false, status: 'inactive', message: 'Use Site recovery.' },
+      central_entitlement: { enabled: true, valid: false, code: 'installation_conflict' },
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 403, json: async () => failed })));
+    const { validatePixflowLicense } = await import('../../src/pixflow/license');
+    expect((await validatePixflowLicense('fixture')).license.valid).toBe(false);
+    expect(JSON.parse(String(sessionStorage.getItem(CACHE_KEY))).value.license.message).toBe('Use Site recovery.');
+  });
   it('replaces stale invalid cache immediately after validation succeeds', async () => {
     const { sessionStorage } = installWordPressWindow();
     sessionStorage.setItem(CACHE_KEY, JSON.stringify({

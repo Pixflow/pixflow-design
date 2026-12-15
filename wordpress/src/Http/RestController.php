@@ -1625,7 +1625,8 @@ class RestController
         $license_key = is_array($body) ? (string) ($body['license_key'] ?? '') : '';
         $result = $this->license_service->validate($license_key);
 
-        return $this->json_response($result, !empty($result['valid']) ? 200 : 403);
+        $unavailable = ($result['last_error'] ?? '') === 'network_unavailable';
+        return $this->json_response($result, !empty($result['valid']) ? 200 : ($unavailable ? 503 : 403));
     }
 
     public function handle_license_reset(): \WP_REST_Response

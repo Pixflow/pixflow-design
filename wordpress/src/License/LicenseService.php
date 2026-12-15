@@ -147,9 +147,9 @@ final class LicenseService
         if (!$this->cache->persist($site_fingerprint, $license_key, $body, $this->validation_url(), $expected_cache))
             return $this->denied('license_state_changed', 'Licence settings changed during verification. Refresh the status before retrying.');
 
-        if (CentralEntitlements::enabled()) {
-            (new CentralEntitlements())->enroll($license_key, $expected_entitlement);
-        }
+        $enrollment = CentralEntitlements::enabled()
+            ? (new CentralEntitlements())->enroll($license_key, $expected_entitlement)
+            : null;
 
         $license = $this->site_scoped_license_summary();
         $response = [
@@ -163,7 +163,7 @@ final class LicenseService
             'upstream' => $this->public_upstream_fields($body),
         ];
 
-        $response = $this->with_bridge_entitlement($response, $license);
+        $response = $this->with_bridge_entitlement($response, $license, $enrollment);
         $this->write_status_cache($response);
 
         return $response;
@@ -290,7 +290,20 @@ final class LicenseService
         return trim((string) ($payload['license_key'] ?? ''));
     }
 
-    private function with_bridge_entitlement(array $response, array $license): array
+    private static function verification_message(string $reason): string
+    {
+        return match ($reason) {
+            'installation_conflict', 'installation_key_mismatch' => 'This site is already linked to another installation. Use Site recovery to reconnect it.',
+            'network_unavailable' => 'Pixflow could not reach the site verification service. Your key is saved. WordPress will retry automatically.',
+            'refresh_in_progress', 'entitlement_state_changed' => 'The site connection changed during verification. Refresh the licence status before trying again.',
+            'installation_key_unavailable' => 'WordPress could not create the site verification key. Ask your host to check PHP OpenSSL support.',
+            'license_reset', 'site_deactivated', 'license_revoked', 'license_denied', 'license_expired', 'user_suspended' => 'Pro access is disabled for this installation. Check the licence and active sites in your Pixflow account.',
+            'license_authority_mismatch' => 'The saved licence does not match this site or licensing server. Check the WordPress site address.',
+            default => 'Pixflow could not verify this installation. Export diagnostics from Settings > About so support can check the site connection.',
+        };
+    }
+
+    private function with_bridge_entitlement(array $response, array $license, ?array $enrollment = null): array
     {
         if (CentralEntitlements::enabled()) {
             // Central bearer grants are delivered server-to-server, never in browser status.
@@ -298,6 +311,19 @@ final class LicenseService
             $ready = ($response['central_entitlement']['valid'] ?? false) === true;
             $response['runtime_ready'] = true;
             $response['license']['valid'] = ($license['valid'] ?? false) === true && $ready;
+            // A valid key alone does not activate Pro. Keep Free available and
+            // preserve the saved identity for recovery without exposing a token.
+            if (!$response['license']['valid'] && ($enrollment !== null || ($license['valid'] ?? false))) {
+                $code = ($response['central_entitlement']['code'] ?? '') ?: ($enrollment['code'] ?? 'installation_unverified');
+                $response['license']['status'] = 'inactive';
+                $response['license']['message'] = self::verification_message($code);
+                if ($enrollment !== null) {
+                    $response['valid'] = $response['access_granted'] = false;
+                    $response['status'] = 'installation_unverified';
+                    $response['last_error'] = $code;
+                    $response['message'] = $response['license']['message'];
+                }
+            }
             // Reuse the existing verified licence. Reading migration guidance
             // must never enroll again, allocate a site or start a trial.
             $response['pro'] = (new ProInstallation())->status($response['license']['valid'], !empty($license['license_id']));

@@ -159,7 +159,7 @@ final class CentralEntitlements
             }
             $existing = $this->verified($old, 'wordpress', 'wordpress:mutate');
             if ($existing !== null && time() < $existing['refresh_after']) return ['ok' => true];
-            return $this->refresh($expected_state === null ? null : $old);
+            return $this->refresh($old, true);
         }
         $state = ['installation' => $installation, 'epoch' => (int) ($old['epoch'] ?? 0) + 1, 'license_id' => '', 'tokens' => [], 'keys' => [], 'denied' => true, 'network_unavailable' => false, 'revision' => 0];
         if (!$this->replace_state($old, $state)) return ['ok' => false, 'code' => 'entitlement_state_changed'];
@@ -206,12 +206,16 @@ final class CentralEntitlements
         }
     }
 
-    public function refresh(?array $expected_state = null): array
+    public function refresh(?array $expected_state = null, bool $enrolling = false): array
     {
         if (!self::enabled()) return ['ok' => false];
         $state = $this->state();
         if ($expected_state !== null && $state !== $expected_state) return ['ok' => false, 'code' => 'entitlement_state_changed'];
         if (empty($state['installation']['id'])) return ['ok' => false, 'code' => 'installation_missing'];
+        // A rejected first registration has no installation to refresh. Only
+        // retry its original signed enrollment when validating the key again.
+        $conflict = ($state['denial_code'] ?? '') === 'installation_conflict' && empty($state['license_id']);
+        if ($conflict && !$enrolling) return ['ok' => false, 'code' => 'installation_conflict'];
         $installation = $state['installation'];
         $payload = (new LicenseCache())->private_payload();
         if (empty($payload['license_key']) || ($payload['validation_url'] ?? '') !== (new LicenseService())->validation_url()
@@ -228,7 +232,7 @@ final class CentralEntitlements
             // An interrupted first enrollment has no refreshable grant yet.
             // Both scheduled recovery and an explicit retry reuse its identity.
             if (empty($state['tokens']) && empty($state['license_id'])
-                && (empty($state['denial_code']) || $this->is_verification_failure($state))) {
+                && ($conflict || empty($state['denial_code']) || $this->is_verification_failure($state))) {
                 return $this->exchange('enroll', $state, ['installation_id' => $installation['id'], 'license_key' => $payload['license_key'],
                     'site_url' => $installation['site_url'], 'public_key_pem' => $installation['public_key_pem']]);
             }
@@ -298,7 +302,7 @@ final class CentralEntitlements
         return ['enabled' => self::enabled(), 'valid' => $claims !== null,
             'offline' => $claims !== null && time() >= $claims['exp'],
             'expires_at' => $claims['exp'] ?? 0, 'offline_until' => $claims['offline_until'] ?? 0,
-            'code' => $state['denial_code'] ?? '',
+            'code' => ($state['denial_code'] ?? '') ?: ($claims === null && !empty($state['network_unavailable']) ? 'network_unavailable' : ''),
             'verification_check' => ($state['denial_code'] ?? '') === 'invalid_central_entitlement' ? ($state['verification_check'] ?? null) : null];
     }
 
