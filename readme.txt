@@ -33,6 +33,14 @@ Update the Bridge before updating the plugin. Your existing plugin becomes Free.
 
 == Changelog ==
 
+= 2.4.1 =
+
+**Fixed**
+
+* Setup and Settings show Connect this site when Bridge is running and the site has never been paired. If access was revoked, choose Reconnect.
+* The floating panel stops showing a revoked site as Connected and hides Free memory even if its local worker is still running.
+* WordPress distinguishes temporary connection problems from a licence that no longer grants access. Settings shows what to check and where to find diagnostics.
+
 = 2.4.0 =
 
 **Added**
