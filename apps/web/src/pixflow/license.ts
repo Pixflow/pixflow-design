@@ -52,6 +52,17 @@ export type PixflowLicenseStatus = {
 const LICENSE_STATUS_SESSION_CACHE_KEY = 'pixflow-design:license-status-cache';
 const LICENSE_STATUS_CACHE_MS = 30_000;
 
+// sessionStorage follows the tab across WordPress installations on one
+// origin. Never reuse the previous site's or administrator's decision.
+function licenseScope(): string {
+  const config = getPixflowWordPressConfig({persist: false});
+  return JSON.stringify([config?.siteHash, config?.restBaseUrl, config?.restRouteBaseUrl, config?.userId]);
+}
+
+function requireLicenseScope(scope: string): void {
+  if (scope !== licenseScope()) throw new Error('The WordPress site or user changed. Refresh the licence status.');
+}
+
 function hasLicenseDecision(status: PixflowLicenseStatus | null | undefined): status is PixflowLicenseStatus {
   // Older sites can return a decision without the newer display metadata.
   return typeof status?.license?.valid === 'boolean';
@@ -60,17 +71,20 @@ function hasLicenseDecision(status: PixflowLicenseStatus | null | undefined): st
 function readCachedPixflowLicenseStatus(): PixflowLicenseStatus | null {
   if (typeof window === 'undefined') return null;
   const cached = window.__PIXFLOW_DESIGN_LICENSE_STATUS_CACHE__;
-  if (cached && hasLicenseDecision(cached.value) && Date.now() - cached.checkedAt < LICENSE_STATUS_CACHE_MS) {
+  const scope = licenseScope();
+  const fresh = (at: number) => Number.isFinite(at) && at <= Date.now() && Date.now() - at < LICENSE_STATUS_CACHE_MS;
+  if (cached?.scope === scope && hasLicenseDecision(cached.value) && fresh(cached.checkedAt)) {
     return cached.value;
   }
   try {
     const raw = window.sessionStorage.getItem(LICENSE_STATUS_SESSION_CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { checkedAt?: number; value?: PixflowLicenseStatus };
-    if (!hasLicenseDecision(parsed.value) || Date.now() - Number(parsed.checkedAt || 0) >= LICENSE_STATUS_CACHE_MS) return null;
+    const parsed = JSON.parse(raw) as { scope?: string; checkedAt: number; value?: PixflowLicenseStatus };
+    if (parsed.scope !== scope || !hasLicenseDecision(parsed.value) || !fresh(parsed.checkedAt)) return null;
     window.__PIXFLOW_DESIGN_LICENSE_STATUS_CACHE__ = {
+      scope,
       value: parsed.value,
-      checkedAt: Number(parsed.checkedAt || Date.now()),
+      checkedAt: parsed.checkedAt,
     };
     return parsed.value;
   } catch {
@@ -81,6 +95,7 @@ function readCachedPixflowLicenseStatus(): PixflowLicenseStatus | null {
 function writeCachedPixflowLicenseStatus(status: PixflowLicenseStatus): void {
   if (typeof window === 'undefined') return;
   const cached = {
+    scope: licenseScope(),
     value: status,
     checkedAt: Date.now(),
   };
@@ -114,6 +129,8 @@ let listenerInstalled = false;
 // WordPress state.
 let licenseMutationGeneration = 0;
 let latestLicenseMutation: Promise<PixflowLicenseStatus> | null = null;
+let statusReadSequence = 0;
+let committedStatusRead = 0;
 let featureRuntimeSignature = '';
 // This hint skips browser setup only. The Bridge enforces its current grant on
 // every protected request, including when another tab changes the pairing.
@@ -143,11 +160,15 @@ function chatPairingScope(): string {
 }
 
 async function publishLicenseStatus(status: PixflowLicenseStatus, generation: number, force = false): Promise<void> {
-  const signature = JSON.stringify([status.license.valid, status.central_entitlement?.valid, status.pro?.installation, status.pro?.eligible]);
+  const scope = licenseScope();
+  const current = () => generation === licenseMutationGeneration && window.__PIXFLOW_DESIGN_LICENSE_STATUS_CACHE__?.value === status
+    && window.__PIXFLOW_DESIGN_LICENSE_STATUS_CACHE__.scope === scope && licenseScope() === scope;
+  if (!current()) return;
+  const signature = JSON.stringify([scope, status.license.valid, status.central_entitlement?.valid, status.pro?.installation, status.pro?.eligible]);
   if (featureRuntimeSignature && featureRuntimeSignature !== signature) rememberChatPairing('');
   if (force || featureRuntimeSignature !== signature) {
-    await refreshPixflowFeatureRuntime(() => requestWordPressRest('license/features'), () => generation === licenseMutationGeneration);
-    if (generation !== licenseMutationGeneration) return;
+    await refreshPixflowFeatureRuntime(() => requestWordPressRest('license/features'), current);
+    if (!current()) return;
     featureRuntimeSignature = signature;
   }
   if (generation !== licenseMutationGeneration) return;
@@ -172,6 +193,7 @@ declare global {
       workspaceInitiallyVisible?: boolean;
     };
     __PIXFLOW_DESIGN_LICENSE_STATUS_CACHE__?: {
+      scope: string;
       value: PixflowLicenseStatus;
       checkedAt: number;
     };
@@ -565,15 +587,27 @@ async function readPixflowLicenseStatus(
     };
   }
 
+  const scope = licenseScope();
+  const requestGeneration = licenseMutationGeneration;
   const cached = options.force ? null : readCachedPixflowLicenseStatus();
   if (cached && isReusableCachedLicenseStatus(cached)) {
     await syncBridgeEntitlement(cached);
-    await publishLicenseStatus(cached, licenseMutationGeneration);
-    return cached;
+    await publishLicenseStatus(cached, requestGeneration);
+    requireLicenseScope(scope);
+    if (requestGeneration !== licenseMutationGeneration && latestLicenseMutation) return latestLicenseMutation;
+    return readCachedPixflowLicenseStatus() ?? cached;
   }
 
-  const requestGeneration = licenseMutationGeneration;
+  const sequence = ++statusReadSequence;
   const response = await requestWordPressRest<PixflowLicenseStatus>('license/status');
+  requireLicenseScope(scope);
+  // Focus, reload and recovery can overlap. Only a newer completed read can
+  // supersede this one, and chat admission still checks its own server reply.
+  if (!forAdmission && sequence < committedStatusRead) {
+    const newer = readCachedPixflowLicenseStatus();
+    if (newer) return newer;
+    throw new Error('Could not read Pixflow license status.');
+  }
   if (!response.ok) {
     throw new Error((response.body as { message?: string })?.message ?? 'Could not read Pixflow license status.');
   }
@@ -593,11 +627,13 @@ async function readPixflowLicenseStatus(
 
   if (!hasLicenseDecision(response.body)) throw new Error('Could not read Pixflow license status.');
   if (forAdmission) return response.body;
+  committedStatusRead = sequence;
   writeCachedPixflowLicenseStatus(response.body);
   await syncBridgeEntitlement(response.body);
   await publishLicenseStatus(response.body, requestGeneration, options.force);
+  requireLicenseScope(scope);
   if (requestGeneration !== licenseMutationGeneration && latestLicenseMutation) return latestLicenseMutation;
-  return response.body;
+  return readCachedPixflowLicenseStatus() ?? response.body;
 }
 
 export function validatePixflowLicense(licenseKey: string): Promise<PixflowLicenseStatus> {
@@ -660,13 +696,16 @@ export function resetPixflowLicense(): Promise<PixflowLicenseStatus> {
 /** Only the most recent user mutation may publish license state into this session. */
 function mutatePixflowLicense(operation: 'validate' | 'reset' | 'recovery/complete', body?: Record<string, unknown>): Promise<PixflowLicenseStatus> {
   rememberChatPairing('');
+  const scope = licenseScope();
   const generation = ++licenseMutationGeneration;
   const mutation = (async (): Promise<PixflowLicenseStatus> => {
-    let response = await requestWordPressRest<PixflowLicenseStatus & { message?: string }>(`license/${operation}`, {
+    let response = await requestWordPressRest<PixflowLicenseStatus & { message?: string; saved_license_refused?: boolean }>(`license/${operation}`, {
       method: 'POST', ...(body ? { body } : {}),
     });
+    requireLicenseScope(scope);
     if (response.ok && operation === 'recovery/complete') {
       response = await requestWordPressRest<PixflowLicenseStatus & { message?: string }>('license/status');
+      requireLicenseScope(scope);
     }
     if (generation !== licenseMutationGeneration && latestLicenseMutation) return latestLicenseMutation;
     // A saved key with an unverified installation supersedes any cached Pro
@@ -675,7 +714,10 @@ function mutatePixflowLicense(operation: 'validate' | 'reset' | 'recovery/comple
       && (response.body as { status?: string } | null)?.status === 'installation_unverified'
       && response.body.license?.valid === false && response.body.central_entitlement?.enabled === true
       && response.body.central_entitlement.valid === false;
-    if (!response.ok && !inactiveSite) throw new Error(response.body?.message ?? `Pixflow license ${operation} failed.`);
+    const refusedSavedKey = operation === 'validate' && response.status === 403
+      && response.body?.saved_license_refused === true && response.body.license?.valid === false
+      && response.body.license.present === false;
+    if (!response.ok && !inactiveSite && !refusedSavedKey) throw new Error(response.body?.message ?? `Pixflow license ${operation} failed.`);
     const committedGeneration = ++licenseMutationGeneration;
     if (!hasLicenseDecision(response.body)) throw new Error('Could not read Pixflow license status.');
     writeCachedPixflowLicenseStatus(response.body);

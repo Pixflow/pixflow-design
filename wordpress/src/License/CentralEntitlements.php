@@ -63,7 +63,7 @@ final class CentralEntitlements
         (new BridgePairing())->register();
         (new InstallationRecovery())->register();
         (new TrialSiteVerification())->register();
-        add_action(self::REFRESH_HOOK, [$this, 'refresh']);
+        add_action(self::REFRESH_HOOK, [$this, 'refresh'], 10, 0);
         add_filter('rest_request_before_callbacks', [$this, 'authorize_rest'], 10, 3);
         add_action('rest_api_init', function (): void {
             register_rest_route('pixflow-design/v1', '/license/central-bridge', [
@@ -139,18 +139,19 @@ final class CentralEntitlements
     public function enroll(string $license_key, ?array $expected_state = null): array
     {
         if (!self::enabled()) return ['ok' => false, 'code' => 'central_entitlements_disabled'];
+        $expected_state ??= $this->state();
         if (!self::validation_url_matches((new LicenseService())->validation_url())) {
-            $this->deny('license_authority_mismatch');
+            if (!$this->record_denial('license_authority_mismatch', $expected_state)) return ['ok' => false, 'code' => 'entitlement_state_changed'];
             return ['ok' => false, 'code' => 'license_authority_mismatch'];
         }
         try {
             $installation = (new InstallationProof())->load_or_create(self::authority(), $license_key);
         } catch (\Throwable) {
-            $this->deny('installation_key_unavailable');
+            if (!$this->record_denial('installation_key_unavailable', $expected_state)) return ['ok' => false, 'code' => 'entitlement_state_changed'];
             return ['ok' => false, 'code' => 'installation_key_unavailable'];
         }
         $old = $this->state();
-        if ($expected_state !== null && $old !== $expected_state) return ['ok' => false, 'code' => 'entitlement_state_changed'];
+        if ($old !== $expected_state) return ['ok' => false, 'code' => 'entitlement_state_changed'];
         if (($old['installation']['id'] ?? '') === $installation['id']) {
             if ($old['installation'] !== $installation) {
                 $before = $old;
@@ -212,6 +213,12 @@ final class CentralEntitlements
         $state = $this->state();
         if ($expected_state !== null && $state !== $expected_state) return ['ok' => false, 'code' => 'entitlement_state_changed'];
         if (empty($state['installation']['id'])) return ['ok' => false, 'code' => 'installation_missing'];
+        // A scheduled job from before a reset or withdrawal cannot re-enable
+        // access. Trial-domain verification can still recover on a later refresh.
+        $denial = $state['denial_code'] ?? '';
+        if (!$enrolling && !empty($state['denied']) && in_array($denial, ['license_reset', 'license_revoked', 'license_denied', 'trial_access_expired', 'site_deactivated', 'user_suspended'], true)) {
+            return ['ok' => false, 'code' => $denial];
+        }
         // A rejected first registration has no installation to refresh. Only
         // retry its original signed enrollment when validating the key again.
         $conflict = ($state['denial_code'] ?? '') === 'installation_conflict' && empty($state['license_id']);
@@ -284,15 +291,27 @@ final class CentralEntitlements
 
     public function deny(string $code): void
     {
-        $state = $this->state();
+        $this->record_denial($code);
+    }
+
+    public function refuse_saved_license(array $expected): void
+    {
+        if ($expected !== []) $this->record_denial('license_denied', $expected);
+    }
+
+    private function record_denial(string $code, ?array $expected = null): bool
+    {
+        $state = $expected ?? $this->state();
         $state['denied'] = true;
         $state['epoch'] = (int) ($state['epoch'] ?? 0) + 1;
         $state['denial_code'] = $code;
         $state['tokens'] = [];
         $state['network_unavailable'] = false;
-        update_option(self::OPTION, $state, false);
+        if ($expected === null) update_option(self::OPTION, $state, false);
+        elseif (!$this->replace_state($expected, $state)) return false;
         \PixflowDesign\WordPress\Diagnostics\SupportJournal::record('licence', 'access-denied', 0, '', $code);
         if (class_exists(\PixflowDesign\WordPress\Templates\TemplateContentCache::class)) \PixflowDesign\WordPress\Templates\TemplateContentCache::clear();
+        return true;
     }
 
     public function status(): array
@@ -422,7 +441,7 @@ final class CentralEntitlements
         }
         $claims = $this->verified($state, 'wordpress', 'wordpress:mutate');
         $state['revision'] = $claims['revocation_version'];
-        if (!$this->commit_exchange($state)) return ['ok' => false, 'code' => 'entitlement_state_changed'];
+        if (!$this->replace_state($before_exchange, $state)) return ['ok' => false, 'code' => 'entitlement_state_changed'];
         if (!empty($before_exchange['denial_code']) || !empty($before_exchange['network_unavailable'])) {
             \PixflowDesign\WordPress\Diagnostics\SupportJournal::record('licence', 'recovered');
         }
@@ -460,9 +479,14 @@ final class CentralEntitlements
     private function transport_failure(array $state, int $http = 0): array
     {
         // An explicit denial is never erased by a later network outage.
+        $before = $state;
         $state['network_unavailable'] = true;
+        // MySQL reports zero changed rows for a repeat outage. Accept only
+        // that exact no-op after replace_state has invalidated the option cache.
+        if (!$this->replace_state($before, $state) && ($before !== $state || $this->state() !== $state)) {
+            return ['ok' => false, 'code' => 'entitlement_state_changed'];
+        }
         \PixflowDesign\WordPress\Diagnostics\SupportJournal::record('licence', 'transport-failed', $http);
-        $this->commit_exchange($state);
         $this->schedule_refresh(time() + 60);
         return ['ok' => false, 'code' => 'network_unavailable'];
     }
@@ -475,21 +499,18 @@ final class CentralEntitlements
         $body = json_decode((string) ($response['body'] ?? ''), true);
         $code = is_array($body) ? ($body['code'] ?? $body['error']['code'] ?? null) : null;
         if (!is_string($code) || $code === '') return $this->reject_unverified($state, 'authority:unreadable_response');
-        $this->deny($code);
+        if (!$this->record_denial($code, $state)) return ['ok' => false, 'code' => 'entitlement_state_changed'];
         return ['ok' => false, 'code' => $code];
     }
 
     private function schedule_refresh(?int $at = null): void
     {
-        if (!wp_next_scheduled(self::REFRESH_HOOK)) wp_schedule_single_event($at ?? time() + 1, self::REFRESH_HOOK);
-    }
-
-    private function commit_exchange(array $state): bool
-    {
-        $latest = $this->state();
-        if (($latest['installation']['id'] ?? '') !== ($state['installation']['id'] ?? '')
-            || ($latest['epoch'] ?? 0) !== ($state['epoch'] ?? 0)) return false;
-        return $this->replace_state($latest, $state);
+        $next = wp_next_scheduled(self::REFRESH_HOOK);
+        // An old installation's renewal may be hours away. Bring explicit
+        // deadlines forward without postponing a job already due.
+        if ($next && ($at === null || $next <= $at)) return;
+        if ($next && !wp_unschedule_event($next, self::REFRESH_HOOK)) return;
+        wp_schedule_single_event($at ?? time() + 1, self::REFRESH_HOOK);
     }
 
     /** Compare the stored bytes atomically so a reset on another PHP worker wins.

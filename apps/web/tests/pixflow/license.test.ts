@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const CACHE_KEY = 'pixflow-design:license-status-cache';
+const defaultScope = JSON.stringify([null, 'https://example.test/wp-json/pixflow-design/v1', null, null]);
 
 function createSessionStorage() {
   const values = new Map<string, string>();
@@ -97,9 +98,63 @@ it('pairs through a browser one-time code without transferring a credential or g
 });
 
 describe('Pixflow license status cache', () => {
+  it('does not let a delayed refresh restore Pro after a newer status read reports revocation', async () => {
+    const {sessionStorage} = installWordPressWindow();
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { finish = resolve; });
+    vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(delayed).mockResolvedValueOnce(Response.json(licenseStatus(false))));
+    const {fetchPixflowLicenseStatus} = await import('../../src/pixflow/license');
+    const earlier = fetchPixflowLicenseStatus({force:true});
+    expect((await fetchPixflowLicenseStatus({force:true})).license.valid).toBe(false);
+    finish(Response.json(licenseStatus(true)));
+    expect((await earlier).license.valid).toBe(false);
+    expect(JSON.parse(String(sessionStorage.getItem(CACHE_KEY))).value.license.valid).toBe(false);
+  });
+  it('rejects a status response started before a change of user', async () => {
+    const {win,sessionStorage} = installWordPressWindow();
+    const config = Object.assign(win.__PIXFLOW_DESIGN_WORDPRESS__!, {siteHash:'first', userId:1});
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(licenseStatus(true))));
+    const {fetchPixflowLicenseStatus} = await import('../../src/pixflow/license');
+    const earlier = fetchPixflowLicenseStatus({force:true});
+    config.userId = 2;
+    await expect(earlier).rejects.toThrow(/site or user changed/);
+    expect(sessionStorage.getItem(CACHE_KEY)).toBeNull();
+  });
+  it('isolates in-memory and session decisions by WordPress site and user', async () => {
+    const {win} = installWordPressWindow();
+    const config = Object.assign(win.__PIXFLOW_DESIGN_WORDPRESS__!, {siteHash:'first', userId:1});
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('license/status')
+      ? Response.json(licenseStatus(true, { notice: ++reads })) : Response.json({})));
+    const {fetchPixflowLicenseStatus} = await import('../../src/pixflow/license');
+    const check = async (n: number) => expect(await fetchPixflowLicenseStatus()).toMatchObject({notice:n});
+    await check(1);
+    await check(1);
+    config.siteHash = 'second';
+    await check(2);
+    delete win.__PIXFLOW_DESIGN_LICENSE_STATUS_CACHE__;
+    await check(2);
+    config.userId = 2;
+    await check(3);
+    config.restBaseUrl = 'https://example.test/staging/wp-json/pixflow-design/v1';
+    await check(4);
+  });
+  it('drops stale Pro immediately only for a refusal of the currently stored key', async () => {
+    const {sessionStorage} = installWordPressWindow();
+    const transport = vi.fn(async (url:string) => {
+      if (url.endsWith('license/status')) return Response.json(licenseStatus(true));
+      if (!url.endsWith('license/validate')) return Response.json({});
+      return Response.json({...licenseStatus(false), saved_license_refused:true, message:'Access revoked'}, {status:403});
+    });
+    vi.stubGlobal('fetch', transport);
+    const {fetchPixflowLicenseStatus,validatePixflowLicense} = await import('../../src/pixflow/license');
+    await fetchPixflowLicenseStatus();
+    expect((await validatePixflowLicense('fixture')).license.valid).toBe(false);
+    expect(JSON.parse(String(sessionStorage.getItem(CACHE_KEY))).value.license.valid).toBe(false);
+  });
   it('waits for the pending validation instead of returning an older cached Free result', async () => {
     const { sessionStorage } = installWordPressWindow();
-    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ checkedAt: Date.now(), value: licenseStatus(false) }));
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ scope: defaultScope, checkedAt: Date.now(), value: licenseStatus(false) }));
     let finishRead!: (value: unknown) => void, finishValidation!: (value: unknown) => void;
     const read = new Promise(done => { finishRead = done; });
     const mutation = new Promise(done => { finishValidation = done; });
@@ -208,7 +263,7 @@ describe('Pixflow license status cache', () => {
 
   it('does not hydrate an expired central grant from a fresh browser cache', async () => {
     const { sessionStorage } = installWordPressWindow();
-    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ checkedAt: Date.now(), value: licenseStatus(true, {
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ scope: defaultScope, checkedAt: Date.now(), value: licenseStatus(true, {
       central_entitlement: { enabled: true, valid: true, expires_at: Math.floor(Date.now() / 1000) - 1 },
     }) }));
     const fresh = licenseStatus(false, { central_entitlement: { enabled: true, valid: false } });
@@ -292,7 +347,7 @@ describe('Pixflow license status cache', () => {
   it('bypasses a fresh invalid cache and rechecks the authoritative WordPress status', async () => {
     const { sessionStorage } = installWordPressWindow();
     sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-      checkedAt: Date.now(),
+      scope: defaultScope, checkedAt: Date.now(),
       value: licenseStatus(false),
     }));
 
@@ -328,7 +383,7 @@ describe('Pixflow license status cache', () => {
       bridgeBaseUrl: 'http://127.0.0.1:7456',
     } as typeof win.__PIXFLOW_DESIGN_WORDPRESS__;
     sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-      checkedAt: Date.now(),
+      scope: defaultScope, checkedAt: Date.now(),
       value: licenseStatus(false),
     }));
 
@@ -397,7 +452,7 @@ describe('Pixflow license status cache', () => {
 
   it('replaces stale Pro access with the inactive decision after verification fails', async () => {
     const { sessionStorage } = installWordPressWindow();
-    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ checkedAt: Date.now(), value: licenseStatus(true) }));
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ scope: defaultScope, checkedAt: Date.now(), value: licenseStatus(true) }));
     const failed = {
       status: 'installation_unverified', requires_license: false,
       license: { present: true, valid: false, status: 'inactive', message: 'Use Site recovery.' },
@@ -411,7 +466,7 @@ describe('Pixflow license status cache', () => {
   it('replaces stale invalid cache immediately after validation succeeds', async () => {
     const { sessionStorage } = installWordPressWindow();
     sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-      checkedAt: Date.now(),
+      scope: defaultScope, checkedAt: Date.now(),
       value: licenseStatus(false),
     }));
 
@@ -441,7 +496,7 @@ describe('Pixflow license status cache', () => {
   it('returns the fresh valid status object used by the onboarding license form', async () => {
     const { sessionStorage } = installWordPressWindow();
     sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-      checkedAt: Date.now(),
+      scope: defaultScope, checkedAt: Date.now(),
       value: licenseStatus(false),
     }));
 
@@ -522,7 +577,7 @@ describe('Pixflow license status cache', () => {
   it('replaces stale valid cache immediately after reset succeeds', async () => {
     const { sessionStorage } = installWordPressWindow();
     sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-      checkedAt: Date.now(),
+      scope: defaultScope, checkedAt: Date.now(),
       value: licenseStatus(true),
     }));
 
@@ -560,7 +615,7 @@ describe('Pixflow license status cache', () => {
       bridgeBaseUrl: 'http://127.0.0.1:7456',
     } as typeof win.__PIXFLOW_DESIGN_WORDPRESS__;
     sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-      checkedAt: Date.now(),
+      scope: defaultScope, checkedAt: Date.now(),
       value: licenseStatus(false),
     }));
 

@@ -95,11 +95,21 @@ foreach([false,true] as $initially_empty){
 }
 echo "Delayed validation preserves reset and newer activation.\n";
 
+// An incomplete "active" response cannot be bound to signed grants.
+foreach(['',null,[]] as $missing_id){
+ $c=seed_license();$before=$c->snapshot();
+ $GLOBALS['responses']=[response(200,['valid'=>true,'access_granted'=>true,'status'=>'active','license_id'=>$missing_id])];
+ $r=(new \PixflowDesign\WordPress\License\LicenseService())->validate('replacement-key');
+ check(!$r['valid'] && $c->snapshot()===$before,'Incomplete validation replaced the saved key');
+}
+$c=seed_license();$GLOBALS['responses']=[response(403,['valid'=>false,'access_granted'=>false,'status'=>'revoked','message'=>'Access revoked'])];
+$r=(new \PixflowDesign\WordPress\License\LicenseService())->validate('synthetic-key');
+check(($r['saved_license_refused']??false) && !$r['license']['valid'] && $r['license']['message']==='Access revoked','Saved-key refusal left the browser without a definitive inactive decision');
 // Trying a different invalid key must not erase the currently saved activation.
 $c=seed_license();$before=$c->snapshot();
 $GLOBALS['responses']=[response(403,['valid'=>false,'access_granted'=>false,'status'=>'revoked'])];
 $r=(new \PixflowDesign\WordPress\License\LicenseService())->validate('different-invalid-key');
-check(!$r['valid'] && $c->snapshot()===$before,'An invalid replacement key erased the existing activation');
+check(!$r['valid'] && empty($r['saved_license_refused']) && $c->snapshot()===$before,'An invalid replacement key erased the existing activation');
 
 $c=seed_license();$GLOBALS['responses']=[response(200,['valid'=>true,'access_granted'=>true,'status'=>'active','license_id'=>'synthetic-id'])];
 $GLOBALS['deny_during_proof']=true;

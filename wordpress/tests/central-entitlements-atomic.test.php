@@ -37,6 +37,16 @@ try {
     $renewed = ['epoch'=>3, 'denied'=>false, 'tokens'=>['wordpress'=>'renewed']];
     atomic_check($method->invoke($client, $denied, $renewed)===true, 'Matching state failed to commit');
     atomic_check(get_option($option)===$renewed, 'Successful commit failed to invalidate stale cache');
+    // A request can receive its HTTP result after another worker renewed the
+    // same installation. The epoch alone cannot distinguish these responses.
+    $lateResponse = new ReflectionMethod($client, 'rejected_response');
+    $stale = array_merge($renewed, ['tokens'=>['wordpress'=>'obsolete']]);
+    foreach ([403, 503] as $status) {
+        wp_cache_set($option, $stale, 'options');
+        $result = $lateResponse->invoke($client, ['status'=>$status,'body'=>'{"code":"license_revoked"}'], $stale);
+        atomic_check(($result['code'] ?? '') === 'entitlement_state_changed', 'Late HTTP result was applied');
+        atomic_check(get_option($option) === $renewed, 'Late result replaced the renewal or left a stale option');
+    }
     $licence = new \PixflowDesign\WordPress\License\LicenseCache();
     $cacheMethod = new ReflectionMethod($licence, 'replace');
     $cacheOption = 'pixflow_design_site_license_cache';

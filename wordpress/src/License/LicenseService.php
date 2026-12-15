@@ -116,7 +116,8 @@ final class LicenseService
 
         $valid = $status >= 200 && $status < 300 && ($body['valid'] ?? false) === true
             && ($body['access_granted'] ?? false) === true
-            && (string) ($body['status'] ?? '') === 'active';
+            && ($body['status'] ?? '') === 'active'
+            && (!CentralEntitlements::enabled() || (is_string($body['license_id'] ?? null) && trim($body['license_id']) !== ''));
 
         if (!$valid) {
             // A failed transport or malformed response is not a licence refusal.
@@ -133,14 +134,24 @@ final class LicenseService
             if ($renewal) return $this->denied((string) ($body['last_error'] ?? $body['status'] ?? 'license_validation_failed'),
                 (string) ($body['message'] ?? 'The saved licence has no current access.'));
             $saved_key = \PixflowDesign\WordPress\Security\SecretBox::decrypt((string) ($expected_cache['encrypted_license_key'] ?? ''));
-            if (hash_equals($saved_key, $license_key) && !$this->cache->clear($expected_cache))
+            $refused_saved_key = hash_equals($saved_key, $license_key);
+            if ($refused_saved_key && !$this->cache->clear($expected_cache))
                 return $this->denied('license_state_changed', 'Licence settings changed during verification. Refresh the status before retrying.');
 
-            return array_merge($this->denied(
+            if ($refused_saved_key && CentralEntitlements::enabled()) {
+                (new CentralEntitlements())->refuse_saved_license($expected_entitlement);
+            }
+            $refusal = array_merge($this->denied(
                 (string) ($body['last_error'] ?? $body['status'] ?? 'license_validation_failed'),
                 (string) ($body['message'] ?? 'Pixflow license validation failed.'),
                 ['http_status' => $status]
             ), ['upstream' => $this->public_upstream_fields($body)]);
+            if ($refused_saved_key && empty($refusal['license']['present'])) {
+                $refusal['saved_license_refused'] = true;
+                $refusal['license']['message'] = $refusal['message'];
+                return $this->with_bridge_entitlement($refusal, $refusal['license']);
+            }
+            return $refusal;
         }
 
         $site_fingerprint = $this->site_identity->fingerprint($identity);
