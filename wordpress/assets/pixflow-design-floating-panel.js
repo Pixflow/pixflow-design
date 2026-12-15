@@ -41,6 +41,8 @@
   "Reconnect with your conversation and settings retained": "ui.nativeShell.reconnectRetained",
   "Keep this site connected and release its idle processes": "ui.nativeShell.releaseIdle",
   "Connect this site to manage other connections": "ui.nativeShell.manageOthers",
+  "Connect this site": "ui.nativeShell.connectThisSite",
+  "Bridge is running. This site needs to be paired.": "ui.nativeShell.siteNeedsPairing",
   "Connect to refresh": "ui.nativeShell.connectRefresh",
   "Bridge connected · Site sleeping": "ui.nativeShell.bridgeSleeping",
   "Bridge connected · Connecting this site": "ui.nativeShell.bridgeWaking",
@@ -196,7 +198,10 @@
     if (reconnecting || !checked) {
       return { state: 'checking', label: 'Checking Bridge connection', actionLabel: '' };
     }
-    if (connected && !siteMismatch && !payload.error) {
+    if (explicitState === 'unpaired') {
+      return { state: 'disconnected', label: 'Bridge is running. This site needs to be paired.', actionLabel: 'Connect this site' };
+    }
+    if (connected && explicitState !== 'revoked' && !siteMismatch && !payload.error) {
       return { state: 'connected', label: 'Bridge connected', actionLabel: '' };
     }
     return {
@@ -281,6 +286,23 @@
       popout.style.top = top + 'px';
     }
     var stateLabels = { ready: 'Connected', working: 'Working', sleeping: 'Sleeping', waking: 'Connecting…', releasing: 'Freeing memory…', unavailable: 'Unavailable' };
+    // Worker readiness is independent of this WordPress site's authorisation.
+    function renderSiteRow(row, access) {
+      var blocked = access && access.state !== 'connected';
+      row.action.hidden = !row.managementAvailable || !!blocked;
+      if (blocked) {
+        row.element.dataset.state = access.state;
+        setUiLabel(row.status, 'text', access.label);
+        return;
+      }
+      row.element.dataset.state = row.state;
+      setUiLabel(row.status, 'text', stateLabels[row.state] || 'Unavailable');
+      if (!row.pending) {
+        setUiLabel(row.action, 'text', row.state === 'sleeping' || row.state === 'unavailable' ? 'Connect' : 'Free memory');
+        row.action.disabled = ['working', 'waking', 'releasing'].indexOf(row.state) !== -1;
+        setUiLabel(row.action, 'title', row.action.disabled ? 'Available after this site finishes its work' : row.state === 'sleeping' ? 'Reconnect with your conversation and settings retained' : 'Keep this site connected and release its idle processes');
+      }
+    }
     async function refreshSites() {
       if (!popout || loading) return;
       var activePopout = popout;
@@ -288,9 +310,7 @@
       try {
         var result = await siteRequest('');
         if (popout !== activePopout) return;
-        setUiLabel(notice, 'text', actionError || (result.managementAvailable === false
-          ? 'Connected to this site. Multi-site controls are available in the desktop Bridge.'
-          : "Up to {limit} idle sites stay ready. Others sleep after {minutes} minutes and reconnect when needed."), { limit: result.warmIdleLimit, minutes: Math.round(result.idleGraceMs / 60000) });
+        if (result.managementAvailable !== false) setUiLabel(notice, 'text', actionError || "Up to {limit} idle sites stay ready. Others sleep after {minutes} minutes and reconnect when needed.", { limit: result.warmIdleLimit, minutes: Math.round(result.idleGraceMs / 60000) });
         var retained = new Set();
         (result.sites || []).forEach(function (site) {
           retained.add(site.key);
@@ -312,7 +332,7 @@
             rows.set(site.key, row);
             action.addEventListener('click', async function (event) {
               event.preventDefault(); event.stopPropagation();
-              if (row.pending) return;
+              if (row.pending || action.hidden || action.disabled) return;
               actionError = '';
               var operation = row.state === 'sleeping' || row.state === 'unavailable' ? 'wake' : 'sleep';
               row.pending = true; action.disabled = true; setUiLabel(action, 'text', operation === 'wake' ? 'Connecting…' : 'Freeing…');
@@ -325,18 +345,12 @@
             });
           }
           row.state = site.state;
-          row.action.hidden = result.managementAvailable === false;
+          row.managementAvailable = result.managementAvailable !== false;
           if (site.label) { row.name.textContent = site.label; row.name.removeAttribute('data-pixflow-i18n-text'); } else setUiLabel(row.name, 'text', 'WordPress site');
           setUiLabel(row.badge, 'text', own ? 'This site' : ''); row.badge.hidden = !own;
           try { var url = new URL(site.url); setUiLabel(row.address, 'text', url.host + (url.pathname === '/' ? '' : url.pathname)); row.open.hidden = own || !/^https?:$/.test(url.protocol); row.open.href = /^https?:$/.test(url.protocol) ? new URL('wp-admin/', url.origin + url.pathname.replace(/\/?$/, '/')).href : '#'; }
           catch (_) { setUiLabel(row.address, 'text', ''); row.open.hidden = true; }
-          row.element.dataset.state = site.state;
-          setUiLabel(row.status, 'text', stateLabels[site.state] || 'Unavailable');
-          if (!row.pending) {
-            setUiLabel(row.action, 'text', site.state === 'sleeping' || site.state === 'unavailable' ? 'Connect' : 'Free memory');
-            row.action.disabled = ['working', 'waking', 'releasing'].indexOf(site.state) !== -1;
-            setUiLabel(row.action, 'title', row.action.disabled ? 'Available after this site finishes its work' : site.state === 'sleeping' ? 'Reconnect with your conversation and settings retained' : 'Keep this site connected and release its idle processes');
-          }
+          if (!own) renderSiteRow(row, null);
         });
         rows.forEach(function (row, key) {
           if (retained.has(key) && key !== String(config().siteHash || '') && ['sleeping', 'waking', 'releasing'].indexOf(latestRuntime) !== -1) {
@@ -418,6 +432,15 @@
     function render(value) {
       renderRoute(value);
       var status = normalizeBridgeStatus(value);
+      var ownRow = rows.get(String(config().siteHash || ''));
+      if (ownRow) {
+        renderSiteRow(ownRow, status);
+        if (!ownRow.managementAvailable && notice) {
+          setUiLabel(notice, 'text', status.state === 'connected'
+            ? 'Connected to this site. Multi-site controls are available in the desktop Bridge.'
+            : status.label);
+        }
+      }
       if (status.state === 'connected' && latestRuntime === 'sleeping') { status.label = 'Bridge connected · Site sleeping'; }
       if (status.state === 'connected' && latestRuntime === 'waking') { status.label = 'Bridge connected · Connecting this site'; }
       var identityText = latestRuntime === 'waking' ? 'Connecting…' : 'Bridge';

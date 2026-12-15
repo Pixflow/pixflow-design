@@ -29,6 +29,7 @@ function add_option($key,$value,$unused='',$autoload=false){if(array_key_exists(
 function wp_generate_uuid4(){return bin2hex(random_bytes(16));}
 function wp_next_scheduled($hook){return $GLOBALS['scheduled'][$hook]??false;}
 function wp_schedule_single_event($at,$hook){$GLOBALS['scheduled'][$hook]=$at;}
+function wp_unschedule_event($at,$hook){if(wp_next_scheduled($hook)!==$at)return false;unset($GLOBALS['scheduled'][$hook]);return true;}
 use PixflowDesign\WordPress\License\CentralEntitlements;
 use PixflowDesign\WordPress\License\InstallationProof;
 use PixflowDesign\WordPress\License\SignedEntitlement;
@@ -53,6 +54,44 @@ $challenge=['challenge_id'=>'qa-challenge','nonce'=>'qa-nonce','expires_at'=>$no
 $grants=['ok'=>true,'entitlements'=>['wordpress'=>['token'=>central_token('pixflow-design-wordpress-local')],'bridge'=>['token'=>central_token('pixflow-design-bridge')]]];
 $GLOBALS['responses']=[response(200,$challenge),response(200,$grants),response(200,$jwks)];
 $client=new CentralEntitlements();
+$baseline = $GLOBALS['options'];
+foreach (['installation_conflict','network_unavailable','ok'] as $case) {
+    $GLOBALS['options'] = $baseline;
+    unset($GLOBALS['options']['pixflow_design_site_license_cache']);
+    $GLOBALS['responses'] = [
+        response(200,['valid'=>true,'access_granted'=>true,'status'=>'active','license_id'=>'native-qa','activation_limit'=>1000,'activations_count'=>7]),
+        response(200,$challenge),
+        $case === 'ok' ? response(200,$grants) : ($case === 'network_unavailable' ? response(503) : response(409,['code'=>$case])),
+    ];
+    if ($case === 'ok') $GLOBALS['responses'][] = response(200,$jwks);
+    $service = new \PixflowDesign\WordPress\License\LicenseService();
+    $result = $service->validate('fixture-key');
+    foreach ([$result['valid'],$result['access_granted'],$result['license']['valid']] as $decision) {
+        check($decision === ($case === 'ok'), 'Validation disagrees with the signed site decision for '.$case);
+    }
+    check($result['runtime_ready'] && $result['license']['activations_count'] === 7, 'Free access or usage lost');
+    if ($case === 'ok') continue;
+    check($result['last_error'] === $case && $result['license']['message'] === $result['message'] && $result['message'] !== '', 'Missing site verification reason');
+    if ($case === 'installation_conflict') {
+        $count = count($GLOBALS['requests']);
+        check(str_contains($service->status()['license']['message'], 'Site recovery'), 'Recovery guidance lost on reload');
+        check($client->refresh()['code'] === 'installation_conflict', 'A scheduled check erased the conflict');
+        check(count($GLOBALS['requests']) === $count, 'Conflict retried automatically');
+        $GLOBALS['responses'] = [
+            response(200,['valid'=>true,'access_granted'=>true,'status'=>'active','license_id'=>'native-qa']),
+            response(200,$challenge), response(409,['code'=>'installation_conflict']),
+        ];
+        $service->validate('fixture-key');
+        check(str_ends_with($GLOBALS['requests'][$count+2][0], '/enroll'), 'Manual retry tried refreshing a site that never enrolled');
+    } else {
+        check(isset($GLOBALS['scheduled'][CentralEntitlements::REFRESH_HOOK]), 'Outage retry not scheduled');
+        $GLOBALS['responses'] = [response(200,$challenge),response(200,$grants),response(200,$jwks)];
+        check($client->refresh()['ok'] && $service->status()['license']['valid'], 'Retry did not restore access');
+    }
+}
+$GLOBALS['options']=$baseline;
+$GLOBALS['requests']=$GLOBALS['scheduled']=$GLOBALS['transients']=[];
+$GLOBALS['responses']=[response(200,$challenge),response(200,$grants),response(200,$jwks)];
 // Updating a customer with a saved current-authority key must establish the
 // missing signed installation without asking them to paste that key again.
 $migrated=(new \PixflowDesign\WordPress\License\LicenseService())->status();
@@ -159,6 +198,18 @@ echo "Pro contributions deny expiry and restore on renewal without reinstalling.
 // Domain eligibility is enforced by the authority. A refusal must preserve the
 // site's data and Free access, survive transport errors, and allow later recovery.
 $domain_baseline = $GLOBALS['options'];
+// An older response must not replace a newer grant, even within one installation epoch.
+$option='pixflow_design_central_entitlements_v2';
+$snapshot=$domain_baseline[$option];
+$rejection=new ReflectionMethod(CentralEntitlements::class,'rejected_response');
+foreach([response(403,['code'=>'license_revoked']),response(503)] as $late){
+    $newer=$snapshot;
+    $newer['revision']++;
+    $GLOBALS['options'][$option]=$newer;
+    $ignored=$rejection->invoke(new CentralEntitlements(),$late,$snapshot);
+    check(($ignored['code']??'')==='entitlement_state_changed' && get_option($option)===$newer,'Late HTTP '.$late['status'].' overwrote a newer grant');
+}
+$GLOBALS['options']=$domain_baseline;
 $domain_codes = ['trial_domain_verification_required', 'trial_domain_used', 'trial_domain_review_required', 'trial_domain_invalid', 'trial_domain_unsupported'];
 foreach ($domain_codes as $domain_code) {
     $GLOBALS['options'] = $domain_baseline;
@@ -200,10 +251,12 @@ unset($GLOBALS['options']['pixflow_design_central_entitlements_v2']);
 $GLOBALS['options']['customer_content'] = ['pages'=>['Do not change'], 'preferences'=>['dark'=>true]];
 $saved_key_cache = $GLOBALS['options']['pixflow_design_site_license_cache'];
 $saved_content = $GLOBALS['options']['customer_content'];
+$GLOBALS['scheduled'][CentralEntitlements::REFRESH_HOOK]=time()+3600;
 $GLOBALS['transients'] = [];
 $GLOBALS['responses'] = [new WP_Error()];
 $outage = (new \PixflowDesign\WordPress\License\LicenseService())->status();
 check(!$outage['license']['valid'] && $outage['runtime_ready'], 'Failed enrollment promoted Pro or blocked Free');
+check(wp_next_scheduled(CentralEntitlements::REFRESH_HOOK)<=time()+60,'Old scheduled event delayed activation recovery');
 $pending_installation = $GLOBALS['options']['pixflow_design_central_entitlements_v2']['installation'];
 $attempts = count($GLOBALS['requests']);
 (new \PixflowDesign\WordPress\License\LicenseService())->status();
@@ -262,6 +315,10 @@ foreach (['license_reset', 'license_revoked', 'trial_access_expired', 'site_deac
     $baseline = $GLOBALS['options']; $attempts = count($GLOBALS['requests']);
     (new \PixflowDesign\WordPress\License\LicenseService())->status();
     check($baseline === $GLOBALS['options'] && count($GLOBALS['requests']) === $attempts, 'Automatic recovery bypassed '.$denial);
+    $GLOBALS['responses']=[response(200,$challenge),response(200,$grants),response(200,$jwks)];
+    (new CentralEntitlements())->refresh();
+    check($baseline === $GLOBALS['options'] && count($GLOBALS['requests']) === $attempts,'Background renewal retried '.$denial);
+    $GLOBALS['responses']=[];
 }
 foreach (['copied_site', 'other_authority', 'expired', 'locked'] as $condition) {
     $GLOBALS['options'] = $domain_baseline; $GLOBALS['transients'] = [];

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PixflowLicensePanel } from '../../src/components/PixflowLicensePanel';
@@ -52,6 +52,26 @@ describe('PixflowLicensePanel', () => {
   ])('does not display an active badge for an unactivated saved licence', status => {
     render(<PixflowLicensePanel status={status} />);
     expect(screen.getByText('Inactive')).toBeTruthy();
+    expect(screen.queryByText('Active')).toBeNull();
+  });
+  it('checks once after an outage and recovers without resubmitting a key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetchPixflowLicenseStatus).mockResolvedValueOnce(activeLicense);
+      render(<PixflowLicensePanel status={{ ...activeLicense, license: { ...activeLicense.license, valid: false, message: 'Retry pending' }, central_entitlement: { enabled: true, valid: false, code: 'network_unavailable' } }} />);
+      expect(screen.getByRole('alert').textContent).toBe('Retry pending');
+      await act(async () => { await vi.advanceTimersByTimeAsync(65000); });
+      expect(screen.getByText('Active')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(130000); });
+      expect(fetchPixflowLicenseStatus).toHaveBeenCalledTimes(1);
+      expect(validatePixflowLicense).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+  it('keeps the WordPress verification reason visible after a reload', () => {
+    const message = 'This site is linked to another installation. Use Site recovery.';
+    render(<PixflowLicensePanel status={{ ...activeLicense, license: { ...activeLicense.license, valid: false, message }, central_entitlement: { enabled: true, valid: false, code: 'installation_conflict' } }} />);
+    expect(screen.getByRole('alert').textContent).toBe(message);
     expect(screen.queryByText('Active')).toBeNull();
   });
   it('reports incomplete central activation after validation instead of implying success', async () => {

@@ -59,7 +59,7 @@ final class SupportJournal
             $entry['file'] = $file;
             if ($line > 0 && $line <= 10000000) $entry['line'] = $line;
         }
-        if (in_array($operation, ['licence-status','licence-features','licence-validate','licence-reset','bridge-connection','claude-status','claude-start','claude-cancel','claude-open-browser','claude-code','license_reset','license_revoked','site_deactivated','license_expired','user_suspended','invalid_challenge','installation_key_unavailable','license_authority_mismatch'], true)
+        if (in_array($operation, ['licence-status','licence-features','licence-validate','licence-reset','bridge-connection','claude-status','claude-start','claude-cancel','claude-open-browser','claude-code','license_reset','license_revoked','site_deactivated','license_expired','user_suspended','invalid_challenge','installation_key_unavailable','license_authority_mismatch','installation_conflict','installation_key_mismatch','invalid_proof'], true)
             || ($area === 'builder' && preg_match('~^(?:bricks|etch|elementor|gutenberg)\.(?:context|canvases|result|read|mutate|select|refresh|undo|redo|save|run)$~D', $operation))) $entry['operation'] = $operation;
         if (preg_match('~^(?:(?:wordpress|bridge):(?:token_format|signing_key|signature|claims_format|claim_(?:iss|aud|installation_id|site_fingerprint|license_id)|subject_key_or_scope|grant_window_or_revision|installation_site|saved_licence_binding|token_missing|token_storage)|challenge:unusable|authority:unreadable_response)$~D', $check)) $entry['check'] = $check;
         if (in_array($check, ['canvas_busy','canvas_error','builder_unavailable','site_tool_error','pixflow_pro_required','rest_cookie_invalid_nonce'], true)) $entry['check'] = $check;

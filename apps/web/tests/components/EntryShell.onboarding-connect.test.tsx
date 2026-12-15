@@ -321,6 +321,17 @@ describe('Pixflow onboarding Connect step', () => {
     expect(screen.getByText(/Allow browser access when prompted/i)).toBeTruthy();
 
     window.dispatchEvent(new CustomEvent('pixflow-design:bridge-status', {
+      detail: { checked: true, running: true, state: 'revoked' },
+    }));
+    expect(await screen.findByRole('button', {name: 'Reconnect'})).toBeTruthy();
+
+    window.dispatchEvent(new CustomEvent('pixflow-design:bridge-status', {
+      detail: { checked: true, running: false, state: 'unpaired' },
+    }));
+    expect(await screen.findByText('Connect this site')).toBeTruthy();
+    expect(screen.queryByRole('button', {name: 'Reconnect'})).toBeNull();
+
+    window.dispatchEvent(new CustomEvent('pixflow-design:bridge-status', {
       detail: { checked: true, running: true, siteMismatch: false },
     }));
 

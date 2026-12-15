@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [2.4.1]
+
+### Fixed
+
+- Chrome extension 1.0.5 checks the selected WordPress installation and its current Bridge connection before showing Connected. A remembered site alone is no longer enough.
+- The Chrome extension avoids repeating a restore request when opening a previously connected site.
+
+### Changed
+
+- A paired site keeps its connection when you upgrade from 2.4.0. On macOS, download the Apple Silicon or Intel DMG and replace the app manually.
+
 ## [2.4.0]
 
 ### Changed

@@ -20,6 +20,7 @@
   var HEARTBEAT_INTERVAL_MS = 4000;
   var SITE_HEALTH_TIMEOUT_MS = 5500;
   var PAIRING_REJECTED = 'WordPress has withdrawn access to this site. Choose Reconnect to pair it again.';
+  var PAIRING_REQUIRED = 'Open Pixflow Bridge in Chrome and choose Connect this site.';
   var BRIDGE_HELP_TITLE = 'Pixflow Bridge connects Local CLI and local files. Click to check the connection.';
 
   function normalizeBaseUrl(value) {
@@ -105,7 +106,7 @@
         updateRequired: nextState === 'update',
         version: currentVersion,
         connectionRoute: route,
-        error: nextState === 'missing' || nextState === 'error' || nextState === 'revoked' ? nextTitle : ''
+        error: nextState === 'missing' || nextState === 'error' || nextState === 'revoked' || nextState === 'unpaired' ? nextTitle : ''
       };
       window.pixflowDesignBridgeStatus = status;
       window.dispatchEvent(new CustomEvent('pixflow-design:bridge-status', { detail: status }));
@@ -125,6 +126,10 @@
     }
     if (cached.state === 'revoked') {
       setState('revoked', 'Pixflow Bridge', PAIRING_REJECTED);
+      return true;
+    }
+    if (cached.state === 'unpaired') {
+      setState('unpaired', 'Pixflow Bridge', PAIRING_REQUIRED);
       return true;
     }
     if (cached.state === 'mismatch') {
@@ -339,6 +344,11 @@
       if (isSiteMismatch(payload)) {
         if (opts.allowSwitch !== true && payload.canRestoreSite !== true) {
           hasResolvedOnce = true;
+          if (payload.code === 'PIXFLOW_SITE_NOT_CONNECTED' && !payload.site) {
+            persistPreconnect(payload, 'unpaired');
+            setState('unpaired', 'Pixflow Bridge', PAIRING_REQUIRED);
+            return null;
+          }
           persistPreconnect(payload, 'mismatch');
           setState('error', 'Pixflow Bridge', 'Pixflow Design Bridge is connected to another WordPress site. Click to connect it to this site.');
           return null;
@@ -502,7 +512,7 @@
     window.addEventListener('pixflow-design:app-config-changed', onExecutionMode);
     window.addEventListener('open-design:app-config-changed', onExecutionMode);
     bindBridgeHeartbeat();
-    if (bridgeEnabled && cached && (currentState === 'checking' || currentState === 'revoked' || currentState === 'update')) {
+    if (bridgeEnabled && cached && (currentState === 'checking' || currentState === 'unpaired' || currentState === 'revoked' || currentState === 'update')) {
       window.setTimeout(function () {
         if (!bridgeEnabled) return;
         probe({ force: true, allowSwitch: false });

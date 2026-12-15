@@ -161,7 +161,7 @@ export function persistPixflowWordPressConfig(config: PixflowDesignWordPressConf
   }
 }
 
-export function getPixflowWordPressConfig(): PixflowDesignWordPressConfig | undefined {
+export function getPixflowWordPressConfig(options: { persist?: boolean } = {}): PixflowDesignWordPressConfig | undefined {
   if (typeof window === 'undefined') return undefined;
 
   const config =
@@ -171,7 +171,7 @@ export function getPixflowWordPressConfig(): PixflowDesignWordPressConfig | unde
     ?? readStoredPixflowConfig()
     ?? readConfigFromQuery();
 
-  if (config) persistPixflowWordPressConfig(config);
+  if (config && options.persist !== false) persistPixflowWordPressConfig(config);
   return config;
 }
 

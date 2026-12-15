@@ -6,10 +6,34 @@ function fixture(){
  const port={onMessage:events(),onDisconnect:events(),sent:[] as any[],closed:false,postMessage(message:any){this.sent.push(message);},disconnect(){this.closed=true;}};
  const runtime={connectNative:()=>port,lastError:undefined as {message:string}|undefined};return {port,runtime};
 }
+test('HTTP 200 is not enough when the selected installation is unavailable or has lost access',async()=>{
+ const site={siteKey:'a'.repeat(64),siteOrigin:'https://example.test',siteUrl:'https://example.test',siteLabel:'QA'};
+ for(const [body,expected] of [
+  [{ok:true,site:null,code:'PIXFLOW_SITE_NOT_CONNECTED'},'reconnect'],
+  [{ok:true,site:{key:site.siteKey},code:'PIXFLOW_PAIRING_REJECTED'},'denied'],
+  [{ok:true,site:{key:'b'.repeat(64)}},'reconnect'],
+  [{ok:false,site:{key:site.siteKey}},'unavailable'],
+  [{ok:true,site:{key:site.siteKey,label:'École'}},'connected'],
+  [null,'unavailable'],
+ ] as const){
+  const f=fixture(),result=probeBridge(f.runtime,site.siteOrigin,'http://127.0.0.1:7456',250,'dev.pixflow.bridge',site);
+  f.port.onMessage.emit({id:'enroll',type:'enrolled'});
+  f.port.onMessage.emit({id:'popup-health',type:'headers',status:200});
+  const bytes=Buffer.from(body?JSON.stringify(body):'{"incomplete":');
+  for(const part of [bytes.subarray(0,7),bytes.subarray(7)]){
+   f.port.onMessage.emit({id:'popup-health',type:'chunk',data:part.toString('base64')});
+  }
+  f.port.onMessage.emit({id:'popup-health',type:'end'});
+  assert.equal(await result,expected);
+  assert.equal(f.port.sent[1].headers['x-pixflow-site-key'],site.siteKey);
+  assert.equal(f.port.sent[1].url,'http://127.0.0.1:7456/api/health?access=1');
+  assert.deepEqual(f.port.sent.map(m=>m.type),['enroll','request','ack','ack']);
+ }
+});
 test('reports connected only after a completed successful read-only native probe',async()=>{
  const f=fixture(),result=probeBridge(f.runtime,'https://example.test','http://127.0.0.1:17467');
  assert.equal(f.port.sent[0].method,'GET');assert.equal(f.port.sent[0].url,'http://127.0.0.1:17467/api/health');
- f.port.onMessage.emit({id:'popup-health',type:'headers',status:200});f.port.onMessage.emit({id:'popup-health',type:'chunk',data:'e30='});
+ f.port.onMessage.emit({id:'popup-health',type:'headers',status:200});f.port.onMessage.emit({id:'popup-health',type:'chunk',data:btoa('{"ok":true}')});
  assert.equal(f.port.sent[1].type,'ack');f.port.onMessage.emit({id:'popup-health',type:'end'});
  assert.equal(await result,'connected');assert.equal(f.port.closed,true);
 });
@@ -32,6 +56,7 @@ test('enrolls the selected approved site on the health probe port when another s
   f.port.onMessage.emit({id:'enroll',type:'enrolled'});
   assert.equal(f.port.sent[1].id,'popup-health');
   f.port.onMessage.emit({id:'popup-health',type:'headers',status:200});
+  f.port.onMessage.emit({id:'popup-health',type:'chunk',data:btoa(JSON.stringify({ok:true,site:{key:site.siteKey}}))});
   f.port.onMessage.emit({id:'popup-health',type:'end'});
  } else f.port.onMessage.emit({id:'popup-health',type:'error',error:'Native adapter rejected the site'});
  assert.equal(await result,'connected');

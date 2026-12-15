@@ -52,10 +52,10 @@ export function BridgeConnectionSettings() {
       </div>
       <Button disabled={checking} onClick={() => {
         window.dispatchEvent(new CustomEvent('pixflow-design:bridge-reconnect-request', { detail: { source: 'execution-settings', explicit: true } }));
-      }}>{checking ? t('ui.finalAnnotation.bridgeChecking') : status.state === 'update' ? t('ui.finalAnnotation.update') : connected || payload.state === 'revoked' || payload.siteMismatch
+      }}>{checking ? t('ui.finalAnnotation.bridgeChecking') : status.state === 'update' ? t('ui.finalAnnotation.update') : payload.state === 'unpaired' ? t('ui.nativeShell.connectThisSite') : connected || payload.state === 'revoked' || payload.siteMismatch
         ? t('ui.xaiOAuthControl.reconnect') : t('ui.pixflowLicensePanel.connectBridge')}</Button>
     </div>
-    {!connected && !checking && payload.state !== 'revoked' && <a className={styles.download} href={download} target="_blank" rel="noopener noreferrer">{t('ui.entryShell.downloadPixflowDesignBridge')}</a>}
+    {!connected && !checking && payload.state !== 'revoked' && payload.state !== 'unpaired' && <a className={styles.download} href={download} target="_blank" rel="noopener noreferrer">{t('ui.entryShell.downloadPixflowDesignBridge')}</a>}
     {typeof payload.error === 'string' && payload.error && !checking && <p className={styles.error} role="alert">{payload.error}</p>}
   </section>;
 }

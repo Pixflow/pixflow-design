@@ -134,6 +134,28 @@ export function PixflowLicensePanel({ status, mode = 'settings', onStatusChange,
   const checking = loading && current === null;
   const maskedKey = current?.license.license_key_masked ?? '';
   const usage = usageLabel(current);
+  const verificationError = !valid && current?.central_entitlement?.enabled && current.license.present
+    ? current.license.message : '';
+  const awaitingRetry = !valid && current?.license.present && current.central_entitlement?.enabled
+    && current.central_entitlement.code === 'network_unavailable';
+
+  // WordPress schedules recovery after 60 seconds. Check once, even when
+  // the panel stays open, without starting a recurring validation loop.
+  const statusCallback = useRef(onStatusChange);
+  statusCallback.current = onStatusChange;
+  useEffect(() => {
+    if (!awaitingRetry || !isPixflowWordPressEmbed()) return;
+    let disposed = false;
+    const timer = window.setTimeout(() => {
+      void fetchPixflowLicenseStatus({ force: true }).then(next => {
+        if (disposed) return;
+        setCurrent(next);
+        setError('');
+        statusCallback.current?.(next);
+      }).catch(() => { /* Retain the verification message if still offline. */ });
+    }, 65_000);
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [awaitingRetry, current?.license.license_id]);
 
   async function handleValidate() {
     if (busy) return;
@@ -239,7 +261,7 @@ export function PixflowLicensePanel({ status, mode = 'settings', onStatusChange,
         />
       </label>
 
-      {error ? <p className={styles.licenseError} role="alert">{error}</p> : null}
+      {error || verificationError ? <p className={styles.licenseError} role="alert">{error || verificationError}</p> : null}
 
       <div className={styles.licenseActions}>
         <Button

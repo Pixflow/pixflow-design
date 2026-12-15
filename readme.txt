@@ -4,7 +4,7 @@ Tags: wordpress, gutenberg, design, ai, workflow
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 2.4.0
+Stable tag: 2.4.1
 License: Apache-2.0
 License URI: https://www.apache.org/licenses/LICENSE-2.0
 
@@ -32,6 +32,14 @@ Update the Bridge before updating the plugin. Your existing plugin becomes Free.
 4. For eligible Pro access, download the separate Pro ZIP from your Pixflow account, upload it and activate it while keeping Free active.
 
 == Changelog ==
+
+= 2.4.1 =
+
+**Fixed**
+
+* Setup and Settings show Connect this site when Bridge is running and the site has never been paired. If access was revoked, choose Reconnect.
+* The floating panel stops showing a revoked site as Connected and hides Free memory even if its local worker is still running.
+* WordPress distinguishes temporary connection problems from a licence that no longer grants access. Settings shows what to check and where to find diagnostics.
 
 = 2.4.0 =
 
