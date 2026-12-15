@@ -41,6 +41,8 @@
   "Reconnect with your conversation and settings retained": "ui.nativeShell.reconnectRetained",
   "Keep this site connected and release its idle processes": "ui.nativeShell.releaseIdle",
   "Connect this site to manage other connections": "ui.nativeShell.manageOthers",
+  "Connect this site": "ui.nativeShell.connectThisSite",
+  "Bridge is running. This site needs to be paired.": "ui.nativeShell.siteNeedsPairing",
   "Connect to refresh": "ui.nativeShell.connectRefresh",
   "Bridge connected · Site sleeping": "ui.nativeShell.bridgeSleeping",
   "Bridge connected · Connecting this site": "ui.nativeShell.bridgeWaking",
@@ -196,7 +198,10 @@
     if (reconnecting || !checked) {
       return { state: 'checking', label: 'Checking Bridge connection', actionLabel: '' };
     }
-    if (connected && !siteMismatch && !payload.error) {
+    if (explicitState === 'unpaired') {
+      return { state: 'disconnected', label: 'Bridge is running. This site needs to be paired.', actionLabel: 'Connect this site' };
+    }
+    if (connected && explicitState !== 'revoked' && !siteMismatch && !payload.error) {
       return { state: 'connected', label: 'Bridge connected', actionLabel: '' };
     }
     return {

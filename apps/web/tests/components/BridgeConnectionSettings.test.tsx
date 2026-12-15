@@ -4,6 +4,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { BridgeConnectionSettings, BridgeCliSettings } from '../../src/components/BridgeConnectionSettings';
 
 afterEach(() => { cleanup(); delete (window as any).pixflowDesignBridgeStatus; });
+it('offers first pairing without telling the user to download an already running Bridge', () => {
+  (window as any).pixflowDesignBridgeStatus = {checked:true, state:'unpaired', running:true};
+  render(<BridgeConnectionSettings />);
+  expect(screen.getByRole('button', {name:'Connect this site'})).toBeTruthy();
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('This site needs to be paired');
+});
 it('reads a connection published between render and subscription', () => {
   (window as any).pixflowDesignBridgeStatus = { state: 'checking' };
   const add = window.addEventListener.bind(window);

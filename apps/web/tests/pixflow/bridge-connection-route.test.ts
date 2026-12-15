@@ -11,6 +11,33 @@ it('only labels a confirmed route, never cached presence, failures or pending co
   for (const connectionRoute of ['direct','chrome-extension'] as const) expect(bridgeConnectionRoute({state:'connected',running:true,connectionRoute})).toBe(connectionRoute);
 });
 
+it('distinguishes first pairing from a different active site and an offline Bridge without requesting a switch', async () => {
+  for (const [payload, state] of [
+    [{ok:true,site:null,code:'PIXFLOW_SITE_NOT_CONNECTED',canRestoreSite:false},'unpaired'],
+    [{ok:true,site:{key:'another'}},'error'],
+    [{ok:false,site:null,code:'PIXFLOW_SITE_NOT_CONNECTED'},'missing'],
+  ] as const) {
+    const dom = new JSDOM('<body/>',{url:'https://site.test',runScripts:'outside-only'});
+    try {
+      const win = dom.window as any;
+      Object.defineProperty(win.document,'readyState',{value:'complete'});
+      win.pixflowDesignAdminBridge={bridgeBaseUrl:'http://127.0.0.1:7456',siteHash:'site'};
+      const calls: string[] = [];
+      win.fetch=async (url:string) => {
+        calls.push(url);
+        return {ok:true, headers:{get:()=>null}, json:async()=>payload};
+      };
+      win.eval(readFileSync(resolve(import.meta.dirname,'../../../../wordpress/assets/admin/bridge-status.js'),'utf8'));
+      win.dispatchEvent(new win.Event('pageshow'));
+      await new Promise(r=>setTimeout(r,20));
+      expect(win.pixflowDesignBridgeStatus).toMatchObject({state,running:false});
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every(url=>url.includes('/api/health'))).toBe(true);
+      if (state==='unpaired') expect(win.pixflowDesignBridgeStatus.error).toMatch(/connect this site/i);
+    } finally {dom.window.close();}
+  }
+});
+
 it('publishes route changes even when health/version are unchanged and clears failed routes', async () => {
   const dom = new JSDOM('<body/>',{url:'https://site.test',runScripts:'outside-only'});
   try {
@@ -43,6 +70,10 @@ it('keeps the open Bridge popover in sync without duplicating the route or retai
     win.dispatchEvent(new win.CustomEvent('pixflow-design:bridge-status',{detail:{...status,connectionRoute:'chrome-extension'}}));
     expect(route.textContent).toBe('Connected via Chrome extension');
     expect(win.document.querySelectorAll('[data-bridge-route]')).toHaveLength(1);
+    win.dispatchEvent(new win.CustomEvent('pixflow-design:bridge-status',{detail:{state:'unpaired',running:true}}));
+    expect(route.hidden).toBe(true);
+    expect(control.textContent).toContain('Connect this site');
+    expect(control.dataset.state).toBe('disconnected');
     win.dispatchEvent(new win.CustomEvent('pixflow-design:bridge-status',{detail:{state:'missing',running:false}}));
     expect(route.hidden).toBe(true);
     control.destroy();

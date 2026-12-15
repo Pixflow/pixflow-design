@@ -563,6 +563,8 @@ function onboardingBridgeIsConnected(payload: OnboardingBridgeStatusPayload | nu
   const running = payload.running === true || explicitState === 'connected';
   return running
     && payload.updateRequired !== true
+    && explicitState !== 'revoked'
+    && explicitState !== 'unpaired'
     && explicitState !== 'update'
     && payload.siteMismatch !== true
     && explicitState !== 'mismatch'
@@ -668,16 +670,22 @@ function OnboardingCliSetupPanel({
       const detail = event instanceof CustomEvent
         ? event.detail as OnboardingBridgeStatusPayload
         : null;
-      if (detail?.state === 'revoked') {
-        setAccessRejected(true);
+      const connected = onboardingBridgeIsConnected(detail);
+      if (detail?.state === 'revoked' || detail?.state === 'unpaired') {
+        setAccessRejected(detail.state === 'revoked');
+        setNeedsPairing(detail.state === 'unpaired');
+        setBridgeError(detail.state === 'revoked' ? t('ui.finalAnnotation.bridgeDisconnected') : '');
+      } else if (connected) {
+        if (accessRejected || needsPairing) refreshAgents.current();
+        setAccessRejected(false);
+        setNeedsPairing(false);
+        setBridgeError('');
+      } else if (detail?.state === 'missing') {
+        setAccessRejected(false);
         setNeedsPairing(false);
         setBridgeError(t('ui.finalAnnotation.bridgeDisconnected'));
-      } else if (onboardingBridgeIsConnected(detail)) {
-        if (accessRejected) refreshAgents.current();
-        setAccessRejected(false);
       }
-      setBridgeConnected(onboardingBridgeIsConnected(detail));
-      if (onboardingBridgeIsConnected(detail)) setBridgeError('');
+      setBridgeConnected(connected);
     }
 
     window.addEventListener('pixflow-design:bridge-status', onBridgeStatus);
@@ -686,7 +694,7 @@ function OnboardingCliSetupPanel({
       window.removeEventListener('pixflow-design:bridge-status', onBridgeStatus);
       window.removeEventListener('pixflow-design:bridge-reconnect-request', retryAfterPairing);
     };
-  }, [accessRejected, t]);
+  }, [accessRejected, needsPairing, t]);
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('pixflow-design:bridge-onboarding-watch', {
@@ -718,7 +726,7 @@ function OnboardingCliSetupPanel({
                 detail: { source: 'onboarding', explicit: true },
               }))}>{t('ui.xaiOAuthControl.reconnect')}</Button>
               : <Button variant="primary" onClick={() => setBridgeRetry((value) => value + 1)}>{t('ui.direct-site.retryConnection')}</Button>}
-            {!accessRejected && <Button
+            {!accessRejected && !needsPairing && <Button
               variant="ghost"
               className={onboardingStyles.bridgeDownload}
               onClick={() => onDownloadBridge(bridgeInstallerUrl)}

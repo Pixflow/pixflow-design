@@ -40,7 +40,10 @@ export function normalizeBridgeStatus(payload: BridgeStatusPayload): RenderedBri
   if (reconnecting || !checked) {
     return { state: 'checking', label: 'ui.finalAnnotation.bridgeChecking', actionLabel: null };
   }
-  if (connected && !siteMismatch && !payload.error) {
+  if (explicitState === 'unpaired') {
+    return { state: 'disconnected', label: 'ui.nativeShell.siteNeedsPairing', actionLabel: 'ui.nativeShell.connectThisSite' };
+  }
+  if (connected && explicitState !== 'revoked' && !siteMismatch && !payload.error) {
     return { state: 'connected', label: 'ui.finalAnnotation.bridgeConnected', actionLabel: null };
   }
   return {
