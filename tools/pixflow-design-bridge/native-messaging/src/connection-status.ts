@@ -1,5 +1,5 @@
 import type {BrowserSite} from './browser-sites';
-export type ConnectionState = 'direct'|'permission'|'connected'|'unavailable'|'missing-host'|'timeout'|'denied';
+export type ConnectionState = 'direct'|'permission'|'connected'|'unavailable'|'missing-host'|'timeout'|'denied'|'reconnect';
 /** Bounded read-only probe. Opening settings never starts or replays a run. */
 export function probeBridge(runtime:any, origin:string, bridge:string, timeoutMs=7000,hostName='dev.pixflow.bridge_prototype', site?:BrowserSite):Promise<ConnectionState>{
  return new Promise(resolve=>{
@@ -13,7 +13,11 @@ export function probeBridge(runtime:any, origin:string, bridge:string, timeoutMs
    port.onDisconnect.addListener(()=>{const error=runtime.lastError?.message||'';finish(/not found|not registered|host manifest/i.test(error)?'missing-host':'unavailable');});
    port.onMessage.addListener((message:any)=>{
     if(finished)return;
-    if(site&&message.id==='enroll'){if(message.type==='enrolled')health();else finish('unavailable');return;}
+    if(site&&message.id==='enroll'){
+     if(message.type==='enrolled')health();
+     else finish(message.type==='error' && message.error==='Bridge could not connect this site'?'reconnect':'unavailable');
+     return;
+    }
     if(message.id!=='popup-health'||!healthStarted)return;
     if(message.type==='headers')status=message.status;
     else if(message.type==='chunk')port.postMessage({id:'popup-health',type:'ack'});

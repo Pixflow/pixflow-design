@@ -145,8 +145,7 @@ chrome.runtime.onMessage.addListener((message:any,sender:any,reply:any)=>{
    }
    if(!await enabled(message.origin)){reply({state:'permission'});return;}
    const generation=permissionGeneration;
-   await connectRemembered(message.origin);
-   if(generation!==permissionGeneration||!await enabled(message.origin)){reply({state:'permission'});return;}
+   // The probe restores on its own native port. A separate restore hid pairing failures.
    const site=config.candidates?.find((candidate:BrowserSite)=>candidate.siteOrigin===message.origin);
    const state=await probeBridge(chrome.runtime,message.origin,config.bridge,7000,config.hostName,site);
    reply({state:generation===permissionGeneration&&await enabled(message.origin)?state:'permission'});return;

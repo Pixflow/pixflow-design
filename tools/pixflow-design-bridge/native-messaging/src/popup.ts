@@ -8,6 +8,7 @@ const installations=new Map<string,{siteKey:string;siteUrl:string}>();
 let pairedDirect=false;
 let origin='',busy=false,state:ConnectionState|'unsupported'='direct';
 const copy:Record<string,[string,string,string]>={
+ reconnect:['Site connection needed','The saved connection could not be restored. Make sure Pixflow Bridge is running, then connect this site.','Connect this site'],
  direct:['Connect this site','Use your local CLI from Pixflow in WordPress or your builder.','Connect this site'],
  permission:['Site permission needed','Allow access to this site in Chrome to use the extension connection.','Allow site access'],
  connected:['Bridge connected','Continue in Pixflow on this site to choose your Local CLI.','Check connection'],
